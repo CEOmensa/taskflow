@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API 21+ 使用的启动页占位资源，与 drawable/launch_background.xml 保持一致 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/taskflow_brand" />
+    <item
+        android:drawable="@drawable/taskflow_mark"
+        android:gravity="center"
+        android:width="88dp"
+        android:height="88dp" />
+</layer-list>

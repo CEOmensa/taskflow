@@ -1,0 +1,22 @@
+name: taskflow
+description: "TaskFlow Offline 1.0 - 项目一：基础框架与 UI 系统"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.13.0 <4.0.0'
+
+# 依赖策略：只使用 Flutter SDK 自带的包，零第三方依赖，保证完全离线可构建。
+# flutter_localizations 用于 Android 中文显示与 Material 组件（如日期选择器）中文化。
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

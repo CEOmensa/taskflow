@@ -1,0 +1,187 @@
+import 'package:flutter/material.dart';
+
+import '../../../app/app_config.dart';
+import '../../../core/constants/app_strings.dart';
+import '../../../design_system/colors.dart';
+import '../../../design_system/components/app_card.dart';
+import '../../../design_system/components/app_scaffold.dart';
+import '../../../design_system/components/status_tag.dart';
+import '../../../design_system/spacing.dart';
+import '../../../design_system/typography.dart';
+
+/// 主题设置：项目一里少数「真实生效」的设置项。
+/// 修改 [AppConfig.themeMode] 会重建整个 MaterialApp，浅色/深色即时切换。
+class ThemeSettingsPage extends StatelessWidget {
+  const ThemeSettingsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: context.palette.background,
+      appBar: AppBar(
+        backgroundColor: context.palette.background,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        title: Text('主题设置', style: AppTypography.cardTitle(context)),
+        iconTheme: IconThemeData(color: context.palette.textPrimary),
+      ),
+      body: SafeArea(
+        child: ValueListenableBuilder<ThemeMode>(
+          valueListenable: AppConfig.themeMode,
+          builder: (BuildContext context, ThemeMode current, Widget? _) {
+            final AppPalette palette = context.palette;
+            return ListView(
+              padding: const EdgeInsets.all(AppSpacing.xl),
+              children: <Widget>[
+                AppCard(
+                  backgroundColor: palette.brandSoft,
+                  borderColor: Colors.transparent,
+                  child: Text(
+                    '切换后整个 App 的颜色、卡片与文字层级会立即生效。'
+                    '「跟随系统」会响应 Android 深色模式。',
+                    style: AppTypography.caption(context)
+                        .copyWith(color: palette.brand),
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.xl),
+                for (final ThemeMode mode in ThemeMode.values) ...<Widget>[
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: AppSpacing.m),
+                    child: AppCard(
+                      onTap: () => AppConfig.themeMode.value = mode,
+                      child: Row(
+                        children: <Widget>[
+                          Icon(
+                            mode == ThemeMode.light
+                                ? Icons.light_mode_outlined
+                                : mode == ThemeMode.dark
+                                    ? Icons.dark_mode_outlined
+                                    : Icons.settings_suggest_outlined,
+                            size: AppSpacing.iconLarge,
+                            color: current == mode
+                                ? palette.brand
+                                : palette.textHint,
+                          ),
+                          const SizedBox(width: AppSpacing.l),
+                          Expanded(
+                            child: Text(
+                              AppConfig.themeModeLabel(mode),
+                              style: AppTypography.bodyStrong(context),
+                            ),
+                          ),
+                          if (current == mode)
+                            Icon(Icons.check_circle_rounded,
+                                size: 20, color: palette.brand),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// 关于页：真实工程信息，不编造功能完成度。
+class AboutPage extends StatelessWidget {
+  const AboutPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final AppPalette palette = context.palette;
+    return AppScaffold(
+      title: '关于 TaskFlow',
+      subtitle: 'TaskFlow Offline 1.0 · 项目一',
+      body: ListView(
+        padding: const EdgeInsets.only(bottom: AppSpacing.xxl),
+        children: <Widget>[
+          AppCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  'TaskFlow',
+                  style: AppTypography.pageTitle(context),
+                ),
+                const SizedBox(height: AppSpacing.s),
+                Text(
+                  '一款面向大学生的完全离线效率工具。'
+                  '当前版本只交付基础工程与 UI 系统，业务功能将在后续项目接入。',
+                  style: AppTypography.body(context),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.l),
+          AppCard(
+            child: Column(
+              children: <Widget>[
+                _infoRow(context, '版本', '${AppConfig.version}+${AppConfig.buildNumber}'),
+                _infoRow(context, '包名', AppConfig.applicationId),
+                _infoRow(context, '框架', 'Flutter 3.47.9 / Dart 3.13.7'),
+                _infoRow(context, '最低 Android', 'API ${AppConfig.minSdkVersion}'),
+                _infoRow(context, '运行方式', '完全离线，无云端依赖'),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.l),
+          AppCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '项目一范围',
+                  style: AppTypography.sectionTitle(context),
+                ),
+                const SizedBox(height: AppSpacing.m),
+                Text(
+                  '已完成：基础工程、设计系统、主题、导航、五大页面、'
+                  '通用组件库、基础交互与状态规范、Android 适配、APK 构建。',
+                  style: AppTypography.body(context),
+                ),
+                const SizedBox(height: AppSpacing.m),
+                Text(
+                  '未实现：SQLite 业务数据库、真实任务与课程数据、通知监听、'
+                  '系统分享接收、本地 AI 模型、后台提醒调度。',
+                  style: AppTypography.body(context)
+                      .copyWith(color: palette.textSecondary),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.xl),
+          Center(
+            child: StatusTag(
+              label: AppStrings.demoBadge,
+              tone: StatusTone.neutral,
+              compact: true,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _infoRow(BuildContext context, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.m),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SizedBox(
+            width: 88,
+            child: Text(label, style: AppTypography.caption(context)),
+          ),
+          Expanded(
+            child: Text(value, style: AppTypography.body(context)),
+          ),
+        ],
+      ),
+    );
+  }
+}

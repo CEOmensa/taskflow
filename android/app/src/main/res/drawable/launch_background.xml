@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TaskFlow 启动页占位资源：品牌色底 + 居中双箭头标识。
+     Flutter 首帧绘制完成后由系统自动移除。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/taskflow_brand" />
+    <item
+        android:drawable="@drawable/taskflow_mark"
+        android:gravity="center"
+        android:width="88dp"
+        android:height="88dp" />
+</layer-list>
