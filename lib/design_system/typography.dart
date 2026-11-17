@@ -2,96 +2,112 @@ import 'package:flutter/material.dart';
 
 import 'colors.dart';
 
-/// 字体层级规范。
+/// 字体层级规范（Typography）。
 ///
-/// 不指定 fontFamily：Android 平台的默认字体栈会自动回退到系统中文字体
-/// （Roboto / Noto Sans CJK），既保证中文显示，也无需打包字体文件。
-/// 所有层级都带显式行高，避免系统字体缩放时行距被压扁。
+/// 依据《TaskFlow UI/UX 设计规范 V1.0》第 5 节：
+/// - 中文字体跟随系统（Android 上 Roboto / Noto Sans CJK），不打包字体文件。
+/// - 数字/英文采用系统默认 Roboto，并通过 [FontFeature.tabularFigures]
+///   强制等宽数字，保证考试倒计时等数字显示对齐且锐利。
 class AppTypography {
   const AppTypography._();
 
-  /// 品牌标识 / 启动大标题
-  static TextStyle brand(BuildContext context) => TextStyle(
-        fontSize: 22,
+  /// 等宽数字特性：所有含数字的样式统一启用。
+  static const List<FontFeature> _tabular = [
+    FontFeature.tabularFigures(),
+  ];
+
+  /// Display — 大数据展示（如「距考试 12 天」）
+  /// 32sp / Bold 700 / 行高 1.2
+  static TextStyle display(BuildContext context) => TextStyle(
+        fontSize: 32,
         fontWeight: FontWeight.w700,
-        letterSpacing: -0.4,
-        height: 1.25,
+        height: 1.2,
         color: context.palette.textPrimary,
+        fontFeatures: _tabular,
       );
 
-  /// 页面主标题
+  /// Page Title — 页面大标题（如「早安」）
+  /// 24sp / Bold 700 / 行高 1.3
   static TextStyle pageTitle(BuildContext context) => TextStyle(
-        fontSize: 25,
+        fontSize: 24,
         fontWeight: FontWeight.w700,
-        letterSpacing: -0.5,
-        height: 1.25,
+        height: 1.3,
         color: context.palette.textPrimary,
+        fontFeatures: _tabular,
       );
 
-  /// 模块标题
+  /// Section Title — 模块标题（如「今日待办」）
+  /// 18sp / Medium 600 / 行高 1.4
   static TextStyle sectionTitle(BuildContext context) => TextStyle(
-        fontSize: 17,
-        fontWeight: FontWeight.w600,
-        letterSpacing: -0.2,
-        height: 1.35,
-        color: context.palette.textPrimary,
-      );
-
-  /// 卡片标题
-  static TextStyle cardTitle(BuildContext context) => TextStyle(
-        fontSize: 15,
+        fontSize: 18,
         fontWeight: FontWeight.w600,
         height: 1.4,
         color: context.palette.textPrimary,
+        fontFeatures: _tabular,
       );
 
-  /// 正文
+  /// Card Title — 任务名 / 日历事件名
+  /// 16sp / Medium 500 / 行高 1.4
+  static TextStyle cardTitle(BuildContext context) => TextStyle(
+        fontSize: 16,
+        fontWeight: FontWeight.w500,
+        height: 1.4,
+        color: context.palette.textPrimary,
+        fontFeatures: _tabular,
+      );
+
+  /// Body — 消息正文 / 任务详情摘要
+  /// 14sp / Regular 400 / 行高 1.5
   static TextStyle body(BuildContext context) => TextStyle(
         fontSize: 14,
         fontWeight: FontWeight.w400,
         height: 1.5,
         color: context.palette.textPrimary,
+        fontFeatures: _tabular,
       );
 
-  /// 强调正文
+  /// Caption — 时间标签 / 次要说明 / 底部导航文字
+  /// 12sp / Regular 400 / 行高 1.2
+  static TextStyle caption(BuildContext context) => TextStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w400,
+        height: 1.2,
+        color: context.palette.textSecondary,
+        fontFeatures: _tabular,
+      );
+
+  /// 强调正文（保留，用于加粗强调，沿用 Body 的 14sp/1.5）
   static TextStyle bodyStrong(BuildContext context) => TextStyle(
         fontSize: 14,
         fontWeight: FontWeight.w600,
         height: 1.5,
         color: context.palette.textPrimary,
+        fontFeatures: _tabular,
       );
 
-  /// 辅助说明
-  static TextStyle caption(BuildContext context) => TextStyle(
-        fontSize: 12.5,
-        fontWeight: FontWeight.w400,
-        height: 1.45,
-        color: context.palette.textSecondary,
-      );
-
-  /// 小标签 / 分区眉题
+  /// 眉题 / 小标签（OVERLINE）— 12sp / Medium 600 / 行高 1.2
+  /// 规范未单列，映射为 Caption 的加粗变体，用于分区眉题、筛选标签。
   static TextStyle overline(BuildContext context) => TextStyle(
-        fontSize: 11,
+        fontSize: 12,
         fontWeight: FontWeight.w600,
-        letterSpacing: 0.6,
-        height: 1.3,
-        color: context.palette.textHint,
+        height: 1.2,
+        color: context.palette.textSecondary,
+        fontFeatures: _tabular,
       );
 
-  /// 时间与数字（概览大数字）
-  static TextStyle number(BuildContext context) => TextStyle(
-        fontSize: 26,
-        fontWeight: FontWeight.w700,
-        height: 1.1,
-        letterSpacing: -0.5,
-        color: context.palette.textPrimary,
-      );
+  /// 大数字（概览看板）— 32sp / Bold 700 / 行高 1.2
+  /// 映射到 Display 级，等宽数字。
+  static TextStyle number(BuildContext context) => display(context);
 
-  /// 次级数字 / 时间
+  /// 次级数字 / 时间 — 映射到 Card Title 的加粗变体，等宽数字。
   static TextStyle numberSmall(BuildContext context) => TextStyle(
         fontSize: 16,
         fontWeight: FontWeight.w700,
         height: 1.2,
         color: context.palette.textPrimary,
+        fontFeatures: _tabular,
       );
+
+  /// 品牌标识 / 启动大标题 — 映射到 Page Title 级。
+  static TextStyle brand(BuildContext context) => pageTitle(context);
 }

@@ -1,12 +1,16 @@
 # TaskFlow Offline 1.0 — 工程架构说明
 
-> 版本：V1.0 ｜ 项目一：基础框架与 UI 系统 ｜ 最后更新：2026-11-14
+> 版本：V2.1 ｜ 项目一：基础框架与 UI/UX 视觉交互系统 ｜ 最后更新：2026-11-17
+>
+> V2.1 相对 V1.0 的变化：底部五栏收敛为四栏（工作台 / 日历 / AI 助手 / 我的）、
+> 工作台内部三 Tab、任务与日历统一到同一份演示数据源、四类日历事件、
+> 消息六态。**状态管理仍不引入第三方库**，理由见第五章。
 
 ---
 
 ## 一、架构目标
 
-项目一的核心不是"把五个页面画出来"，而是**给后续所有业务模块留一个能长住的骨架**。
+项目一的核心不是"把四个页面画出来"，而是**给后续所有业务模块留一个能长住的骨架**。
 因此定了四条硬约束：
 
 1. **页面不碰数据来源**：页面只从 mock 层读演示数据，后续换成数据库时页面代码不用改结构。
@@ -24,7 +28,7 @@
 | 设计规范 | Material 3 | 基础交互规范；视觉层由自建 `design_system` 覆盖，不直接套默认模板外观 |
 | JDK | Temurin 17.0.21 | AGP 9.1.0 / Gradle 9.3.1 要求 Java 17+ |
 | Android SDK | compile 36 / min 24 / target 36 | 沿用 Flutter 3.47.9 模板默认值，避免手动降 minSdk 触发 Flutter 引擎的兼容检查 |
-| 状态管理 | `StatefulWidget` + `ValueNotifier` | 项目一无真实数据源，Provider/Riverpod/Bloc 属于过度设计。`ValueNotifier` 只用于全局 `ThemeMode` 一个状态 |
+| 状态管理 | `StatefulWidget` + `ChangeNotifier` + `InheritedWidget` | 与策划案指定的 Riverpod 有偏差，**决策依据见 5.1**：页面级状态用 `setState`，跨页共享的演示数据用单例 `ChangeNotifier`，注入用 `InheritedWidget`。零第三方依赖，离线可构建 |
 | 路由 | Navigator 1.0 + 命名路由表 | 路由数量少且固定，常量表 + 参数对象最清晰；后续可平滑替换为 go_router，路由常量不变 |
 | 主题色板 | `ThemeExtension<AppPalette>` | 让"主题设置"能真正切换浅色/深色，而不是摆一个没反应的入口；所有组件用 `context.palette` 取色 |
 | 本地化 | `flutter_localizations`（SDK 自带） | Android 中文显示与日期选择器中文化，**不是第三方包** |
@@ -49,14 +53,14 @@ JDK 17.0.21+9   •  build-tools 36.0.0  •  platform-tools 37.0.1
 | `lib/core/` | 常量文案、纯 Dart 日期工具、错误抽象 | 被所有层依赖，自身不依赖 UI |
 | `lib/navigation/` | 路由表 `AppNavigation`、主容器 `AppShell`、导航配置 `AppTabs / AppRoutes / AppNavigator` | → `features/` |
 | `lib/design_system/` | 色板/字体/间距/圆角令牌 + 14 类通用组件 | 不依赖任何 feature |
-| `lib/features/*/presentation/` | 五大页面与页面私有 widget | → `design_system/`, `shared/`, `*/mock/` |
-| `lib/features/*/mock/` | **明确标记 DEMO ONLY** 的演示数据 | 只被同模块页面引用 |
-| `lib/shared/models/` | 跨模块展示模型（任务、事件、消息、课程） | 纯数据，无 UI 依赖 |
+| `lib/features/*/presentation/` | 四个主页面、工作台三个内嵌页与页面私有 widget | → `design_system/`, `shared/`, `*/data/`, `*/mock/` |
+| `lib/features/*/data/` | **跨页共享的演示数据源**（`ChangeNotifier` 单例） | 只依赖 `shared/models/` |
+| `lib/features/*/mock/` | **明确标记 DEMO ONLY** 的种子数据，只在首次访问时被 `data/` 读取一次 | 只被同模块 `data/` 引用 |
+| `lib/shared/models/` | 跨模块展示模型（任务、事件、消息、高亮） | 纯数据，无 UI 依赖 |
 | `lib/shared/widgets/` | 预留的跨模块共享 widget 位置 | — |
 
 **依赖原则**：`design_system` 不 import `features`；`features/A` 不 import `features/B/presentation`；
-首页统计通过 `dashboard/mock/dashboard_mock_data.dart` 聚合任务与日历的演示数据，
-而不是自己再硬编码一份。
+概览统计通过 `dashboard/mock/dashboard_mock_data.dart` **从共享数据源现算**，不自己硬编码一份。
 
 ---
 
@@ -69,7 +73,7 @@ MaterialApp
 └── AppShell (唯一 Scaffold)
     ├── PopScope               # Android 返回键
     ├── AppShellScope          # InheritedWidget，向下提供 switchTab
-    ├── body: IndexedStack    # 五个主页面常驻，保留滚动/筛选状态
+    ├── body: IndexedStack    # 四个主页面常驻，保留滚动/筛选状态
     └── bottomNavigationBar: AppBottomNavigation
 ```
 
@@ -77,11 +81,24 @@ MaterialApp
 SafeArea、统一标题区、宽屏限宽居中和把剩余空间交给页面的可滚动 body。
 这样避免嵌套 Scaffold 造成的键盘遮挡、SnackBar 冲突和重复导航栏。
 
-### 4.2 跨页面切栏
+### 4.2 跨页面切栏与工作台内部 Tab
 
-首页"点击待办概览 → 任务页"这类跳转，页面通过
-`AppShellScope.maybeOf(context)?.onSwitchTab(AppTab.tasks)` 请求切栏，
-不需要全局事件总线，也不把 Shell 的 State 层层下传。
+底部四栏：`AppTab { workbench, calendar, aiAssistant, profile }`。
+「任务」和「消息」不再是底部栏目，而是**工作台的三个胶囊 Tab**
+（`WorkbenchTab { overview, tasks, messages }`）。
+
+跨页跳转用两条路：
+
+| 目标 | 调用 | 说明 |
+|---|---|---|
+| 换底部栏目 | `AppShellScope.maybeOf(context)?.onSwitchTab(AppTab.calendar)` | 日历、AI、我的 |
+| 进工作台某 Tab | `AppShellScope.maybeOf(context)?.openWorkbench(WorkbenchTab.messages, messageFilter: InboxFilter.pending)` | 可**同时带筛选** |
+
+`openWorkbench` 带筛选这一点是硬的：概览的「待确认 2」点进去必须**已经筛好**，
+只跳过去不筛，等于把活又丢回给用户。
+
+工作台三个 Tab 用 `IndexedStack` + `TickerMode`：保留各自的滚动位置、搜索词、
+筛选状态，同时把隐藏页的动画停掉（三个页面的循环动画一起跑会白耗电）。
 
 ### 4.3 子页面路由
 
@@ -106,9 +123,37 @@ SafeArea、统一标题区、宽屏限宽居中和把剩余空间交给页面的
 
 ## 五、状态管理规范
 
+### 5.1 与策划案的偏差：为什么没有引入 Riverpod（明确决策）
+
+策划案（TF-01 第三章）指定 Riverpod。**项目一保留了零依赖方案**，这是一次
+有记录的偏差，不是遗漏：
+
+| 维度 | Riverpod | 当前实现 |
+|---|---|---|
+| 依赖 | `flutter_riverpod` + `riverpod_annotation` + 代码生成 | **0 个第三方包** |
+| 离线构建 | 需要 `pub get` 成功拉到包 | 断网也能 `flutter build` |
+| 本项目状态规模 | 1 个主题 + 4 份演示数据 | 5 个 `ChangeNotifier` 单例 |
+| 测试方式 | `ProviderContainer` + override | 直接 `instance.resetForTest()` |
+
+**判断依据**：项目一没有异步数据源、没有依赖图、没有生命周期复杂的 provider。
+用 Riverpod 解决的是"没有发生的问题"，换来的是构建链上多三个包和一层代码生成。
+策划案真正要的是「状态能从页面里提出来、跨页能同步」——这一点用
+`ChangeNotifier` 单例 + `InheritedWidget` 已经做到，并且**有测试守着**
+（勾任务 → 概览进度环变、加任务 → 日历多一条）。
+
+**接入方案（项目二起）**：`features/*/data/*_store.dart` 里的单例都实现
+`ChangeNotifier`，迁移时把它包成 `ChangeNotifierProvider` 即可，
+页面侧的 `AnimatedBuilder` / `listen` 换成 `Consumer`，**不需要重写页面结构**。
+这也是为什么数据层要独立成 `data/` 而不是塞在页面 State 里。
+
+### 5.2 三层状态
+
 - 页面局部状态（筛选、搜索词、选中日期、视图模式）→ `StatefulWidget` 的 `setState`。
-- 唯一全局状态（主题模式）→ `AppConfig.themeMode`（`ValueNotifier<ThemeMode>`），
+- 唯一全局 UI 状态（主题模式）→ `AppConfig.themeMode`（`ValueNotifier<ThemeMode>`），
   `TaskFlowApp` 用 `ValueListenableBuilder` 重建 MaterialApp，切换即时生效。
+- 跨页共享的演示数据 → `features/*/data/` 下的单例 `ChangeNotifier`
+  （`DemoTaskStore` / `DemoInboxStore` / `DemoCalendarStore` / `AiChatStats`），
+  页面 `addListener` 后重绘，退出应用即丢弃。
 - 页面四种状态统一由 `AppStateView`（`normal / empty / loading / error`）承载。
   项目一没有真实异步数据源，因此只有 `normal / empty` 会真实出现；
   `loading / error` 分支已实现并在 `TaskDetailPage` 参数缺失时使用 `error`，
@@ -118,11 +163,18 @@ SafeArea、统一标题区、宽屏限宽居中和把剩余空间交给页面的
 
 ## 六、演示数据规范
 
-- 全部集中在 `features/*/mock/*_mock_data.dart`，文件头有 `⚠️ 演示数据（DEMO ONLY）` 标识。
+- 种子集中在 `features/*/mock/*_mock_data.dart`，文件头有 `⚠️ 演示数据（DEMO ONLY）` 标识。
+- **跨页可见的数据必须走 `features/*/data/` 的共享单例**，不能放在页面 State 里：
+  V2.0 时日历自己造了 8 条事件、任务页读 `DemoTaskStore`，结果"任务加了一条、
+  日历什么也没发生"——这正是验收清单 P0 第一条指出的问题。
 - 日期以 `DateTime.now()` 为基准相对生成，避免写死日期几天后全变逾期。
 - 页面里统一显示「演示数据」标签，未实现的动作统一用 `AppFeedback` 给明确反馈，
   统一文案来自 `AppStrings.comingSoon` / `AppConfig.placeholderMessage`。
-- **绝不把 mock 当真实数据**：新建任务、导入消息、归档、删除等操作只做表单校验与演示反馈，不落库。
+- **数据是活的、但不是持久的**：新建 / 勾选 / 删除 / 归档 / 转化都**真的改内存数据**，
+  概览、任务、日历三处同步变化；退出应用后全部恢复种子。
+- **日历的任务事件不复制**：`DemoCalendarStore.events` 每次读取都从
+  `DemoTaskStore.items` 现算任务事件，只有考试 / 个人安排 / 学习计划存在日历自己那份里。
+  派生而不是复制，是为了"只有一份真相"——复制就必然有同步失败的那一天。
 
 ---
 
@@ -138,6 +190,9 @@ SafeArea、统一标题区、宽屏限宽居中和把剩余空间交给页面的
 | 键盘遮挡 | 表单页 `resizeToAvoidBottomInset: true` + `SingleChildScrollView`；`AppBottomSheet` 按 `viewInsets.bottom` 加内边距 |
 | 系统字体缩放 | 不强行钳制 `textScaler`，靠自适应布局与 ellipsis 兜底；测试覆盖 1.35 倍缩放 |
 | 深色模式 | `AppPalette.dark` 全量色板；`ThemeMode.system` 跟随系统，`ThemeSettingsPage` 可手动切换 |
+
+> V2.1 起在 Android 14 模拟器（1080×2400 / 420dpi）上实装核对过：状态栏不压标题、
+> 手势条不压底部导航、深色模式下无白底卡片。真机仍未验证，见 README「已知限制」。
 
 ---
 
@@ -172,7 +227,7 @@ features/tasks/
 | 后续能力 | 建议落点 | 项目一是否实现 |
 |---|---|---|
 | 任务 CRUD / SQLite | `features/tasks/data` + `domain` | ❌ |
-| 课程 / 考试数据 | `features/calendar/data` + `domain` | ❌ |
+| 课程 / 考试数据 | `features/calendar/data` + `domain` | ❌（课程不在范围内，考试走日历演示数据） |
 | 真实日历事件计算 | `features/calendar/application` | ❌ |
 | 通知监听 / 消息收集 | `features/inbox/data`（Android 原生通道） | ❌ |
 | 系统分享接收 | `android/app/src/main/AndroidManifest.xml` 增 intent-filter | ❌ |
@@ -207,7 +262,9 @@ features/tasks/
 |---|---|---|
 | 不用第三方状态管理 | 项目一无业务数据，避免过度架构 | 后续业务复杂时需评估引入，但页面结构不必推倒 |
 | `AppScaffold` 不是 Scaffold | 避免嵌套 Scaffold 的键盘/SnackBar 冲突 | 子页面需自己用 Scaffold（已统一封装） |
-| `IndexedStack` 常驻五页 | 切换后保留滚动位置与筛选状态 | 五个页面常驻内存，本项目页面都很轻，可接受 |
+| `IndexedStack` 常驻四页 | 切换后保留滚动位置与筛选状态 | 四个页面常驻内存，本项目页面都很轻，可接受 |
+| 不引入 Riverpod | 项目一没有异步数据源与依赖图，见 5.1 | 后续业务复杂时按 5.1 的迁移路径接入 |
+| 任务事件从任务表派生 | 避免两份数据不同步 | 每次读日历都要遍历任务表（演示量级可接受） |
 | 主题用 `ThemeExtension` | 让深色模式与主题设置成为真功能 | 组件必须统一用 `context.palette`，不能硬编码颜色 |
-| 只装 commandline-tools，不装 Android Studio | 无人值守、无需 GUI 交互即可构建 APK | 无法做模拟器真机验证，已如实记录 |
+| 只装 commandline-tools + emulator | 无需 Android Studio 即可构建与模拟器验证 | 真机验证仍需手工完成，已如实记录 |
 | Release 用 debug 签名 | 保证"能直接安装" | 上架前必须换正式签名 |

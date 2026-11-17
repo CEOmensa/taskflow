@@ -95,8 +95,8 @@ StatusTag(label: task.categoryLabel, tone: StatusTone.brand, compact: true);
 // 底部面板（自动处理键盘遮挡）
 AppBottomSheet.show<void>(
   context,
-  title: '高等数学',
-  subtitle: '11月14日 周六 · 课程',
+  title: '高等数学第 3 章随堂测验',
+  subtitle: '11月14日 周六 · 考试',
   child: Column(children: <Widget>[ /* 详情内容 */ ]),
 );
 
@@ -159,6 +159,12 @@ AppBottomSheet / EmptyState / PrimaryButton` 等都在 **≥3 个页面**使用�
 `HighlightList` 而不是 `TaskCard`，因为两者的信息结构不同（前者是紧凑提醒条），
 强行复用反而会损害信息层次。
 
+> **`TaskCard` 只画圆环，不管「勾完之后卡片去哪」**（第十三轮）。勾选的三段动效
+> （原地停留 → 收起 → 归入已完成）由任务页控制：页面持有停留卡片、负责分组与
+> `SizeTransition`，`TaskCard` 只负责在 `isCompleted` 变化时弹一下圆环。
+> 组件本身不碰数据源、也不做位移，符合下面「只接收数据与回调」的约定。
+
+
 ---
 
 ## 四、组件开发约定
@@ -171,3 +177,146 @@ AppBottomSheet / EmptyState / PrimaryButton` 等都在 **≥3 个页面**使用�
 6. 长文本必须 `maxLines` + `TextOverflow.ellipsis`，容器用 `Expanded` / `Flexible` / `Wrap`。
 7. 交互元素加 `Semantics`（按钮、选中态），便于无障碍与自动化测试。
 8. 新组件登记到本文件，并在 `test/design_system_test.dart` 补一个渲染/点击用例。
+
+---
+
+## 五、V2.0 新增组件（TF-01 UI/UX V2.0）
+
+### 5.1 `AppSegmentedControl`（胶囊分段控件）
+
+`design_system/components/segmented_control.dart`
+
+工作台顶部「概览 / 任务 / 消息」的切换器。`AnimatedPositioned` 滑动指示器，
+220ms `easeOutCubic`；每个分段包 `Semantics(button: true, selected: ...)`。
+
+```dart
+AppSegmentedControl(
+  labels: const <String>['概览', '任务', '消息'],
+  selectedIndex: index,
+  onChanged: (int i) => setState(() => index = i),
+)
+```
+
+> 测试里要点某个 Tab，必须用 `find.descendant(of: find.byType(AppSegmentedControl),
+> matching: find.text('任务'))` 限定——页面正文里也有「任务」这两个字。
+
+### 5.2 `ProgressRing` / `ProgressRingSummary`（进度环）
+
+`design_system/components/progress_ring.dart`
+
+`CustomPainter` 画轨道 + 进度弧（从 `-π/2` 起画、圆头收尾），500ms `easeOutCubic`
+插值；系统开「减少动画」时直接给终态。`Semantics` 里带百分比 `value`。
+
+```dart
+ProgressRing(
+  value: 0.4,
+  size: 92,
+  strokeWidth: 9,
+  color: palette.brand,
+  semanticLabel: '今日任务进度',
+  center: Text('40%'),
+)
+```
+
+> **只负责画比例**，不知道比例从哪来。概览页的 `TodayProgressCard` 与 AI 数据分析卡
+> 都用它，保证两处字号/线宽一致。
+
+### 5.3 AI 响应卡四件套
+
+`design_system/components/ai_response_card.dart`
+
+| 组件 | 用途 | 安全等级 |
+|---|---|---|
+| `AiTaskQueryCard` | 任务查询结果（列表 + 条数） | 一级：只读 |
+| `AiStudyPlanCard` | 学习计划建议（确认 / 调整 + 冲突标签） | 二级：要确认 |
+| `AiAnalysisCard` | 数据分析（进度环 + 已完成/待完成/逾期） | 一级：只读 |
+| `AiActionConfirmCard` | 批量操作确认（危险色 + 影响说明） | 三级：危险 |
+
+四者共用外壳 `AiResponseCard({icon, title, subtitle, child, trailing, accent, footer,
+dangerous})`，所以圆角、内边距、图标尺寸只有一份定义。
+
+### 5.4 概览页四个业务组件
+
+`features/dashboard/presentation/widgets/`
+
+| 组件 | 说明 |
+|---|---|
+| `TodayProgressCard` | 进度环 + 「已完成 x / 总 y 项」+ 逾期小字。全部完成时环变成功绿 |
+| `HighlightRail` | 重要事项**横向**卡片（宽 208dp），左侧 3dp 状态色条 + 标签 + 标题 + 时间 |
+| `InboxStatCard` | 待处理消息：未处理 / 已转化 / 已归档**三个独立口径**，点整卡跳消息 Tab 并带「未处理」筛选 |
+| `QuickActionsPanel` | 快捷操作宫格，字号 > 1.2 倍时自动从 4 列变 2 列 |
+
+> `HighlightRail` 的卡片高度是**跟随系统字体缩放**算出来的（基数 126，
+> `(126 * (1 + (scale - 1) * 0.6)).clamp(126, 190)`）。写死会在 1.35 倍字体下
+> 报 `RenderFlex overflowed by 9.0 pixels`——这是实测出来的数字，不是估的。
+
+### 5.5 我的页面两个组件
+
+`features/profile/presentation/widgets/`
+
+| 组件 | 说明 |
+|---|---|
+| `AiModelStatusCard` | AI 模型状态：固定「未接入」，三行「模型状态 / 回复来源 / 数据位置」+ 演示说明 |
+| `DataManageGrid` | 2×2 数据管理宫格，前三格显示当前演示数据真实条数 |
+
+> `AiModelStatusCard` 的文案有硬约束：**不许**出现「正在加载 / 已就绪 / 占用 xx MB」。
+> 项目一没有模型，任何加载态都是假的。`profile_data_manage_test.dart` 里有反向断言守着。
+
+### 5.6 快速添加
+
+`features/quick_add/`
+
+| 文件 | 说明 |
+|---|---|
+| `quick_add_sheet.dart` | 面板本体。一句话输入 + 手动表单（日期/时间/优先级/分类/预计耗时/类型） |
+| `quick_add_fab.dart` | 右下角 FAB + **顶层函数 `openQuickAdd(context)`** |
+
+`openQuickAdd` 是顶层函数而不是 FAB 的私有方法：入口有两个（FAB、概览页快捷操作宫格），
+各写一份必然长歪。它负责「开面板 → 落库 → 4 秒 SnackBar + 撤销」，页面只管摆按钮。
+
+---
+
+## 六、V2.1 新增组件
+
+本轮新增 5 个（3 个在设计系统里，2 个在功能层但**跨页复用**）：
+
+| 组件 | 文件 | 复用范围 | 解决的问题 |
+|---|---|---|---|
+| `AppSearchField` | `design_system/components/app_search_field.dart` | 任务页、消息页 | 之前两处各写一个「带放大镜的输入框」，图标大小、清空按钮、提示语都不一样 |
+| `TimeGridBackdrop` | `calendar/presentation/widgets/time_grid.dart` | 周视图、日视图 | 两个视图各画一遍网格必然对不齐（56dp vs 60dp 那种） |
+| `TimeBlock` | 同上 | 周视图、日视图 | 块高、拖动吸附、虚线边框（AI 建议）全在这里 |
+| `DayDetailSheet` | `calendar/.../day_detail_sheet.dart` | 日历月视图 | 点日期弹出当日详情，按类型分组 |
+| `showEventDetailSheet` | `calendar/.../event_detail_sheet.dart` | 日历、概览「今日学习安排」 | 两处点开的本来就是同一件事，面板各写一份迟早不一致 |
+
+### 6.1 `AppSearchField`
+
+```dart
+AppSearchField(
+  controller: _searchController,
+  hintText: '搜索消息内容或来源',
+  onChanged: (String v) => setState(() => _query = v),
+  // 可选：覆盖右侧按钮（任务页用它放「关闭搜索」）
+  trailing: IconButton(icon: ..., onPressed: _toggleSearch),
+)
+```
+
+约定：
+1. **有字才出现清空按钮**，没字时右侧留空——不摆一个点了没反应的图标；
+2. 清空只清输入框并回调空串，**不动筛选状态**（清搜索 ≠ 重置筛选）；
+3. 右侧按钮需要换成别的动作时用 `trailing`，不要复制一份输入框。
+
+### 6.2 时间轴三件套
+
+```dart
+TimelineMetrics.hourHeight      // 56dp/小时，周/日视图共用
+TimelineMetrics.offsetOf(480)   // 8:00 → 距顶部多少像素
+TimelineMetrics.minutesAt(px)   // 像素 → 分钟，自动吸附 15 分钟
+```
+
+`TimeBlock` 的 `compactTimeLabel` 由调用方（`TimelineBoard`）决定传不传：
+一周 7 列时列宽只有 47dp，能不能放下「8:00-9:50」只有看板算得出来。
+放不下就传 `null`，块里只留标题——截成「8:0…」比不写更糟。
+
+`TimeBlock` 返回的是 `Positioned`，**必须**是 `Stack` 的直接子级。想给它套
+`Align`/`FractionallySizedBox` 做分栏会在运行期报 `Incorrect use of ParentDataWidget`，
+分栏请用 `LayoutBuilder` 量出列宽后把 `left` / `width` 算成像素传进来。

@@ -1,7 +1,64 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// ---------------------------------------------------------------------------
+// 签名策略
+//
+// 存在 android/key.properties 时，release 包用你自己的签名（正式流程）。
+//
+// 不存在时，**release 构建直接失败**，而不是悄悄退回 debug 签名。
+// 原因：debug 证书签出来的 release 包文件名、体积、功能都和正式包一样，
+// 只有证书不同；一旦被当成正式包分发，用户装上后永远无法用正式签名覆盖升级，
+// 必须卸载重装并丢失本地数据。这个代价远高于"内部测试多敲一个参数"。
+//
+// 内部测试包必须显式放行：
+//   ORG_GRADLE_PROJECT_allowDebugSigning=true flutter build apk --release
+// 推荐直接跑 tools/build_apk.sh —— 它会自动判断签名模式、
+// 构建后核对证书指纹，并按签名类型命名产物。
+//
+// debug 构建（flutter run / assembleDebug）不受影响。
+// 模板见 android/key.properties.example，流程见 docs/release_signing.md。
+// key.properties / *.jks / *.keystore 都已在 .gitignore 里，不会进仓库。
+// ---------------------------------------------------------------------------
+val keystorePropertiesFile = rootProject.file("key.properties")
+val keystoreProperties = Properties()
+val hasReleaseKeystore = keystorePropertiesFile.exists()
+if (hasReleaseKeystore) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+
+val allowDebugSigning =
+    (project.findProperty("allowDebugSigning") as String?)?.toBoolean() ?: false
+
+// 只在真正要打 Release 包时拦截；IDE 同步（taskNames 为空）和 debug 构建都放过。
+val isReleaseTask = gradle.startParameter.taskNames.any {
+    it.contains("Release", ignoreCase = true)
+}
+
+if (isReleaseTask && !hasReleaseKeystore && !allowDebugSigning) {
+    throw GradleException(
+        """
+        ┌──────────────────────────────────────────────────────────────┐
+        │ release 构建已中止：找不到 android/key.properties            │
+        └──────────────────────────────────────────────────────────────┘
+        正式包必须用正式签名。当前会用 debug 证书签发，那个包无法被正式版本覆盖升级。
+
+        如果你在准备正式发布：
+          1. cp android/key.properties.example android/key.properties
+          2. 按 docs/release_signing.md 生成并填写 keystore 信息
+          3. 重新构建
+
+        如果你只是要一个内部测试包（明确知道它不能发布）：
+          运行 ./tools/build_apk.sh
+          或手动：ORG_GRADLE_PROJECT_allowDebugSigning=true flutter build apk --release
+        """.trimIndent()
+    )
 }
 
 android {
@@ -15,10 +72,7 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "cn.edu.cumt.taskflow"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
@@ -29,11 +83,25 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+                storePassword = keystoreProperties.getProperty("storePassword")
+                storeFile = keystoreProperties.getProperty("storeFile")?.let { file(it) }
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // 走到这里只有两种情况：有正式 keystore，或调用方显式放行了内部测试签名。
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

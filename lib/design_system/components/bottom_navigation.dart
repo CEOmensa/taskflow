@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../../navigation/navigation_config.dart';
 import '../colors.dart';
-import '../radius.dart';
 import '../spacing.dart';
 import '../typography.dart';
 
@@ -37,8 +36,10 @@ class AppBottomNavigation extends StatelessWidget {
             children: List<Widget>.generate(AppTabs.items.length, (int index) {
               final AppTabItem item = AppTabs.items[index];
               final bool selected = index == currentIndex;
+              // 选中态用 brandInk 而非 brand：深色主题下 #3B82F6 写在
+              // #1E293B 上只有 3.29:1，12sp 的文字不达标。
               final Color color =
-                  selected ? palette.brand : palette.textHint;
+                  selected ? palette.brandInk : palette.textSecondary;
               return Expanded(
                 child: Semantics(
                   selected: selected,
@@ -49,37 +50,23 @@ class AppBottomNavigation extends StatelessWidget {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: <Widget>[
-                        AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: selected
-                                ? palette.brandSoft
-                                : Colors.transparent,
-                            borderRadius:
-                                BorderRadius.circular(AppRadius.chip),
-                          ),
-                          child: Icon(
-                            selected ? item.activeIcon : item.icon,
-                            size: AppSpacing.iconLarge - 2,
-                            color: color,
-                          ),
+                        // 规范第 8 节：图标由线性无缝切换为面性，不做胶囊底、
+                        // 不做过度放大跳跃动画，保持沉稳。
+                        Icon(
+                          selected ? item.activeIcon : item.icon,
+                          size: AppSpacing.iconLarge,
+                          color: color,
                         ),
                         const SizedBox(height: 3),
                         Text(
                           item.label,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: AppTypography.overline(context).copyWith(
+                          style: AppTypography.caption(context).copyWith(
                             color: color,
-                            fontSize: 10.5,
                             fontWeight: selected
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                            letterSpacing: 0,
+                                ? FontWeight.w600
+                                : FontWeight.w400,
                           ),
                         ),
                       ],

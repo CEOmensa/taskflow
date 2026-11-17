@@ -13,12 +13,14 @@ class AppTextField extends StatelessWidget {
   const AppTextField({
     super.key,
     this.controller,
+    this.focusNode,
     this.hintText,
     this.labelText,
     this.prefixIcon,
     this.suffix,
     this.onChanged,
     this.onTap,
+    this.onSubmitted,
     this.validator,
     this.keyboardType,
     this.textInputAction,
@@ -31,12 +33,14 @@ class AppTextField extends StatelessWidget {
   });
 
   final TextEditingController? controller;
+  final FocusNode? focusNode;
   final String? hintText;
   final String? labelText;
   final IconData? prefixIcon;
   final Widget? suffix;
   final ValueChanged<String>? onChanged;
   final VoidCallback? onTap;
+  final ValueChanged<String>? onSubmitted;
   final String? Function(String?)? validator;
   final TextInputType? keyboardType;
   final TextInputAction? textInputAction;
@@ -61,12 +65,14 @@ class AppTextField extends StatelessWidget {
     );
     return TextFormField(
       controller: controller,
+      focusNode: focusNode,
       initialValue: initialValue,
       autofocus: autofocus,
       readOnly: readOnly,
       enabled: enabled,
       onChanged: onChanged,
       onTap: onTap,
+      onFieldSubmitted: onSubmitted,
       validator: validator,
       keyboardType: keyboardType,
       textInputAction: textInputAction,

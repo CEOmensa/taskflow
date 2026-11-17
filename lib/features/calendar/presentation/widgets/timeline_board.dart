@@ -1,0 +1,332 @@
+import 'package:flutter/material.dart';
+
+import '../../../../core/utils/date_utils.dart';
+import '../../../../design_system/colors.dart';
+import '../../../../design_system/spacing.dart';
+import '../../../../design_system/typography.dart';
+import '../../../../shared/models/calendar_event.dart';
+import 'month_grid.dart';
+import 'time_grid.dart';
+
+/// 时间轴看板：日视图（1 列）与周视图（7 列）共用同一个组件。
+///
+/// 为什么共用：两个视图的差别只是「列数」，刻度、块高、拖动吸附、冲突提示
+/// 完全一样。各写一份必然出现「日视图能拖、周视图拖不动」这类偏差。
+///
+/// 布局：
+/// ```
+/// [星期头（周视图才有）]
+/// [全天事件条]
+/// ┌────┬────┬────┬────┐
+/// │刻度│ 列 │ 列 │ 列 │   ← 每列是 Stack，块按时间比例绝对定位
+/// └────┴────┴────┴────┘
+/// ```
+class TimelineBoard extends StatefulWidget {
+  const TimelineBoard({
+    super.key,
+    required this.days,
+    required this.events,
+    required this.onTapEvent,
+    required this.onMoveEvent,
+    this.selectedDay,
+    this.onSelectDay,
+    this.scrollToHour = 8,
+  });
+
+  /// 要显示的日期（日视图 1 个、周视图 7 个）。
+  final List<DateTime> days;
+
+  /// 全部事件（内部按天过滤）。
+  final List<CalendarEvent> events;
+
+  final ValueChanged<CalendarEvent> onTapEvent;
+
+  /// 拖动结束：把事件挪到新的开始时刻（当天第几分钟）。
+  final void Function(CalendarEvent event, int newStartMinutes) onMoveEvent;
+
+  final DateTime? selectedDay;
+  final ValueChanged<DateTime>? onSelectDay;
+
+  /// 初次滚动到的时刻（默认 8:00，而不是 6:00 —— 6-8 点通常是空的）。
+  final int scrollToHour;
+
+  @override
+  State<TimelineBoard> createState() => _TimelineBoardState();
+}
+
+class _TimelineBoardState extends State<TimelineBoard> {
+  late final ScrollController _scroll = ScrollController(
+    initialScrollOffset: (widget.scrollToHour - TimelineMetrics.startHour)
+            .clamp(0, 18) *
+        TimelineMetrics.hourHeight,
+  );
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  bool get _dense => widget.days.length > 1;
+
+  List<CalendarEvent> _eventsOf(DateTime day) => widget.events
+      .where((CalendarEvent e) => AppDateUtils.isSameDay(e.date, day))
+      .toList();
+
+  /// 全天事件条只显示**当前看板范围内的**全天事件。
+  ///
+  /// 之前这里没按 [TimelineBoard.days] 过滤，日视图会把别的日子的全天事项
+  /// 也铺在顶上——用户以为今天有一件事，其实那是下周的。
+  List<CalendarEvent> get _allDayEvents => widget.events
+      .where((CalendarEvent e) =>
+          e.isAllDay &&
+          widget.days.any((DateTime day) => AppDateUtils.isSameDay(e.date, day)))
+      .toList();
+
+  @override
+  Widget build(BuildContext context) {
+    final AppPalette palette = context.palette;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        if (_allDayEvents.isNotEmpty) ...<Widget>[
+          _allDayStrip(context, palette),
+          const SizedBox(height: AppSpacing.s),
+        ],
+        // 星期头（周视图）：可点击切到那一天
+        if (_dense) ...<Widget>[
+          _weekHeader(context, palette),
+          const SizedBox(height: AppSpacing.xs),
+        ],
+        // 顶部留 8dp：刻度标签是「时刻 - 7dp」居中画的，6:00 那个标签
+        // 有 7dp 长在网格上方，不留白就会被页面顶边齐刷刷切掉半行。
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: SizedBox(
+            height: TimelineMetrics.totalHeight,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const TimeGutter(),
+                Expanded(
+                  child: SingleChildScrollView(
+                    controller: _scroll,
+                    child: SizedBox(
+                      height: TimelineMetrics.totalHeight,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          for (int i = 0; i < widget.days.length; i++)
+                            Expanded(
+                              child: _dayColumn(
+                                context,
+                                palette,
+                                widget.days[i],
+                                isLast: i == widget.days.length - 1,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: AppSpacing.s),
+        Row(
+          children: <Widget>[
+            Icon(Icons.touch_app_outlined, size: 13, color: palette.textHint),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                '拖动时间块可调整时间（演示，仅本次会话生效）；虚线块是 AI 建议、待确认',
+                style: AppTypography.caption(context).copyWith(
+                  color: palette.textHint,
+                  fontSize: 10.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _weekHeader(BuildContext context, AppPalette palette) {
+    return Row(
+      children: <Widget>[
+        const SizedBox(width: TimelineMetrics.gutterWidth),
+        for (final DateTime day in widget.days)
+          Expanded(
+            child: Semantics(
+              button: true,
+              selected: widget.selectedDay != null &&
+                  AppDateUtils.isSameDay(day, widget.selectedDay!),
+              label: AppDateUtils.dayLabel(day),
+              child: InkWell(
+                onTap: () => widget.onSelectDay?.call(day),
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Column(
+                    children: <Widget>[
+                      Text(
+                        '周${AppDateUtils.weekdayLabels[day.weekday - 1]}',
+                        style: AppTypography.overline(context).copyWith(
+                          fontSize: 9.5,
+                          letterSpacing: 0,
+                          color: palette.textHint,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${day.day}',
+                        style: AppTypography.numberSmall(context).copyWith(
+                          fontSize: 13,
+                          color: palette.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 全天事件条：单独一行，不占时间轴。
+  ///
+  /// 「全天」放在 06:00 的位置会让人以为它从早上六点开始，
+  /// 所以严格与时间轴分开。
+  Widget _allDayStrip(BuildContext context, AppPalette palette) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          '全天',
+          style: AppTypography.overline(context).copyWith(letterSpacing: 0),
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        Wrap(
+          spacing: AppSpacing.xs,
+          runSpacing: AppSpacing.xs,
+          children: <Widget>[
+            for (final CalendarEvent event in _allDayEvents)
+              InkWell(
+                onTap: () => widget.onTapEvent(event),
+                borderRadius: BorderRadius.circular(6),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.s,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: MonthGrid.dotColorOf(event.type, palette)
+                        .withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    // 周视图里 7 天的全天事项挤在一行，不标日期就分不清是哪天。
+                    _dense
+                        ? '${event.date.day}日 ${event.title}'
+                        : event.title,
+                    style: AppTypography.caption(context).copyWith(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      color: MonthGrid.dotColorOf(event.type, palette),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _dayColumn(
+    BuildContext context,
+    AppPalette palette,
+    DateTime day, {
+    required bool isLast,
+  }) {
+    final List<CalendarEvent> dayEvents = _eventsOf(day)
+        .where((CalendarEvent e) => !e.isAllDay)
+        .toList();
+    final Map<String, OverlapLayout> layout = OverlapLayout.of(dayEvents);
+    final bool selected =
+        widget.selectedDay != null && AppDateUtils.isSameDay(day, widget.selectedDay!);
+
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(
+          right: isLast
+              ? BorderSide.none
+              : BorderSide(color: palette.divider.withValues(alpha: 0.5)),
+        ),
+        // 选中日给一层极淡的底色，周视图里知道自己在看哪天。
+        color: selected && _dense
+            ? palette.brand.withValues(alpha: 0.03)
+            : Colors.transparent,
+      ),
+      // 用 LayoutBuilder 量出列宽，再把「第几栏 / 共几栏」直接算成像素。
+      // 交给 Align/FractionallySizedBox 去做会把 TimeBlock 里的 Positioned
+      // 埋进非 Stack 父级，运行期直接报 Incorrect use of ParentDataWidget。
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          final double columnWidth = constraints.maxWidth;
+          return Stack(
+            children: <Widget>[
+              const Positioned.fill(child: TimeGridBackdrop()),
+              for (final CalendarEvent event in dayEvents)
+                _lanedBlock(context, event, layout[event.id], columnWidth),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// 同一时段重叠的事件横向分栏显示。
+  ///
+  /// 两块完全重叠时，上面那块会把下面那块整个盖住，用户以为「今天只有一件事」。
+  /// 分栏后两件事都看得见，代价是每块窄一点——比看不见好。
+  Widget _lanedBlock(
+    BuildContext context,
+    CalendarEvent event,
+    OverlapLayout? layout,
+    double columnWidth,
+  ) {
+    final AppPalette palette = context.palette;
+    final int lane = layout?.lane ?? 0;
+    final int laneCount = layout?.laneCount ?? 1;
+    final double laneWidth = columnWidth / laneCount;
+
+    // 周视图一天只有 1/7 屏宽（约 47dp），还要再扣掉色条与内边距，
+    // 真正能放字的宽度只剩 30dp 上下：
+    // - 58dp 以上（平板 / 重叠分栏只有一栏时）放得下「8:00-9:50」；
+    // - 40dp 以上只放得下开始时刻「8:00」；
+    // - 再窄就只留标题，起止时间靠块的上下边缘与点开详情来读。
+    final String? compactLabel = !_dense
+        ? null
+        : (laneWidth >= 58
+            ? event.compactTimeRange
+            : (laneWidth >= 40 ? event.compactStartLabel : null));
+
+    return TimeBlock(
+      event: event,
+      color: MonthGrid.dotColorOf(event.type, palette),
+      dense: _dense,
+      compactTimeLabel: compactLabel,
+      left: laneCount <= 1 ? null : lane * laneWidth,
+      width: laneCount <= 1 ? null : laneWidth,
+      onTap: () => widget.onTapEvent(event),
+      onMoved: (int newStart) => widget.onMoveEvent(event, newStart),
+    );
+  }
+}

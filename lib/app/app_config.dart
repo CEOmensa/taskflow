@@ -10,8 +10,10 @@ class AppConfig {
 
   static const String appName = 'TaskFlow';
   static const String appTagline = '把今天安排明白';
-  static const String version = '1.0.0';
-  static const int buildNumber = 1;
+  /// 与 `pubspec.yaml` 的 `version:` 必须保持一致，否则「关于」页显示的版本
+  /// 会和实际安装包对不上（有测试守住，见 `test/version_consistency_test.dart`）。
+  static const String version = '2.1.0';
+  static const int buildNumber = 15;
 
   /// Android 唯一包名（后续版本不得随意更改，否则会被系统视为不同应用）
   static const String applicationId = 'cn.edu.cumt.taskflow';
@@ -21,6 +23,9 @@ class AppConfig {
   /// 尚未实现的后续功能统一反馈文案，避免伪装成已完成功能。
   static const String placeholderMessage = '该功能将在后续版本开放';
   static const String demoHint = '当前为演示数据，未接入本地数据库';
+
+  /// 版本用途说明：内部测试包与正式发布包必须能一眼区分。
+  static const String buildChannel = '内部测试包 · 仅用于界面与交互验收';
 
   /// 主题模式：由「我的 → 主题设置」真实修改，全局即时生效。
   static final ValueNotifier<ThemeMode> themeMode =

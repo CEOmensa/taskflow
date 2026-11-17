@@ -2,9 +2,10 @@
 class AppStrings {
   const AppStrings._();
 
-  static const String dashboard = '首页';
+  static const String workbench = '工作台';
   static const String calendar = '日历';
-  static const String inbox = '收集箱';
+  static const String aiAssistant = 'AI 助手';
+  static const String inbox = '消息';
   static const String tasks = '任务';
   static const String profile = '我的';
 

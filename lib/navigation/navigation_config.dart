@@ -3,8 +3,24 @@ import 'package:flutter/material.dart';
 import '../core/constants/app_strings.dart';
 import '../shared/models/task_item.dart';
 
-/// 底部导航五个栏目。枚举顺序 == IndexedStack 子页顺序，不得随意调整。
-enum AppTab { dashboard, calendar, inbox, tasks, profile }
+/// 底部导航四个一级栏目（策划案第六章）。
+///
+/// 枚举顺序 == IndexedStack 子页顺序，不得随意调整。
+/// 原来的「任务」「收集箱」不是一级菜单，而是工作台内部的 Tab——
+/// 它们和「概览」是同一件事的三个视角，拆成三个底部入口只会让导航栏拥挤、
+/// 也让「打开应用先看今天」这件事变得不明确。
+enum AppTab { workbench, calendar, aiAssistant, profile }
+
+/// 工作台内部的三个 Tab（策划案 2.1-A）。
+enum WorkbenchTab {
+  overview('概览'),
+  tasks('任务'),
+  messages('消息');
+
+  const WorkbenchTab(this.label);
+
+  final String label;
+}
 
 class AppTabItem {
   const AppTabItem({
@@ -25,10 +41,10 @@ class AppTabs {
 
   static const List<AppTabItem> items = <AppTabItem>[
     AppTabItem(
-      tab: AppTab.dashboard,
-      label: AppStrings.dashboard,
-      icon: Icons.home_outlined,
-      activeIcon: Icons.home_rounded,
+      tab: AppTab.workbench,
+      label: AppStrings.workbench,
+      icon: Icons.dashboard_outlined,
+      activeIcon: Icons.dashboard_rounded,
     ),
     AppTabItem(
       tab: AppTab.calendar,
@@ -37,16 +53,13 @@ class AppTabs {
       activeIcon: Icons.event_note_rounded,
     ),
     AppTabItem(
-      tab: AppTab.inbox,
-      label: AppStrings.inbox,
-      icon: Icons.inbox_outlined,
-      activeIcon: Icons.inbox_rounded,
-    ),
-    AppTabItem(
-      tab: AppTab.tasks,
-      label: AppStrings.tasks,
-      icon: Icons.assignment_outlined,
-      activeIcon: Icons.assignment_rounded,
+      tab: AppTab.aiAssistant,
+      label: AppStrings.aiAssistant,
+      // 选中态刻意用 `auto_awesome`（实心）而不是 `..._rounded`：
+      // AI 页面里的助手头像也用 `auto_awesome_rounded`，两者同字形会让
+      // `find.byIcon` 在测试与用户眼里都分不清「这是导航还是消息头像」。
+      icon: Icons.auto_awesome_outlined,
+      activeIcon: Icons.auto_awesome,
     ),
     AppTabItem(
       tab: AppTab.profile,
@@ -70,6 +83,7 @@ class AppRoutes {
   static const String importMessage = '/inbox/import';
   static const String themeSettings = '/settings/theme';
   static const String about = '/settings/about';
+  static const String aiModel = '/ai/model';
 }
 
 /// 全局 Navigator key。放在配置层，避免 AppShell 与路由表互相 import。
@@ -93,10 +107,14 @@ class PlaceholderArgs {
   final IconData? icon;
 }
 
-/// 路由参数：任务详情占位页
+/// 路由参数：任务详情页
+///
+/// 只传任务 id 和一份"打开那一刻"的快照。快照仅用于首帧渲染与
+/// 任务被删除后的兜底展示，页面会自己回 [DemoTaskStore] 取最新值。
+/// **不再传 `now`**——那个时间在页面停留期间会过期，
+/// 详情页改用 `TodayAwareMixin` 自己维护当前时间。
 class TaskDetailArgs {
-  const TaskDetailArgs({required this.task, required this.now});
+  const TaskDetailArgs({required this.task});
 
   final TaskItem task;
-  final DateTime now;
 }

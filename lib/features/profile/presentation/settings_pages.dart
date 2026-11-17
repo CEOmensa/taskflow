@@ -41,7 +41,7 @@ class ThemeSettingsPage extends StatelessWidget {
                     '切换后整个 App 的颜色、卡片与文字层级会立即生效。'
                     '「跟随系统」会响应 Android 深色模式。',
                     style: AppTypography.caption(context)
-                        .copyWith(color: palette.brand),
+                        .copyWith(color: palette.brandInk),
                   ),
                 ),
                 const SizedBox(height: AppSpacing.xl),
@@ -111,7 +111,8 @@ class AboutPage extends StatelessWidget {
                 const SizedBox(height: AppSpacing.s),
                 Text(
                   '一款面向大学生的完全离线效率工具。'
-                  '当前版本只交付基础工程与 UI 系统，业务功能将在后续项目接入。',
+                  '当前版本只交付基础工程与 UI 系统，业务功能将在后续项目接入；'
+                  '这个包是内部测试包，不是功能完整的正式 1.0。',
                   style: AppTypography.body(context),
                 ),
               ],
@@ -122,6 +123,7 @@ class AboutPage extends StatelessWidget {
             child: Column(
               children: <Widget>[
                 _infoRow(context, '版本', '${AppConfig.version}+${AppConfig.buildNumber}'),
+                _infoRow(context, '版本用途', AppConfig.buildChannel),
                 _infoRow(context, '包名', AppConfig.applicationId),
                 _infoRow(context, '框架', 'Flutter 3.47.9 / Dart 3.13.7'),
                 _infoRow(context, '最低 Android', 'API ${AppConfig.minSdkVersion}'),
@@ -146,7 +148,7 @@ class AboutPage extends StatelessWidget {
                 ),
                 const SizedBox(height: AppSpacing.m),
                 Text(
-                  '未实现：SQLite 业务数据库、真实任务与课程数据、通知监听、'
+                  '未实现：SQLite 业务数据库、真实任务与考试数据、通知监听、'
                   '系统分享接收、本地 AI 模型、后台提醒调度。',
                   style: AppTypography.body(context)
                       .copyWith(color: palette.textSecondary),

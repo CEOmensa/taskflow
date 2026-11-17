@@ -8,7 +8,10 @@ import 'package:taskflow/design_system/components/app_state_view.dart';
 import 'package:taskflow/design_system/components/filter_chip.dart';
 import 'package:taskflow/design_system/components/state_views.dart';
 import 'package:taskflow/design_system/components/status_tag.dart';
+import 'package:taskflow/core/utils/app_clock.dart';
+import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
 import 'package:taskflow/features/dashboard/mock/dashboard_mock_data.dart';
+import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/features/tasks/mock/tasks_mock_data.dart';
 
 Widget wrap(Widget child) => MaterialApp(
@@ -54,10 +57,29 @@ void main() {
 
     test('演示数据符合预期且首页统计由任务/日历数据聚合', () {
       final DateTime now = DateTime(2026, 11, 14, 10);
+      // 日历的种子数据按 AppClock 生成，不把时钟钉住的话，
+      // `snapshot.todayEvents` 会是 0 条——不是聚合逻辑坏了，是「今天」不一样。
+      AppClock.use(() => now);
+      DemoTaskStore.instance.resetForTest();
+      DemoCalendarStore.instance.resetForTest();
+      addTearDown(() {
+        AppClock.reset();
+        DemoTaskStore.instance.resetForTest();
+        DemoCalendarStore.instance.resetForTest();
+      });
+
       final List tasks = TasksMockData.items(now);
       expect(tasks.length, 9);
-      final DashboardSnapshot snapshot = DashboardMockData.snapshot(now);
-      expect(snapshot.todayCourses, 2);
+
+      final DashboardSnapshot snapshot =
+          DashboardMockData.snapshot(now, TasksMockData.items(now));
+
+      // 概览的今日事件必须与日历今天的事件完全一致（同一个数据源，不是各算各的）。
+      expect(
+        snapshot.todayEventCount,
+        DemoCalendarStore.instance.onDay(now).length,
+      );
+      expect(snapshot.todayEventCount, greaterThan(0));
       expect(snapshot.todayCompleted, greaterThanOrEqualTo(1));
       expect(snapshot.highlights, isNotEmpty);
     });
@@ -109,7 +131,8 @@ void main() {
       expect(find.text('空状态'), findsOneWidget);
 
       await tester.pumpWidget(wrap(const LoadingView()));
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      // 规范第 16 节：加载态用骨架屏，不再是全屏居中转圈
+      expect(find.byType(LoadingView), findsOneWidget);
 
       await tester.pumpWidget(wrap(
         const ErrorView(message: '加载失败'),
@@ -134,7 +157,7 @@ void main() {
           case AppViewState.empty:
             expect(find.text('没有内容'), findsOneWidget);
           case AppViewState.loading:
-            expect(find.byType(CircularProgressIndicator), findsOneWidget);
+            expect(find.byType(LoadingView), findsOneWidget);
           case AppViewState.error:
             expect(find.text('发生错误'), findsOneWidget);
         }

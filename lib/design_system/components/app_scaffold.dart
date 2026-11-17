@@ -24,6 +24,7 @@ class AppScaffold extends StatelessWidget {
     this.trailing,
     this.showHeader = true,
     this.useSafeArea = true,
+    this.dismissKeyboardOnTap = true,
     this.horizontalPadding = AppSpacing.page,
   });
 
@@ -33,6 +34,14 @@ class AppScaffold extends StatelessWidget {
   final Widget? trailing;
   final bool showHeader;
   final bool useSafeArea;
+
+  /// 点击空白区域收起键盘（规范第 21 节）。
+  ///
+  /// 用 translucent 的 [GestureDetector] 兜底：点在按钮 / 卡片上时，
+  /// 内层的点击手势优先赢得竞技场，不会误触收起；只有点在真正的空白处
+  /// 才会收起键盘。
+  final bool dismissKeyboardOnTap;
+
   final double horizontalPadding;
 
   @override
@@ -101,9 +110,20 @@ class AppScaffold extends StatelessWidget {
       child: ColoredBox(
         color: palette.background,
         child: useSafeArea
-            ? SafeArea(bottom: false, child: content)
-            : content,
+            ? SafeArea(bottom: false, child: _withKeyboardDismiss(context, content))
+            : _withKeyboardDismiss(context, content),
       ),
+    );
+  }
+
+  Widget _withKeyboardDismiss(BuildContext context, Widget child) {
+    if (!dismissKeyboardOnTap) {
+      return child;
+    }
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+      child: child,
     );
   }
 }

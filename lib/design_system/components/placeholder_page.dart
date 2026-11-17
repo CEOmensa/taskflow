@@ -65,7 +65,7 @@ class PlaceholderPage extends StatelessWidget {
                         'TaskFlow Offline 1.0 · 项目一只搭建基础框架与 UI 系统，'
                         '业务功能将在后续项目逐步接入。',
                         style: AppTypography.caption(context)
-                            .copyWith(color: palette.brand),
+                            .copyWith(color: palette.brandInk),
                       ),
                     ),
                   ],

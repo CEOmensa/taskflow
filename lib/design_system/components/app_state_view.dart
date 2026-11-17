@@ -48,7 +48,7 @@ class AppStateView extends StatelessWidget {
           compact: true,
         );
       case AppViewState.loading:
-        return LoadingView(message: loadingMessage);
+        return const LoadingView();
       case AppViewState.error:
         return ErrorView(message: errorMessage, onRetry: onRetry);
     }

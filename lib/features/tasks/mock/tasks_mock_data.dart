@@ -1,3 +1,4 @@
+import '../../../core/utils/app_clock.dart';
 import '../../../core/utils/date_utils.dart';
 import '../../../shared/models/task_item.dart';
 
@@ -10,7 +11,7 @@ class TasksMockData {
   const TasksMockData._();
 
   static List<TaskItem> items([DateTime? now]) {
-    final DateTime base = AppDateUtils.dateOnly(now ?? DateTime.now());
+    final DateTime base = AppDateUtils.dateOnly(now ?? AppClock.now());
     DateTime at(int dayOffset, int hour, [int minute = 0]) =>
         base.add(Duration(days: dayOffset, hours: hour, minutes: minute));
 
@@ -51,7 +52,7 @@ class TasksMockData {
         title: 'C 语言课程设计选题上报',
         dueAt: at(0, 10),
         priority: TaskPriority.medium,
-        category: TaskCategory.course,
+        category: TaskCategory.homework,
         isCompleted: true,
       ),
       TaskItem(
@@ -66,7 +67,7 @@ class TasksMockData {
         title: '大学物理预习笔记',
         dueAt: at(2, 22),
         priority: TaskPriority.low,
-        category: TaskCategory.course,
+        category: TaskCategory.homework,
       ),
       TaskItem(
         id: 'task-008',

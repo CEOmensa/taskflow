@@ -6,6 +6,10 @@ import '../spacing.dart';
 import '../typography.dart';
 
 /// 主按钮：品牌色实心，用于页面主要动作。
+///
+/// 对比度：底色取 [AppPalette.brandFill]（#2563EB）而非 `brand`
+/// （深色主题是 #3B82F6，白字只有 3.68:1），`#2563EB` 上白字是 5.17:1；
+/// 危险态取 [AppPalette.dangerFill]，白字 4.83:1。
 class PrimaryButton extends StatelessWidget {
   const PrimaryButton({
     super.key,
@@ -33,8 +37,9 @@ class PrimaryButton extends StatelessWidget {
       child: FilledButton(
         onPressed: onPressed,
         style: FilledButton.styleFrom(
-          backgroundColor: dangerous ? palette.danger : palette.brand,
-          foregroundColor: dangerous ? Colors.white : palette.onBrand,
+          backgroundColor:
+              dangerous ? palette.dangerFill : palette.brandFill,
+          foregroundColor: palette.onBrand,
           disabledBackgroundColor: palette.surfaceAlt,
           disabledForegroundColor: palette.textHint,
           elevation: 0,
@@ -42,7 +47,7 @@ class PrimaryButton extends StatelessWidget {
           shape: RoundedRectangleBorder(borderRadius: AppRadius.buttonBorder),
           textStyle: AppTypography.bodyStrong(context).copyWith(
             color: palette.onBrand,
-            fontSize: 15,
+            fontSize: 16,
           ),
         ),
         child: Row(
@@ -54,7 +59,12 @@ class PrimaryButton extends StatelessWidget {
               const SizedBox(width: AppSpacing.s),
             ],
             Flexible(
-              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+              child: Text(
+                label,
+                maxLines: 2,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
           ],
         ),
@@ -63,7 +73,12 @@ class PrimaryButton extends StatelessWidget {
   }
 }
 
-/// 次按钮：描边样式，用于取消、次要操作。
+/// 次按钮：Primary Container 底 + Primary 文字（规范第 14 节），
+/// 用于取消、次要操作。
+///
+/// 前景改用 [AppPalette.brandInk] / [AppPalette.onDangerSoft]，
+/// 因为浅色 `brandSoft`(#DBEAFE) 上的 `brand`(#2563EB) 只有 4.3:1，
+/// 深色 `brandSoft`(#1E3A8A) 上的 `brand`(#3B82F6) 更是只有 2.4:1。
 class SecondaryButton extends StatelessWidget {
   const SecondaryButton({
     super.key,
@@ -85,23 +100,22 @@ class SecondaryButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
-    final Color foreground = dangerous ? palette.danger : palette.textPrimary;
     return SizedBox(
       width: expand ? double.infinity : null,
       height: height,
-      child: OutlinedButton(
+      child: FilledButton(
         onPressed: onPressed,
-        style: OutlinedButton.styleFrom(
-          foregroundColor: foreground,
+        style: FilledButton.styleFrom(
+          backgroundColor:
+              dangerous ? palette.dangerSoft : palette.brandSoft,
+          foregroundColor:
+              dangerous ? palette.onDangerSoft : palette.brandInk,
+          disabledBackgroundColor: palette.surfaceAlt,
           disabledForegroundColor: palette.textHint,
-          side: BorderSide(
-            color: dangerous ? palette.danger : palette.divider,
-            width: 1.2,
-          ),
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.l),
           shape: RoundedRectangleBorder(borderRadius: AppRadius.buttonBorder),
-          textStyle: AppTypography.bodyStrong(context).copyWith(fontSize: 15),
+          textStyle: AppTypography.bodyStrong(context).copyWith(fontSize: 16),
         ),
         child: Row(
           mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
@@ -112,7 +126,12 @@ class SecondaryButton extends StatelessWidget {
               const SizedBox(width: AppSpacing.s),
             ],
             Flexible(
-              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+              child: Text(
+                label,
+                maxLines: 2,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
           ],
         ),

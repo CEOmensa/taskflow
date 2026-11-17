@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_strings.dart';
-import '../../../core/utils/date_utils.dart';
+import '../../../core/utils/today_aware.dart';
 import '../../../design_system/colors.dart';
 import '../../../design_system/components/app_buttons.dart';
 import '../../../design_system/components/app_card.dart';
@@ -13,24 +13,90 @@ import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
 import '../../../navigation/navigation_config.dart';
 import '../../../shared/models/task_item.dart';
+import '../data/demo_task_store.dart';
 
-/// 任务详情占位页：展示演示任务信息，验证详情跳转与删除确认机制。
-class TaskDetailPage extends StatelessWidget {
+/// 任务详情页。
+///
+/// 与列表页共用 [DemoTaskStore]：
+/// - 页面上的任务来自数据源最新快照，不是路由参数里的旧副本；
+/// - 「删除任务」是**真的删除**，和左滑一致，并且同样可以撤销；
+/// - 截止时间随 [TodayAwareMixin] 每分钟刷新，不会停在打开那一刻。
+class TaskDetailPage extends StatefulWidget {
   const TaskDetailPage({super.key, required this.args});
 
   final TaskDetailArgs? args;
 
-  Future<void> _delete(BuildContext context) async {
+  @override
+  State<TaskDetailPage> createState() => _TaskDetailPageState();
+}
+
+class _TaskDetailPageState extends State<TaskDetailPage>
+    with TodayAwareMixin<TaskDetailPage> {
+  final DemoTaskStore _store = DemoTaskStore.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _store.addListener(_onStoreChanged);
+  }
+
+  @override
+  void dispose() {
+    _store.removeListener(_onStoreChanged);
+    super.dispose();
+  }
+
+  void _onStoreChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  /// 最新任务：优先取数据源里的当前版本，取不到退回路由参数里的快照。
+  TaskItem? get _task {
+    final TaskDetailArgs? args = widget.args;
+    if (args == null) {
+      return null;
+    }
+    return _store.byId(args.task.id) ?? args.task;
+  }
+
+  /// 是否已被删除（列表里已经找不到这条）。
+  bool get _isDeleted {
+    final TaskDetailArgs? args = widget.args;
+    return args != null && _store.byId(args.task.id) == null;
+  }
+
+  /// 删除：与列表左滑走同一条路径，主键相同、撤销方式相同。
+  Future<void> _delete(TaskItem task) async {
     final bool? confirmed = await AppFeedback.confirmDelete(
       context,
       title: '任务',
-      message: '演示模式下不会真的删除数据，确认继续？',
+      message: '「${task.title}」将从列表移除，可在提示条上撤销。',
     );
-    if (confirmed != true || !context.mounted) {
+    if (confirmed != true || !mounted) {
       return;
     }
-    AppFeedback.message(context, '演示模式：任务未删除，${AppStrings.comingSoon}');
+    // SnackBar 由 MaterialApp 级的 ScaffoldMessenger 接管，
+    // 先拿到引用再 pop，回到列表页后提示条仍在。
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    final int index = _store.removeById(task.id);
     Navigator.of(context).pop();
+    if (index < 0) {
+      return;
+    }
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('已删除「${task.title}」'),
+          duration: const Duration(seconds: 4),
+          action: SnackBarAction(
+            label: '撤销',
+            onPressed: () => _store.restore(index, task),
+          ),
+        ),
+      );
   }
 
   @override
@@ -47,21 +113,28 @@ class TaskDetailPage extends StatelessWidget {
         iconTheme: IconThemeData(color: palette.textPrimary),
       ),
       body: SafeArea(
-        child: args == null
-            ? AppStateView(
-                state: AppViewState.error,
-                errorMessage: '未找到该任务的数据，请返回列表重新选择',
-                onRetry: () => Navigator.of(context).pop(),
-                child: const SizedBox.shrink(),
-              )
-            : _content(context, args!),
+        child: _body(context),
       ),
     );
   }
 
-  Widget _content(BuildContext context, TaskDetailArgs args) {
-    final TaskItem task = args.task;
-    final TaskStatus status = task.status(args.now);
+  Widget _body(BuildContext context) {
+    final TaskItem? task = _task;
+    if (task == null || _isDeleted) {
+      return AppStateView(
+        state: AppViewState.error,
+        errorMessage: _isDeleted
+            ? '这条任务已被删除，返回列表可以看到最新状态'
+            : '未找到该任务的数据，请返回列表重新选择',
+        onRetry: () => Navigator.of(context).pop(),
+        child: const SizedBox.shrink(),
+      );
+    }
+    return _content(context, task);
+  }
+
+  Widget _content(BuildContext context, TaskItem task) {
+    final TaskStatus status = task.status(now);
     return SingleChildScrollView(
       padding: const EdgeInsets.all(AppSpacing.xl),
       child: Column(
@@ -76,8 +149,7 @@ class TaskDetailPage extends StatelessWidget {
                     Expanded(
                       child: Text(
                         task.title,
-                        style:
-                            AppTypography.sectionTitle(context).copyWith(
+                        style: AppTypography.sectionTitle(context).copyWith(
                           fontSize: 19,
                         ),
                       ),
@@ -116,9 +188,11 @@ class TaskDetailPage extends StatelessWidget {
                 const SizedBox(height: AppSpacing.l),
                 _infoRow(
                   context,
-                  Icons.schedule_rounded,
+                  task.hasDue
+                      ? Icons.schedule_rounded
+                      : Icons.event_busy_outlined,
                   '截止时间',
-                  AppDateUtils.relativeLabel(task.dueAt, args.now),
+                  task.dueLabelAt(now),
                 ),
                 _infoRow(
                   context,
@@ -130,7 +204,21 @@ class TaskDetailPage extends StatelessWidget {
             ),
           ),
           const SizedBox(height: AppSpacing.sectionGap),
-          const SectionHeader(title: '操作', subtitle: '演示模式下的可用动作'),
+          const SectionHeader(title: '操作', subtitle: '与任务列表共用同一份演示数据'),
+          const SizedBox(height: AppSpacing.m),
+          SecondaryButton(
+            label: task.isCompleted ? '标记为未完成' : '标记为已完成',
+            icon: task.isCompleted
+                ? Icons.undo_rounded
+                : Icons.check_circle_outline_rounded,
+            onPressed: () {
+              _store.toggle(task.id);
+              AppFeedback.message(
+                context,
+                task.isCompleted ? '已恢复为待完成' : '已标记完成 · 演示数据不保存',
+              );
+            },
+          ),
           const SizedBox(height: AppSpacing.m),
           SecondaryButton(
             label: '编辑任务',
@@ -143,7 +231,7 @@ class TaskDetailPage extends StatelessWidget {
             label: '删除任务',
             icon: Icons.delete_outline_rounded,
             dangerous: true,
-            onPressed: () => _delete(context),
+            onPressed: () => _delete(task),
           ),
           const SizedBox(height: AppSpacing.xl),
           Center(

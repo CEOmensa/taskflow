@@ -36,9 +36,11 @@ class ViewSwitcher extends StatelessWidget {
         borderRadius: AppRadius.buttonBorder,
       ),
       child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           for (final CalendarView view in CalendarView.values) ...<Widget>[
-            Expanded(
+            SizedBox(
+              width: 52,
               child: Semantics(
                 button: true,
                 selected: view == value,
@@ -60,7 +62,7 @@ class ViewSwitcher extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: AppTypography.bodyStrong(context).copyWith(
-                        fontSize: 12.5,
+                        fontSize: 12,
                         color: view == value
                             ? palette.brand
                             : palette.textSecondary,

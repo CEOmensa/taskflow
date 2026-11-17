@@ -36,7 +36,10 @@ class _ImportMessagePageState extends State<ImportMessagePage> {
       AppFeedback.message(context, AppStrings.formRequired);
       return;
     }
-    AppFeedback.message(context, '演示模式：消息未保存，${AppStrings.comingSoon}');
+    AppFeedback.message(
+      context,
+      '演示模式：消息未保存，收集箱不会新增条目',
+    );
     Navigator.of(context).pop();
   }
 
@@ -55,7 +58,10 @@ class _ImportMessagePageState extends State<ImportMessagePage> {
         iconTheme: IconThemeData(color: palette.textPrimary),
       ),
       body: SafeArea(
-        child: SingleChildScrollView(
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+          child: SingleChildScrollView(
           padding: const EdgeInsets.all(AppSpacing.xl),
           child: Form(
             key: _formKey,
@@ -73,10 +79,10 @@ class _ImportMessagePageState extends State<ImportMessagePage> {
                       const SizedBox(width: AppSpacing.m),
                       Expanded(
                         child: Text(
-                          '后续版本将接入通知监听、系统分享接收与本地识别；'
-                          '当前页面仅演示表单交互。',
+                          '当前为界面演示，内容不会保存。后续版本才会接入通知监听、'
+                          '系统分享接收与本地识别；现在这里只验证输入与校验交互。',
                           style: AppTypography.caption(context)
-                              .copyWith(color: palette.brand),
+                              .copyWith(color: palette.brandInk),
                         ),
                       ),
                     ],
@@ -115,7 +121,7 @@ class _ImportMessagePageState extends State<ImportMessagePage> {
                 ),
                 const SizedBox(height: AppSpacing.xxl),
                 PrimaryButton(
-                  label: '导入到收集箱',
+                  label: '体验导入',
                   icon: Icons.input_rounded,
                   onPressed: _submit,
                 ),
@@ -130,6 +136,7 @@ class _ImportMessagePageState extends State<ImportMessagePage> {
               ],
             ),
           ),
+        ),
         ),
       ),
     );

@@ -4,18 +4,71 @@ import '../../../app/app_config.dart';
 import '../../../core/constants/app_strings.dart';
 import '../../../design_system/colors.dart';
 import '../../../design_system/components/app_card.dart';
+import '../../../design_system/components/app_feedback.dart';
 import '../../../design_system/components/app_scaffold.dart';
+import '../../../design_system/components/confirm_dialog.dart';
+import '../../../design_system/components/section_header.dart';
 import '../../../design_system/components/status_tag.dart';
 import '../../../design_system/radius.dart';
 import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
+import '../../../navigation/app_shell.dart';
 import '../../../navigation/navigation_config.dart';
+import '../../../shared/models/inbox_filter.dart';
+import '../../ai_assistant/data/ai_chat_stats.dart';
+import '../../calendar/data/demo_calendar_store.dart';
+import '../../../shared/models/calendar_event.dart';
+import '../../inbox/data/demo_inbox_store.dart';
+import '../../tasks/data/demo_task_store.dart';
+import 'widgets/ai_model_status_card.dart';
+import 'widgets/data_manage_grid.dart';
 import 'widgets/settings_tile.dart';
 
-/// 我的：AI 中心 / 学习工具 / 系统设置三组入口。
-/// 每个入口都有明确行为：真功能跳转或明确的占位反馈。
-class ProfilePage extends StatelessWidget {
+/// 「我的」：AI 模型状态 → 数据管理 → 设置 → 关于（策划案 2.4）。
+///
+/// 每一块都必须**诚实**：
+/// - AI 模型状态显示「未接入」，不给假的加载中或内存占用；
+/// - 数据管理显示的是当前演示数据的真实条数，不做假统计；
+/// - 只有「清理演示数据」是真正会生效的操作，其余入口要么跳到真页面，
+///   要么明确写出「该功能将在后续版本开放」。
+class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
+
+  @override
+  State<ProfilePage> createState() => _ProfilePageState();
+}
+
+class _ProfilePageState extends State<ProfilePage> {
+  final DemoTaskStore _tasks = DemoTaskStore.instance;
+  final DemoInboxStore _inbox = DemoInboxStore.instance;
+  final DemoCalendarStore _calendar = DemoCalendarStore.instance;
+  final AiChatStats _aiChat = AiChatStats.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _tasks.addListener(_onChanged);
+    _inbox.addListener(_onChanged);
+    _calendar.addListener(_onChanged);
+    // 四个数据源都要监听：任何一处条数变了，宫格上的数字必须立刻跟着变,
+    // 否则用户刚在消息页处理完一条，回到这里还显示旧数字。
+    _aiChat.addListener(_onChanged);
+  }
+
+  @override
+  void dispose() {
+    _tasks.removeListener(_onChanged);
+    _inbox.removeListener(_onChanged);
+    _calendar.removeListener(_onChanged);
+    _aiChat.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
 
   void _placeholder(
     BuildContext context,
@@ -33,15 +86,52 @@ class ProfilePage extends StatelessWidget {
     );
   }
 
+  void _switchTab(AppTab tab) => AppShellScope.maybeOf(context)?.onSwitchTab(tab);
+
+  void _openWorkbench(WorkbenchTab tab, {InboxFilter? messageFilter}) =>
+      AppShellScope.maybeOf(context)
+          ?.openWorkbench(tab, messageFilter: messageFilter);
+
+  /// 清理演示数据：真的恢复初始状态，不是占位。
+  ///
+  /// 危险等级属于「二级操作」（会改动用户数据但可恢复），
+  /// 所以走确认弹窗，并在弹窗里写清影响范围。
+  Future<void> _clearDemoData(BuildContext context) async {
+    final bool? ok = await ConfirmDialog.show(
+      context,
+      title: '清理演示数据？',
+      message: '任务、消息、考试、个人安排、学习计划与完成状态都会恢复成初始演示数据。',
+      footnote: '只影响本机内存中的演示数据，不涉及任何真实文件或数据库。',
+      confirmLabel: '清理',
+      icon: Icons.restart_alt_rounded,
+    );
+    if (ok != true || !context.mounted) {
+      return;
+    }
+    _tasks.resetToSeed();
+    _inbox.resetToSeed();
+    // 日历也要一起重置：它的种子数据是独立存的，漏掉这一行会出现
+    // 「任务恢复了、考试还是我加的那几条」的半重置状态。
+    _calendar.resetToSeed();
+    AppFeedback.message(context, '演示数据已恢复初始状态');
+  }
+
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
+    // 日程条数＝考试 + 个人安排 + 学习计划（任务在「任务」格单独统计）。
+    final DemoCalendarStore calendar = DemoCalendarStore.instance;
+    final int examCount = calendar.countOf(EventType.exam);
+    final int personalCount = calendar.countOf(EventType.personal);
+    final int studyCount = calendar.countOf(EventType.study);
+
     return AppScaffold(
       title: AppStrings.profile,
       subtitle: '设置与个人工具',
       body: ListView(
         padding: const EdgeInsets.only(bottom: AppSpacing.xxl),
         children: <Widget>[
+          // 头部：品牌 Logo（非人像图标）
           AppCard(
             child: Row(
               children: <Widget>[
@@ -53,7 +143,7 @@ class ProfilePage extends StatelessWidget {
                     borderRadius: BorderRadius.circular(AppRadius.avatar),
                   ),
                   child: Icon(
-                    Icons.person_rounded,
+                    Icons.double_arrow_rounded,
                     size: 28,
                     color: palette.onBrand,
                   ),
@@ -64,12 +154,13 @@ class ProfilePage extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Text(
-                        '你好，同学',
+                        AppConfig.appName,
                         style: AppTypography.sectionTitle(context),
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'TaskFlow Offline ${AppConfig.version} · 项目一',
+                        'V ${AppConfig.version} Offline · 完全离线运行',
+                        maxLines: 2,
                         style: AppTypography.caption(context),
                       ),
                     ],
@@ -79,65 +170,182 @@ class ProfilePage extends StatelessWidget {
             ),
           ),
           const SizedBox(height: AppSpacing.sectionGap),
-          SettingsGroup(
-            title: 'AI 中心',
-            items: <SettingsItem>[
-              SettingsItem(
-                icon: Icons.auto_awesome_outlined,
-                title: 'AI 学习助手',
-                subtitle: '本地模型问答与学习辅导',
-                accent: true,
-                onTap: () => _placeholder(
-                  context,
-                  'AI 学习助手',
-                  '本地 AI 模型部署与问答引擎属于后续项目，当前版本未实现。',
-                  Icons.auto_awesome_outlined,
+
+          // ① AI 模型状态面板
+          AiModelStatusCard(
+            onTap: () => _switchTab(AppTab.aiAssistant),
+          ),
+          const SizedBox(height: AppSpacing.sectionGap),
+
+          // ② 数据管理宫格：策划案 7.2 要求的 **8 项**指标
+          const SectionHeader(title: '数据管理', subtitle: '当前演示数据'),
+          const SizedBox(height: AppSpacing.m),
+          DataManageGrid(
+            cells: <DataManageCell>[
+              DataManageCell(
+                icon: Icons.task_alt_rounded,
+                label: '任务',
+                value: '${_tasks.total} 条',
+                onTap: () => _openWorkbench(WorkbenchTab.tasks),
+              ),
+              DataManageCell(
+                icon: Icons.quiz_outlined,
+                label: '考试',
+                value: '$examCount 场',
+                onTap: () => _switchTab(AppTab.calendar),
+              ),
+              DataManageCell(
+                icon: Icons.mark_email_unread_outlined,
+                label: '消息',
+                value: '${_inbox.pendingCount} 条待处理',
+                onTap: () => _openWorkbench(
+                  WorkbenchTab.messages,
+                  messageFilter: InboxFilter.pending,
                 ),
               ),
+              DataManageCell(
+                icon: Icons.forum_outlined,
+                label: '聊天记录',
+                value: '${_aiChat.messageCount} 条',
+                onTap: () => _switchTab(AppTab.aiAssistant),
+              ),
+              DataManageCell(
+                icon: Icons.psychology_outlined,
+                label: '偏好记忆',
+                value: '暂不可用',
+                // 项目一没有「偏好记忆」这个功能，入口点开只解释为什么没有。
+                // 编一个「12 条记忆」比不给入口更糟。
+                onTap: () => _placeholder(
+                  context,
+                  '偏好记忆',
+                  '项目一未实现偏好记忆：AI 助手是预设规则的演示，不会记住你的习惯。'
+                  '真实记忆能力随本地模型一起在后续项目交付。',
+                  Icons.psychology_outlined,
+                ),
+              ),
+              DataManageCell(
+                icon: Icons.attachment_outlined,
+                label: '附件空间',
+                value: '暂不可用',
+                onTap: () => _placeholder(
+                  context,
+                  '附件空间',
+                  '项目一没有真实文件与数据库：消息里的「附件」是文案，不占空间。'
+                  '所以这里无法给出占用大小，也不编一个数字。',
+                  Icons.attachment_outlined,
+                ),
+              ),
+              DataManageCell(
+                icon: Icons.delete_outline_rounded,
+                label: '回收站',
+                value: '0 条',
+                // 删除走的是「撤销 SnackBar」，没有回收站。这里如实写 0，
+                // 并在点开时说明「删除靠即时撤销，没有二次回收」。
+                onTap: () => _placeholder(
+                  context,
+                  '回收站',
+                  '项目一没有回收站：删除任务或消息后，请在底部提示条里点「撤销」，'
+                  '过时即彻底移除。真实回收站随数据库一起交付。',
+                  Icons.delete_outline_rounded,
+                ),
+              ),
+              DataManageCell(
+                icon: Icons.data_usage_rounded,
+                label: 'App 数据',
+                value: '暂不可用',
+                onTap: () => _placeholder(
+                  context,
+                  'App 数据占用',
+                  '应用自身的数据目录占用需要在真机上读取文件系统才能统计，'
+                  '项目一不读取本机存储，因此这里不给数字。',
+                  Icons.data_usage_rounded,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.m),
+          // 「清理演示数据」不放在宫格里：前八格是「指标」，它是一个**动作**，
+          // 混在一起会让人以为它也是某一类数据。
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () => _clearDemoData(context),
+              icon: const Icon(Icons.restart_alt_rounded, size: 18),
+              label: const Text('清理演示数据（恢复初始状态）'),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.s),
+          Text(
+            '日程共 ${examCount + personalCount + studyCount} 项'
+            '（考试 $examCount · 个人安排 $personalCount · 学习计划 $studyCount）。'
+            '全部演示数据只存在内存里，退出应用即恢复初始状态；'
+            '标「暂不可用」的四项在项目一里没有真实数据，不做估算。',
+            style: AppTypography.caption(context),
+          ),
+          const SizedBox(height: AppSpacing.sectionGap),
+
+          // ③ 设置
+          SettingsGroup(
+            title: '智能',
+            items: <SettingsItem>[
               SettingsItem(
                 icon: Icons.memory_outlined,
                 title: 'AI 模型管理',
-                subtitle: '模型下载、切换与存储',
+                // PRD 明确 V1.0 不提供在线模型下载，文案不能暗示可以下载。
+                subtitle: '本地模型导入与切换（后续版本）',
+                accent: true,
                 onTap: () => _placeholder(
                   context,
                   'AI 模型管理',
-                  '本地模型管理属于后续项目，当前版本未实现。',
+                  '项目一未接入本地模型：这里只保留入口，'
+                  '后续版本会支持本地模型文件的导入、切换与删除，不提供在线下载。',
                   Icons.memory_outlined,
                 ),
               ),
+              SettingsItem(
+                icon: Icons.tune_outlined,
+                title: '学习偏好',
+                subtitle: '专业、年级与目标设置（后续版本）',
+                accent: true,
+                onTap: () => _placeholder(
+                  context,
+                  '学习偏好',
+                  '学习偏好设置属于后续项目，当前版本未实现。',
+                  Icons.tune_outlined,
+                ),
+              ),
+              SettingsItem(
+                icon: Icons.bolt_outlined,
+                title: 'AI 自动化',
+                subtitle: '自动建任务、自动排期（后续版本）',
+                accent: true,
+                onTap: () => _placeholder(
+                  context,
+                  'AI 自动化',
+                  '项目一的 AI 助手只有四条预设指令，不会自动建任务或自动排期。'
+                  '真正的自动化需要本地模型与规则引擎，随项目四一起交付。',
+                  Icons.bolt_outlined,
+                ),
+              ),
+              SettingsItem(
+                icon: Icons.shield_outlined,
+                title: '通知监听权限',
+                subtitle: '未申请 · 项目一不读取通知',
+                accent: true,
+                onTap: () => _placeholder(
+                  context,
+                  '通知监听权限',
+                  'Android 的通知使用权（BIND_NOTIFICATION_LISTENER_SERVICE）'
+                  '属于敏感权限，需要在系统设置里手动授权。项目一不申请该权限，'
+                  '安装包里也没有对应的服务声明——消息全靠「手动录入」演示。',
+                  Icons.shield_outlined,
+                ),
+              ),
             ],
           ),
           const SizedBox(height: AppSpacing.sectionGap),
           SettingsGroup(
-            title: '学习工具',
-            items: <SettingsItem>[
-              SettingsItem(
-                icon: Icons.folder_copy_outlined,
-                title: '学习资料',
-                subtitle: '本地文件知识库',
-                onTap: () => _placeholder(
-                  context,
-                  '学习资料',
-                  '本地文件知识库属于后续项目，当前版本未实现。',
-                  Icons.folder_copy_outlined,
-                ),
-              ),
-              SettingsItem(
-                icon: Icons.insights_outlined,
-                title: '学习统计',
-                subtitle: '任务完成率与专注趋势',
-                onTap: () => _placeholder(
-                  context,
-                  '学习统计',
-                  '统计依赖真实任务数据，将在任务模块接入后开放。',
-                  Icons.insights_outlined,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sectionGap),
-          SettingsGroup(
-            title: '系统设置',
+            title: '基础',
             items: <SettingsItem>[
               SettingsItem(
                 icon: Icons.palette_outlined,
@@ -149,7 +357,7 @@ class ProfilePage extends StatelessWidget {
                       Text(
                     AppConfig.themeModeLabel(mode),
                     style: AppTypography.caption(context).copyWith(
-                      color: palette.brand,
+                      color: palette.brandInk,
                     ),
                   ),
                 ),
@@ -158,46 +366,79 @@ class ProfilePage extends StatelessWidget {
               ),
               SettingsItem(
                 icon: Icons.notifications_none_rounded,
-                title: '通知设置',
-                subtitle: '提醒开关与免打扰',
+                title: '提醒与通知',
+                subtitle: '本地提醒（后续版本）',
                 onTap: () => _placeholder(
                   context,
-                  '通知设置',
-                  '真实后台提醒调度属于后续项目，当前版本未实现。',
+                  '提醒与通知',
+                  '项目一未接入本地调度与通知权限，所有提醒都不会真正触发。'
+                  '定时提醒、考试提醒与开机恢复会在项目八交付。',
                   Icons.notifications_none_rounded,
                 ),
               ),
               SettingsItem(
+                icon: Icons.storage_outlined,
+                title: '数据管理中心',
+                // PRD 明确 V1.0 不提供数据导出，文案只承诺「查看与清理」。
+                subtitle: '查看占用与清理（后续版本）',
+                onTap: () => _placeholder(
+                  context,
+                  '数据管理',
+                  '项目一尚未接入 SQLite，当前没有持久化数据；'
+                  '后续版本提供占用查看与清理，不提供数据导出。',
+                  Icons.storage_outlined,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.s),
+          Text(
+            '主题选择目前只保存在内存，重启应用后会恢复「跟随系统」。',
+            style: AppTypography.caption(context),
+          ),
+          const SizedBox(height: AppSpacing.sectionGap),
+
+          // ④ 关于
+          SettingsGroup(
+            title: '关于',
+            items: <SettingsItem>[
+              SettingsItem(
                 icon: Icons.lock_outline_rounded,
-                title: '隐私与安全',
+                title: '隐私说明',
                 subtitle: '本地数据保护说明',
                 onTap: () => _placeholder(
                   context,
                   '隐私与安全',
-                  'TaskFlow 完全离线运行，不上传任何数据；具体设置将在后续版本开放。',
+                  'TaskFlow 完全离线运行（安装包不含联网权限），不会上传任何数据。'
+                  '当前版本尚未接入数据库，因此也还没有数据库加密功能，'
+                  '这部分会在后续版本与真实数据一起交付。',
                   Icons.lock_outline_rounded,
                 ),
               ),
               SettingsItem(
-                icon: Icons.storage_outlined,
-                title: '数据管理',
-                subtitle: '导入、导出与清理',
-                onTap: () => _placeholder(
-                  context,
-                  '数据管理',
-                  'SQLite 业务数据库属于后续项目，当前版本没有可管理的数据。',
-                  Icons.storage_outlined,
-                ),
+                icon: Icons.info_outline_rounded,
+                title: '关于我们',
+                subtitle: '版本与工程信息',
+                onTap: () => Navigator.of(context).pushNamed(AppRoutes.about),
               ),
               SettingsItem(
-                icon: Icons.info_outline_rounded,
-                title: '关于 TaskFlow',
-                subtitle: '版本与工程信息',
-                onTap: () =>
-                    Navigator.of(context).pushNamed(AppRoutes.about),
+                icon: Icons.help_outline_rounded,
+                title: '帮助与已知限制',
+                subtitle: '哪些是真的、哪些还没做',
+                onTap: () => _placeholder(
+                  context,
+                  '帮助与已知限制',
+                  '真的能用：任务增删改查、日历三视图与拖动、快速添加、'
+                  '消息转任务、主题切换、清理演示数据。\n\n'
+                  '还没有的：真实数据库与持久化、通知监听、本地大模型推理、'
+                  '定时提醒、数据库加密。这些都在后续项目里，'
+                  '当前版本不会假装它们已经存在。',
+                  Icons.help_outline_rounded,
+                ),
               ),
             ],
           ),
+
           const SizedBox(height: AppSpacing.xl),
           Center(
             child: StatusTag(
@@ -210,6 +451,7 @@ class ProfilePage extends StatelessWidget {
           Center(
             child: Text(
               'v${AppConfig.version}+${AppConfig.buildNumber} · ${AppConfig.applicationId}',
+              textAlign: TextAlign.center,
               style: AppTypography.overline(context).copyWith(letterSpacing: 0),
             ),
           ),

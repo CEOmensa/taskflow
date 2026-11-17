@@ -1,47 +1,65 @@
 import '../../../core/utils/date_utils.dart';
 import '../../../shared/models/calendar_event.dart';
-import '../../../shared/models/course_item.dart';
 import '../../../shared/models/dashboard_highlight.dart';
 import '../../../shared/models/task_item.dart';
-import '../../calendar/mock/calendar_mock_data.dart';
-import '../../tasks/mock/tasks_mock_data.dart';
+import '../../calendar/data/demo_calendar_store.dart';
 
 /// ⚠️ 演示数据（DEMO ONLY）
 ///
-/// 首页不自己硬编码一份数据：概览统计从任务 / 日历的演示数据聚合而来，
-/// 保证「不在多个页面重复硬编码同一份数据」。
+/// 首页不自己硬编码一份数据：概览统计从**传入的任务列表**与日历演示数据聚合。
+///
+/// 任务列表由调用方传入（首页传 [DemoTaskStore.instance].items），
+/// 保证首页和任务页看的是同一份数据——评审曾指出「两页数据互相矛盾」。
+/// 这里刻意**不**在内部默认读全局单例：那样 `snapshot(fixedNow)` 会取到
+/// 按真实时间播种的数据，日期对不上，测试也没法控制。
+///
+/// 第十一轮删掉了课程口径：`todayCourses` / `courses` 两个字段连同
+/// `CourseItem` 模型一起移除。首页概览因此从「今日课程」改为「今日日程」，
+/// 统计的是**今天日历上的安排条数**（考试 + 任务），与日历页同一个数据源。
 class DashboardSnapshot {
   const DashboardSnapshot({
     required this.todayPending,
     required this.todayCompleted,
-    required this.todayCourses,
+    required this.todayEventCount,
     required this.examName,
     required this.examCountdownDays,
     required this.pendingTotal,
     required this.highlights,
-    required this.courses,
+    required this.todayTasks,
+    required this.todayEvents,
   });
 
   final int todayPending;
   final int todayCompleted;
-  final int todayCourses;
+
+  /// 今天日历上的安排条数（考试 + 任务）。
+  ///
+  /// 原来这个位置是 `todayCourses`（今天有几节课）。课程不再是一个分类，
+  /// 换成「今天有几项安排」——它同时覆盖考试和任务，口径比原来更宽也更准。
+  final int todayEventCount;
+
   final String examName;
   final int examCountdownDays;
   final int pendingTotal;
   final List<DashboardHighlight> highlights;
-  final List<CourseItem> courses;
+  final List<TaskItem> todayTasks;
+  final List<CalendarEvent> todayEvents;
 }
 
 class DashboardMockData {
   const DashboardMockData._();
 
-  static DashboardSnapshot snapshot([DateTime? now]) {
-    final DateTime base = now ?? DateTime.now();
-    final List<TaskItem> tasks = TasksMockData.items(base);
-    final List<CalendarEvent> events = CalendarMockData.items(base);
+  static DashboardSnapshot snapshot(
+    DateTime now,
+    List<TaskItem> tasks,
+  ) {
+    final DateTime base = now;
+    final List<TaskItem> taskList = tasks;
+    // 与日历页读同一份数据：任务改动、日历改动都会立刻反映到概览。
+    final List<CalendarEvent> events = DemoCalendarStore.instance.events;
 
     final Iterable<TaskItem> todayTasks =
-        tasks.where((TaskItem task) => task.isToday(base));
+        taskList.where((TaskItem task) => task.isToday(base));
     final int todayPending = todayTasks
         .where((TaskItem task) => task.status(base) != TaskStatus.completed)
         .length;
@@ -52,8 +70,6 @@ class DashboardMockData {
     final List<CalendarEvent> todayEvents = events
         .where((CalendarEvent event) => AppDateUtils.isSameDay(event.date, base))
         .toList();
-    final int courseCount =
-        todayEvents.where((CalendarEvent e) => e.type == EventType.course).length;
 
     final List<CalendarEvent> exams = events
         .where((CalendarEvent e) =>
@@ -66,7 +82,7 @@ class DashboardMockData {
     final CalendarEvent? nextExam = exams.isEmpty ? null : exams.first;
 
     final List<DashboardHighlight> highlights = <DashboardHighlight>[];
-    for (final TaskItem task in tasks) {
+    for (final TaskItem task in taskList) {
       if (task.status(base) == TaskStatus.overdue) {
         highlights.add(DashboardHighlight(
           id: 'hl-${task.id}',
@@ -85,47 +101,42 @@ class DashboardMockData {
         ));
       }
     }
+    // V2.1 起事件恢复四类，提醒文案按类型给，而不是笼统的「有件事」。
     for (final CalendarEvent event in todayEvents) {
-      if (event.type == EventType.exam || event.type == EventType.task) {
-        highlights.add(DashboardHighlight(
-          id: 'hl-${event.id}',
-          title: event.title,
-          subtitle: event.type == EventType.exam ? '考试提醒' : '任务截止提醒',
-          timeLabel: event.startLabel,
-          kind: HighlightKind.reminder,
-        ));
+      // 任务事件已经在上面按任务状态生成过一条，这里跳过，避免同一件事
+      // 在「重要事项」里出现两次。
+      if (event.type == EventType.task) {
+        continue;
       }
+      highlights.add(DashboardHighlight(
+        id: 'hl-${event.id}',
+        title: event.title,
+        subtitle: switch (event.type) {
+          EventType.exam => '考试提醒',
+          EventType.personal => '个人安排',
+          EventType.study => event.isAiSuggested ? '学习计划 · 待确认' : '学习计划',
+          EventType.task => '任务截止提醒',
+        },
+        timeLabel: event.startLabel,
+        kind: HighlightKind.reminder,
+      ));
     }
 
     return DashboardSnapshot(
       todayPending: todayPending,
       todayCompleted: todayCompleted,
-      todayCourses: courseCount,
+      todayEventCount: todayEvents.length,
       examName: nextExam?.title ?? '暂无考试安排',
       examCountdownDays: nextExam == null
           ? 0
           : AppDateUtils.daysUntil(nextExam.date, base),
       pendingTotal:
-          tasks.where((TaskItem t) => !t.isCompleted).length,
+          taskList.where((TaskItem t) => !t.isCompleted).length,
       highlights: highlights,
-      courses: const <CourseItem>[
-        CourseItem(
-          id: 'course-001',
-          name: '高等数学',
-          startLabel: '08:00',
-          endLabel: '09:50',
-          location: '博雅楼 A203',
-          teacher: '王老师',
-        ),
-        CourseItem(
-          id: 'course-002',
-          name: '电路分析实验',
-          startLabel: '14:00',
-          endLabel: '16:30',
-          location: '电工电子实验中心 305',
-          teacher: '李老师',
-        ),
-      ],
+      todayTasks: taskList
+          .where((TaskItem task) => task.isToday(base))
+          .toList(),
+      todayEvents: todayEvents,
     );
   }
 }

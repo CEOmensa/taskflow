@@ -74,6 +74,30 @@ class AppDateUtils {
     return '${value.month}月${value.day}日 ${timeLabel(value)}';
   }
 
+  /// 只到日、不带时刻的文案：今天 / 明天 / 昨天 / 11月18日 周三。
+  ///
+  /// 专门给「原文只说了日期、没说几点」的截止时间用：这时不能套
+  /// [relativeLabel]，否则会凭空显示一个 `00:00`。
+  static String dayOnlyLabel(DateTime value, DateTime now) {
+    if (isSameDay(value, now)) {
+      return '今天';
+    }
+    final DateTime tomorrow = dateOnly(now).add(const Duration(days: 1));
+    if (isSameDay(value, tomorrow)) {
+      return '明天';
+    }
+    final DateTime yesterday = dateOnly(now).subtract(const Duration(days: 1));
+    if (isSameDay(value, yesterday)) {
+      return '昨天';
+    }
+    return '${value.month}月${value.day}日 周${weekdayLabels[value.weekday - 1]}';
+  }
+
+  /// 完整日期文案（含星期），用于截止时间这类需要精确到日的场景。
+  static String fullDayLabel(DateTime value) =>
+      '${value.year}年${value.month}月${value.day}日 '
+      '周${weekdayLabels[value.weekday - 1]}';
+
   /// 距今天数（负数表示已过去）。用于考试倒计时。
   static int daysUntil(DateTime value, DateTime now) =>
       dateOnly(value).difference(dateOnly(now)).inDays;

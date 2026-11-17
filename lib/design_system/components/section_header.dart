@@ -69,7 +69,7 @@ class SectionHeader extends StatelessWidget {
                 child: Text(
                   actionLabel!,
                   style: AppTypography.bodyStrong(context)
-                      .copyWith(color: palette.brand, fontSize: 13),
+                      .copyWith(color: palette.brandInk, fontSize: 13),
                 ),
               ),
             ),

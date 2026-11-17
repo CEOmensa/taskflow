@@ -1,0 +1,20 @@
+# 正式签名配置模板
+#
+# 用法：
+#   1. 复制本文件为 android/key.properties
+#   2. 按下面四项填上你自己的 keystore 信息
+#   3. 重新构建：flutter build apk --release
+#
+# 生成 keystore（只需一次，务必把 .jks 和这两个密码备份好）：
+#   keytool -genkeypair -v -keystore taskflow-release.jks \
+#     -keyalg RSA -keysize 2048 -validity 10000 -alias taskflow
+#
+# 注意：
+#   - storeFile 可以写绝对路径，也可以写相对 android/app/ 的路径；
+#   - key.properties 与 *.jks 已在 .gitignore 中，不会进版本库；
+#   - **一旦对外发布，签名就不能再换**，否则老用户无法覆盖升级。
+
+storePassword=你的_store_password
+keyPassword=你的_key_password
+keyAlias=taskflow
+storeFile=../taskflow-release.jks

@@ -1,3 +1,4 @@
+import '../../../core/utils/app_clock.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_strings.dart';
@@ -37,7 +38,7 @@ class _TaskFormPageState extends State<TaskFormPage> {
   }
 
   Future<void> _pickDate() async {
-    final DateTime now = DateTime.now();
+    final DateTime now = AppClock.now();
     final DateTime? picked = await showDatePicker(
       context: context,
       initialDate: _dueDate ?? now,
@@ -61,7 +62,10 @@ class _TaskFormPageState extends State<TaskFormPage> {
       AppFeedback.message(context, AppStrings.formRequired);
       return;
     }
-    AppFeedback.message(context, '演示模式：任务未保存，${AppStrings.comingSoon}');
+    AppFeedback.message(
+      context,
+      '演示模式：任务内容未保存，退出应用后不会保留',
+    );
     Navigator.of(context).pop();
   }
 
@@ -80,7 +84,10 @@ class _TaskFormPageState extends State<TaskFormPage> {
         iconTheme: IconThemeData(color: palette.textPrimary),
       ),
       body: SafeArea(
-        child: SingleChildScrollView(
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+          child: SingleChildScrollView(
           padding: const EdgeInsets.all(AppSpacing.xl),
           child: Form(
             key: _formKey,
@@ -98,10 +105,10 @@ class _TaskFormPageState extends State<TaskFormPage> {
                       const SizedBox(width: AppSpacing.m),
                       Expanded(
                         child: Text(
-                          '真实任务创建与 SQLite 持久化属于后续项目，'
-                          '当前表单仅用于验证输入与校验交互。',
+                          '当前为界面演示，内容不会保存：项目一未接入本地数据库。'
+                          '输入、日期选择与必填校验都是真实交互，提交不会写入任何数据。',
                           style: AppTypography.caption(context)
-                              .copyWith(color: palette.brand),
+                              .copyWith(color: palette.brandInk),
                         ),
                       ),
                     ],
@@ -175,7 +182,8 @@ class _TaskFormPageState extends State<TaskFormPage> {
                 ),
                 const SizedBox(height: AppSpacing.xxl),
                 PrimaryButton(
-                  label: '创建任务',
+                  // 不叫「创建任务」：当前不会创建任何东西，避免误解。
+                  label: '体验提交',
                   icon: Icons.check_rounded,
                   onPressed: _submit,
                 ),
@@ -190,6 +198,7 @@ class _TaskFormPageState extends State<TaskFormPage> {
               ],
             ),
           ),
+        ),
         ),
       ),
     );
