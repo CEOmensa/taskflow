@@ -25,7 +25,7 @@
 | `ErrorView` | `state_views.dart` | 错误状态 | `message, onRetry` |
 | `AppStateView` | `app_state_view.dart` | 四态统一容器 | `state(AppViewState), child, 各状态配置` |
 | `ConfirmDialog` | `confirm_dialog.dart` | 操作确认弹窗 | 静态 `show()`，返回 `Future<bool?>` |
-| `AppBottomSheet` | `app_bottom_sheet.dart` | 底部弹出面板 | 静态 `show()`，键盘自适应 |
+| `AppBottomSheet` | `app_bottom_sheet.dart` | 底部弹出面板 | 静态 `show()`，键盘自适应 + **高度上限（避开状态栏）** |
 | `PlaceholderPage` | `placeholder_page.dart` | 后续功能占位页 | `title, description, icon` |
 | `AppFeedback` | `app_feedback.dart` | 统一 SnackBar / 删除确认 | `comingSoon, demoOnly, message, confirmDelete` |
 
@@ -268,11 +268,12 @@ dangerous})`，所以圆角、内边距、图标尺寸只有一份定义。
 
 | 文件 | 说明 |
 |---|---|
-| `quick_add_sheet.dart` | 面板本体。一句话输入 + 手动表单（日期/时间/优先级/分类/预计耗时/类型） |
+| `quick_add_sheet.dart` | 面板本体。一句话输入 + 手动表单（日期/时间/优先级/分类/预计耗时/备注/类型） |
 | `quick_add_fab.dart` | 右下角 FAB + **顶层函数 `openQuickAdd(context)`** |
 
-`openQuickAdd` 是顶层函数而不是 FAB 的私有方法：入口有两个（FAB、概览页快捷操作宫格），
-各写一份必然长歪。它负责「开面板 → 落库 → 4 秒 SnackBar + 撤销」，页面只管摆按钮。
+`openQuickAdd` 是顶层函数而不是 FAB 的私有方法：入口有三个（FAB、概览页快捷操作宫格、
+任务页「添加任务」按钮），各写一份必然长歪。它负责「开面板 → 落库 → 4 秒 SnackBar + 撤销」，
+页面只管摆按钮。三个入口的差异全部收敛成参数，见 8.1。
 
 ---
 
@@ -385,3 +386,78 @@ MessageOriginBlock(origin: latest.origin)   // 逐行：来源应用 / 来源类
 
 因此「消息栏和任务栏显示一致」不是靠两边各自拼字符串，而是**同一个值对象**。
 `TaskItem.copyWith` 用 `?? this.origin` 兜底，勾选完成、改优先级都不会丢来源。
+
+---
+
+## 八、V2.3 变更：面板参数化 + 高度上限 + 时长文案统一
+
+本版**没有新增组件**。三处改的都是既有组件的参数或内部行为——需求第 7 条明写
+「沿用现有设计系统和统一快速添加组件，避免另建一套行为不一致的表单」。
+
+### 8.1 `QuickAddSheet` / `openQuickAdd` 的两个新参数
+
+```dart
+Future<bool> openQuickAdd(
+  BuildContext context, {
+  String initialTitle = '',        // 已填的名称带进面板
+  String sheetTitle = '快速添加',   // 面板标题
+  bool showKindSelector = true,    // 是否显示「类型：任务/考试/个人安排」三选一
+})
+```
+
+| 参数 | 为什么加 | 谁在用 |
+|---|---|---|
+| `initialTitle` | 用户在任务页输入栏写了一半又想去设截止时间，重开面板不该让他重打一遍 | 任务页 `_openDetailedAdd()` |
+| `sheetTitle` | 从任务页进来标题还写「快速添加」，用户会以为自己点错了按钮 | 同上，传「添加任务」 |
+| `showKindSelector` | 任务页的入口只会建任务，再问一遍「这是任务吗」是废话，而且多一行会把主按钮挤到折叠线以下 | 同上，传 `false` |
+
+`QuickAddResult` 同步加了 `note` 字段（默认 `''`）。以前面板没有备注入口，
+落库时把「快速添加 · 演示数据」写进 `note`——**系统提示不该占用用户的数据字段**。
+现在空就是空，演示范围由面板底部的固定标签承担。
+
+### 8.2 `AppBottomSheet`：加高度上限
+
+面板内容变长后（多了备注框和一行说明），标题钻进状态栏。原因是
+`isScrollControlled: true` 时 `showModalBottomSheet` 不限高度，而 `SafeArea`
+在面板内部，`MediaQuery.padding.top` 已经被消费成 0，面板自己算不出该让多少。
+
+```dart
+final FlutterView? view = View.maybeOf(context);
+final double topInset = view == null || view.devicePixelRatio == 0
+    ? 0
+    : view.padding.top / view.devicePixelRatio;   // 物理像素 → 逻辑像素
+constraints: BoxConstraints(maxHeight: media.size.height - topInset - 12)
+```
+
+三个要点：
+
+1. **取 `View.padding` 而不是 `MediaQuery.padding`**：在 `SafeArea` 内部后者恒为 0，
+   这是第一次修没修好的原因（截图上看还是钻进去）；
+2. **除以 `devicePixelRatio`**：`View.padding` 是物理像素，1080×2400 / 420dpi 下
+   要除 2.625 才是 dp；
+3. **留 12dp 缝**，让面板和状态栏之间有视觉分隔，不是刚好贴着。
+
+修在 `AppBottomSheet` 而不是 `QuickAddSheet`：所有底部面板（快速添加、消息详情、
+日历事件详情、当日详情）都是同一个入口，谁先变高谁先出这个 bug。
+
+### 8.3 `TaskItem.formatDuration()`：三处文案唯一来源
+
+```dart
+TaskItem.formatDuration(45)   // 45 分钟
+TaskItem.formatDuration(60)   // 1 小时
+TaskItem.formatDuration(90)   // 1 小时 30 分
+task.durationLabel            // 上面三者的 getter 封装
+```
+
+三处共用：面板里的胶囊标签、`TaskCard` 时间行「预计 1 小时 30 分」、
+详情页「预计耗时」行。以前面板写「1.5 小时」、卡片什么都不写——同一个数两种说法，
+用户会怀疑哪个是真的。
+
+`TaskCard` 时间行是**三段拼接**，靠 `Text` 的 `ellipsis` 在放不下时先吃掉末尾：
+
+```dart
+[task.dueLabelAt(now), task.priorityLabel, if (task.durationLabel != null) '预计 ${task.durationLabel}']
+```
+
+顺序刻意：「什么时候交、多急」比「要花多久」更不能丢。这与周视图「块内先省时间、
+再省标题」是同一套分级逻辑（决策 30）。

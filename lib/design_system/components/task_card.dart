@@ -157,8 +157,14 @@ class TaskCard extends StatelessWidget {
                         child: Text(
                           // 优先级不只靠左侧色条表达：文字里再过一遍，
                           // 色盲用户与截图/灰度场景下也能读到优先级。
-                          '${task.dueLabelAt(now)}'
-                          ' · ${task.priorityLabel}',
+                          // 预计耗时排在最后：放不下时先省略它，
+                          // 「什么时候交、多急」比「要花多久」更不能丢。
+                          <String>[
+                            task.dueLabelAt(now),
+                            task.priorityLabel,
+                            if (task.durationLabel != null)
+                              '预计 ${task.durationLabel}',
+                          ].join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: AppTypography.caption(context).copyWith(

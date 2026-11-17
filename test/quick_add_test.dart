@@ -161,7 +161,7 @@ void main() {
     await tapSheetButton(tester, '加入任务列表');
 
     expect(DemoTaskStore.instance.total, before);
-    expect(find.textContaining('先写一句话'), findsWidgets);
+    expect(find.textContaining('先填任务名称'), findsWidgets);
   });
 
   testWidgets('三类都能创建：任务进任务页，考试与个人安排进日历',

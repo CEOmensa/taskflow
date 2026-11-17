@@ -1,4 +1,4 @@
-# TaskFlow Offline 1.0 — 项目一：基础框架与 UI/UX 视觉交互系统（V2.2）
+# TaskFlow Offline 1.0 — 项目一：基础框架与 UI/UX 视觉交互系统（V2.3）
 
 > 一个**完全离线**的 Android 效率工具基础工程。本项目交付基础工程 + UI/UX 视觉交互系统：
 > **没有任何联网权限**，任务/消息/考试全部是本机内存里的演示数据。
@@ -9,30 +9,113 @@
 | 项目名 | `taskflow` |
 | APP 显示名 | `TaskFlow` |
 | Android 包名 | `cn.edu.cumt.taskflow` |
-| 版本 | **`2.2.0+16`**（内部测试包） |
+| 版本 | **`2.3.0+17`**（内部测试包） |
 | 设计规范 | TF-01 UI/UX V2.0（主色 `#2563EB`） |
 | Flutter | `3.47.9`（stable）/ Dart `3.13.7` |
 | JDK | Eclipse Temurin `17.0.21+9` |
 | Android SDK | compile 36 / min 24 / target 36 |
 | 第三方依赖 | **0 个**（只用 Flutter SDK 自带包） |
-| 交付产物 | `dist/TaskFlow-v2.2.0-internal.apk`（51.0 MB / 53,504,654 字节） |
-| SHA-256 | `4BB42DDE588CBC3B9A98DC27AEDCD82B4250C7DA3C62998A837D9A003CFED0AD` |
+| 交付产物 | `dist/TaskFlow-v2.3.0-internal.apk`（51.0 MB / 53,504,706 字节） |
+| SHA-256 | `32306C15A06B10E6D538E103798C14626A8DA392A0D0BB8862D98AD565F49C62` |
 | 签名 | Android debug 证书（内部测试用，正式方案见 `docs/release_signing.md`） |
-| 自动化测试 | **247 条全部通过**；`flutter analyze` 无问题 |
-| 设备验证 | Android 14 模拟器（1080×2400 / 420dpi）实装跑通，16 张截图见 `docs/screenshots/` |
+| 自动化测试 | **255 条全部通过**；`flutter analyze` 无问题 |
+| 设备验证 | Android 14 模拟器（1080×2400 / 420dpi）实装跑通，22 张截图见 `docs/screenshots/` |
 | 构建日期 | 2026-11-17 |
 
-> **本版（V2.2）做的是「消息来源」**：每条消息带来源应用 / 类型 / 群名 / 发送人，
-> 由消息生成的任务也带着同一份来源。逐条对照见
-> [`docs/acceptance_checklist_v2.2.md`](docs/acceptance_checklist_v2.2.md)。
+> **本版（V2.3）做的是「任务页的完整添加流程」**：任务页原来只能写个名字敲回车，
+> 想设截止时间得跑去概览页的 FAB。现在输入栏下方有明确入口，打开的是**同一个**
+> 快速添加面板（不是第二套表单），并补上了备注、全天语义、预计耗时展示。
+> 逐条对照见 [`docs/acceptance_checklist_v2.3.md`](docs/acceptance_checklist_v2.3.md)。
 >
-> 上一版（V2.1）是对照第三方《验收结论：暂不通过》的整改，记录保留在第二节。
-> 逐条对照表在 [`docs/acceptance_checklist_v2.1.md`](docs/acceptance_checklist_v2.1.md)，
-> 包括仍然没有闭环的 4 项，不遮掩。
+> 上一版（V2.2）是消息来源，再上一版（V2.1）是对照第三方《验收结论：暂不通过》
+> 的整改，记录都保留在下面第二、三节。
 
 ---
 
-## 一、本版（V2.2）改了什么：消息与任务的来源
+## 一、本版（V2.3）改了什么：任务页能设截止时间了
+
+### 1. 任务页终于有「添加任务」入口
+
+原来只有一条路：输入栏写名字 → 回车 → 任务立刻出现，截止空、优先级「中」、
+分类跟着筛选走、备注是系统文案。想设截止时间得去概览页 FAB 或日历页找快速添加。
+
+现在输入栏下方是一个通栏入口：
+
+```
+[ + 输入任务名称，按回车直接添加              → ]   ← 回车 = 只填名称的快捷创建
+[ ⚙ 添加任务 · 设置截止时间等 ]                    ← 新入口，打开完整面板
+```
+
+两条路都保留：**只想记一句话的人不用被迫填表**，要设时间的人有明确去处。
+
+### 2. 打开的是同一个面板，不是第二套表单
+
+`QuickAddSheet` 只多了两个参数：
+
+```dart
+openQuickAdd(context,
+  initialTitle: 输入栏里已填的名字,
+  sheetTitle: '添加任务',        // 从 FAB 进来还是「快速添加」
+  showKindSelector: false,      // 从任务页进就不问「这是任务吗」
+);
+```
+
+需求第 7 条要求「沿用统一快速添加组件，避免另建一套行为不一致的表单」——
+如果给任务页单独写一个 `TaskFormSheet`，两边迟早会长歪（截止语义、逾期判定、
+分类枚举都会各改各的）。所以这里加的是**参数**，不是新组件。
+
+### 3. 三类截止状态，界面上写清楚
+
+| 状态 | 存的值 | 卡片显示 | 算逾期吗 |
+|---|---|---|---|
+| 未设置 | `dueAt == null` | `未设置截止时间` | 永远不算 |
+| 只到日 | `dueAt = 当天 00:00`，`dueHasTime = false` | `明天（全天）` | 过完这一天才算 |
+| 有具体时刻 | `dueAt` 带时分 | `明天 21:30` | 过了这个时刻才算 |
+
+**只选日期不补时刻**：`showDatePicker` 回来后如果之前没有时刻，就保持 `00:00`
+但把 `dueHasTime` 置 false，界面上写「（全天）」并提示
+「只到日，显示为「全天」，不会替你补一个 00:00」。存 00:00 只是数据结构需要
+一个值，**不参与逾期判断**——否则用户晚上八点建一个「明天」的任务，
+一开始就显示红色「已逾期」。
+
+**只选时间先让你选日期**：以前点「选时间」会静默按「今天」落库，用户以为
+自己选的是明天。现在没有日期时先弹日期选择器。
+
+### 4. 面板补上「备注」，不再往备注里塞系统文案
+
+`TaskItem.note` 字段一直存在，但面板没有入口，落库时被写死成
+「快速添加 · 演示数据」。现在面板有「备注（可选）」输入框，空就是空，
+详情页的「备注」行也只为用户写的内容出现。演示范围由面板底部的
+「演示数据 · 退出后不保存」标签承担——**提示不该占用用户的数据字段**。
+
+### 5. 创建后能看到「要花多久」
+
+`TaskItem.formatDuration()` 统一三处文案（面板胶囊 / 任务卡片 / 详情页）：
+
+```
+45 → 45 分钟      60 → 1 小时      90 → 1 小时 30 分
+```
+
+卡片时间行变成 `明天 21:30 · 高优先级 · 预计 1 小时 30 分`，放不下时省略号
+**先吃掉末尾的「预计 …」**——「什么时候交」比「要花多久」更不能丢。
+详情页多一行「预计耗时」。
+
+### 6. 顺手修掉一个面板变高才暴露的老 bug
+
+面板内容变长后，标题「添加任务」钻进了状态栏。原因是 `showModalBottomSheet`
+在 `isScrollControlled: true` 下没有高度上限，`SafeArea` 又在面板内部
+（`MediaQuery.padding` 已被消费成 0）。修法是在 `AppBottomSheet` 里自己算：
+
+```dart
+final double topInset = View.of(context).padding.top / view.devicePixelRatio;
+constraints: BoxConstraints(maxHeight: media.size.height - topInset - 12)
+```
+
+这是**全局**修复：所有底部面板（快速添加、消息详情、日历事件详情）都受益。
+
+---
+
+## 二、上一版（V2.2）改了什么（保留记录）
 
 ### 1. 一条消息现在知道自己从哪来
 
@@ -76,7 +159,7 @@ MessageOrigin(app: 微信, type: 群聊, groupName: '2024级高数A班学习交�
 
 ---
 
-## 二、上一版（V2.1）改了什么（保留记录）
+## 三、上一版（V2.1）改了什么（保留记录）
 
 ### 1. 日历和任务页共用一份数据（P0）
 
@@ -168,7 +251,7 @@ MessageOrigin(app: 微信, type: 群聊, groupName: '2024级高数A班学习交�
 
 ---
 
-## 三、怎么运行（Windows / Git Bash）
+## 四、怎么运行（Windows / Git Bash）
 
 ### 1. 先设置环境变量
 
@@ -211,34 +294,34 @@ flutter analyze lib test           # 静态分析
 ### 3. 安装 APK
 
 ```bash
-adb install -r dist/TaskFlow-v2.1.0-internal.apk
+adb install -r dist/TaskFlow-v2.3.0-internal.apk
 ```
 
 ### 4. 校验包没被替换
 
 ```bash
-sha256sum dist/TaskFlow-v2.1.0-internal.apk
+sha256sum dist/TaskFlow-v2.3.0-internal.apk
 ```
 
-应为 `890509657EC3BC7BD03E1642B82E79020077B22B46A6DE74379276CE9A1AB8B0`。对不上就不要安装。
+应为 `32306C15A06B10E6D538E103798C14626A8DA392A0D0BB8862D98AD565F49C62`。对不上就不要安装。
 
 ### 5. 关于升级
 
-`versionCode` 15；14 是 V2.0.0，1–13 是 V1.0.x。都用**同一张 debug 证书**，
-所以可以直接覆盖升级（模拟器上实测：先装 2.0.0 再 `install -r` 2.1.0，`Success`）。
+`versionCode` 17；14 = V2.0.0，15 = V2.1.0，16 = V2.2.0，1–13 = V1.0.x。都用**同一张 debug 证书**，
+所以可以直接覆盖升级（模拟器上实测：装 2.2.0 后 `install -r` 2.3.0，`Success`）。
 换成正式签名后就不再具备这个条件。
 
 ---
 
-## 四、目录结构
+## 五、目录结构
 
 ```text
 taskflow/
 ├── android/                      # Android 原生工程（Flutter 生成 + 品牌化配置）
 ├── assets/{images,icons,fonts}/   # 资源目录占位（后续项目使用）
 ├── docs/
-│   ├── acceptance_checklist_v2.1.md  # ★ 对照第三方验收的逐条整改表
-│   ├── screenshots/               # ★ 模拟器实拍截图（10 张）
+│   ├── acceptance_checklist_v2.3.md  # ★ 本版（任务添加流程）逐条对照表
+│   ├── screenshots/               # ★ 模拟器实拍截图（22 张）
 │   └── …                          # 架构 / 组件 / 测试 / 决策 / 签名文档
 ├── lib/
 │   ├── main.dart                  # 入口：绑定引擎、锁定竖屏
@@ -256,20 +339,20 @@ taskflow/
 │   │   ├── tasks/                 # 任务（分组 + 排序 + 勾选三段式动效）
 │   │   └── profile/
 │   └── shared/                    # 跨模块模型（TaskItem / CalendarEvent / InboxFilter…）
-├── test/                          # 23 个测试文件，228 条用例
+├── test/                          # 25 个测试文件，255 条用例
 │   └── support/workbench_nav.dart # 统一的工作台 Tab 打开方式
 ├── tools/
 │   ├── build_apk.sh               # 构建：判断签名模式、核对证书、算哈希
 │   └── test.sh                    # 测试：摘掉代理变量后跑 flutter test
 ├── dist/                          # 构建产物
-├── 历史版本/                       # 十五个版本的 APK 归档 + 哈希清单
+├── 历史版本/                       # 十七个版本的 APK 归档 + 哈希清单
 ├── pubspec.yaml
 └── analysis_options.yaml
 ```
 
 ---
 
-## 五、完全离线与权限策略
+## 六、完全离线与权限策略
 
 Release APK 实际核对（`aapt2 dump permissions`）：
 
@@ -288,7 +371,7 @@ uses-permission: name='cn.edu.cumt.taskflow.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMIS
 
 ---
 
-## 六、项目一做了什么 / 没做什么
+## 七、项目一做了什么 / 没做什么
 
 **已完成**：环境搭建、工程目录、设计系统（浅色 + 深色 + 减少动画）、四栏导航、
 工作台三 Tab、概览页六部分、AI 助手（结构化卡片 + 模拟流式 + 三级确认）、
@@ -296,7 +379,7 @@ uses-permission: name='cn.edu.cumt.taskflow.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMIS
 日历（月/周/日三视图 + 四类事件 + 拖动 + 冲突提示 + 两个面板）、
 消息（六态 + 七筛选 + 转化 / 归档 / 撤销 / 左滑删除二次确认）、
 任务（增删改查 / 勾选三段式动效 / 五组分组 / 两种排序 / 筛选搜索）、
-空/加载/错误状态、Android 适配、228 条自动化测试、模拟器实机验证、APK、文档。
+空/加载/错误状态、Android 适配、255 条自动化测试、模拟器实机验证、APK、文档。
 
 **明确不做**（属于后续子项目）：SQLite 业务数据库、真实任务数据、课程表管理、
 真实考试数据、Android 通知监听、跨应用消息收集、系统分享接收、本地 AI 模型与真实推理、
@@ -304,7 +387,7 @@ uses-permission: name='cn.edu.cumt.taskflow.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMIS
 
 ---
 
-## 七、已知限制（如实说明）
+## 八、已知限制（如实说明）
 
 1. **真机没测过**。这台机器没有 Android 设备，也没有第二个能借的。已经做的是：
    Android 14 模拟器（1080×2400 / 420dpi）实装、跑通全流程并截图。
@@ -331,22 +414,30 @@ uses-permission: name='cn.edu.cumt.taskflow.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMIS
    即可，`switch` 是穷尽的，编译器会拦住漏改）。
 9. **任务的「编辑」仍是占位**：详情页点「编辑任务」只提示开发中。因此
    「编辑后来源不变」目前由 `TaskItem.copyWith` 兜底保证，没有端到端链路可验。
+   创建时字段能填全，建完想改还是得删了重建——这是本版之后最该补的一块。
+10. **预计耗时只有四个档位**（30 / 60 / 90 / 120 分钟），不能填任意分钟数。
+    面板上是四个胶囊，默认选「1 小时」并写明「默认 1 小时」。想要 40 分钟
+    目前只能在代码里改 `durationMinutes`——本版没有做自由输入。
+11. **「只到日」的任务不会在当天零点变成逾期，但也没有「快到期」提醒**：
+    过期只在次日 00:00 之后生效（按日期比），当天之内永远算未逾期。
+    项目一没有通知能力，到点提醒属于后续子项目。
 
 ---
 
-## 八、文档索引
+## 九、文档索引
 
 | 文档 | 内容 |
 |---|---|
 | [PRD.md](PRD.md) | TaskFlow Offline 1.0 产品范围、功能规则和验收基准 |
 | [PROJECT_GUIDE.md](PROJECT_GUIDE.md) | 十个子项目的目录、实施顺序与阶段交付导引 |
-| **`docs/acceptance_checklist_v2.2.md`** | **本版（消息来源）逐条对照与证据，含没做到的边界** |
-| `docs/acceptance_checklist_v2.1.md` | 上一版：对照第三方验收清单的逐条整改与证据 |
+| **`docs/acceptance_checklist_v2.3.md`** | **本版（任务页完整添加流程）逐条对照与证据，含没做到的边界** |
+| `docs/acceptance_checklist_v2.2.md` | 上一版：消息来源逐条对照与证据 |
+| `docs/acceptance_checklist_v2.1.md` | 上上版：对照第三方验收清单的逐条整改与证据 |
 | `docs/architecture.md` | 分层架构、技术选型理由、导航与状态方案（含 Riverpod 偏差决策） |
 | `docs/ui_design_system.md` | 色板、字体、间距、圆角、组件规范、深浅色与适配 |
-| `docs/component_guide.md` | 全部通用组件的参数、用法与复用关系（含 V2.2 来源组件） |
-| `docs/development_log.md` | 十六轮开发记录（第十六轮 = V2.2 消息来源） |
-| `docs/test_report.md` | 实际执行过的命令与测试结果（含 V2.2 章节） |
-| `docs/design_decisions.md` | 规范冲突的逐条裁定（33 条决策） |
+| `docs/component_guide.md` | 全部通用组件的参数、用法与复用关系（含 V2.3 面板参数与高度上限） |
+| `docs/development_log.md` | 十七轮开发记录（第十七轮 = V2.3 任务添加流程） |
+| `docs/test_report.md` | 实际执行过的命令与测试结果（含 V2.3 章节） |
+| `docs/design_decisions.md` | 规范冲突的逐条裁定（36 条决策） |
 | `docs/release_signing.md` | 正式签名方案：keystore 生成、备份、升级策略 |
-| `历史版本/README.md` | 十六个版本的版本号、日期、改动与 SHA-256 |
+| `历史版本/README.md` | 十七个版本的版本号、日期、改动与 SHA-256 |

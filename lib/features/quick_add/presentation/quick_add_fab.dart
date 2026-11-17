@@ -79,11 +79,15 @@ Future<bool> openQuickAdd(
   BuildContext context, {
   QuickAddKind kind = QuickAddKind.task,
   String initialTitle = '',
+  String sheetTitle = '快速添加',
+  bool showKindSelector = true,
 }) async {
   final QuickAddResult? result = await QuickAddSheet.show(
     context,
     initialKind: kind,
     initialTitle: initialTitle,
+    title: sheetTitle,
+    showKindSelector: showKindSelector,
   );
   if (result == null || !context.mounted) {
     return false;
@@ -140,7 +144,9 @@ void _addTask(String id, QuickAddResult result) {
       category: result.category,
       // 预计耗时现在是真字段：日历的时间块高度就用它，不再只写进备注。
       durationMinutes: result.durationMinutes,
-      note: '快速添加 · 演示数据',
+      // 备注写用户自己填的那句；他没填就留空，不塞「快速添加 · 演示数据」
+      // 这种系统文案——详情页的「备注」应该只装用户写的东西。
+      note: result.note,
     ),
   );
 }
@@ -165,7 +171,7 @@ void _addCalendarEvent(String id, QuickAddResult result) {
       type: result.kind == QuickAddKind.exam
           ? EventType.exam
           : EventType.personal,
-      note: '快速添加 · 演示数据',
+      note: result.note,
     ),
   );
 }

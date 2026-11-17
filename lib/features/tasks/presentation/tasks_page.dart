@@ -7,6 +7,7 @@ import '../../../core/utils/app_clock.dart';
 import '../../../core/utils/date_utils.dart';
 import '../../../core/utils/today_aware.dart';
 import '../../../design_system/colors.dart';
+import '../../../design_system/components/app_buttons.dart';
 import '../../../design_system/components/app_feedback.dart';
 import '../../../design_system/components/app_search_field.dart';
 import '../../../design_system/components/app_scaffold.dart';
@@ -261,7 +262,8 @@ class _TasksPageState extends State<TasksPage>
       // dueAt 留空 = 未设置截止时间。
       priority: TaskPriority.medium,
       category: _category ?? TaskCategory.personal,
-      note: '演示任务，退出应用后不保存',
+      // 备注留空：这是「只填名称」的快捷路径，不塞系统文案占着备注位。
+      note: '',
     );
     _store.add(task);
     // 新任务加进来后若当前筛选/搜索看不到它，就一起清掉，
@@ -280,6 +282,38 @@ class _TasksPageState extends State<TasksPage>
       context,
       '已添加「$text」· 未设截止时间 · 退出后不保存',
     );
+  }
+
+  /// 「添加任务」：打开全局统一快速添加面板，并带上输入栏里已经写好的名称。
+  ///
+  /// 为什么复用 [openQuickAdd] 而不是另写一套表单：面板里已经有分类 / 截止 /
+  /// 优先级 / 耗时 / 备注，另建一套必然长出两套不一致的行为
+  /// ——比如一处「只选日期 = 全天」，另一处补成 00:00。
+  ///
+  /// **取消时不清理输入栏**：用户写了名字、点开详细设置、发现要填的东西太多
+  /// 想退回快捷路径，那句话必须还在原处。
+  Future<void> _openDetailedAdd() async {
+    final String draft = _quickAddController.text.trim();
+    _quickAddFocus.unfocus();
+    final bool saved = await openQuickAdd(
+      context,
+      initialTitle: draft,
+      sheetTitle: '添加任务',
+      // 从「添加任务」进来就不问「这是任务吗」：省掉一行，主按钮回到首屏。
+      showKindSelector: false,
+    );
+    if (!mounted || !saved) {
+      return;
+    }
+    // 面板里已经把这条任务写进共享数据源；这里只负责清空草稿、
+    // 并把可能挡住新任务的筛选条件撤掉（否则用户会以为没加成功）。
+    _quickAddController.clear();
+    setState(() {
+      _filter = TaskFilter.all;
+      _category = null;
+      _query = '';
+      _searchController.clear();
+    });
   }
 
   /// 勾选 / 取消勾选：数据立即改，视图晚一步动。
@@ -505,46 +539,34 @@ class _TasksPageState extends State<TasksPage>
           AppTextField(
             controller: _quickAddController,
             focusNode: _quickAddFocus,
-            hintText: '输入任务名称，按完成添加演示任务',
+            hintText: '输入任务名称，按回车直接添加',
             prefixIcon: Icons.add_rounded,
             textInputAction: TextInputAction.done,
             onSubmitted: (_) => _quickAdd(),
             suffix: IconButton(
               icon: Icon(Icons.arrow_forward_rounded,
                   size: 18, color: palette.brandInk),
-              tooltip: '添加任务',
+              tooltip: '快速添加（不设截止时间）',
               onPressed: _quickAdd,
             ),
           ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton.icon(
-              onPressed: () async {
-                _quickAddFocus.unfocus();
-                final bool saved = await openQuickAdd(
-                  context,
-                  initialTitle: _quickAddController.text.trim(),
-                );
-                if (!mounted || !saved) return;
-                _quickAddController.clear();
-                setState(() {
-                  _filter = TaskFilter.all;
-                  _category = null;
-                  _query = '';
-                  _searchController.clear();
-                });
-              },
-              icon: const Icon(Icons.tune_rounded),
-              label: const Text('设置截止时间等'),
-            ),
+          // 需求：除了「只填名称直接添加」，任务页还要有一个**看得见**的
+          // 详细入口。它打开的是全局统一的快速添加面板（同一个组件、同一套
+          // 截止时间语义），只是标题写成「添加任务」，并把输入栏里的名字带进去。
+          const SizedBox(height: AppSpacing.s),
+          SecondaryButton(
+            label: '添加任务 · 设置截止时间等',
+            icon: Icons.tune_rounded,
+            onPressed: _openDetailedAdd,
           ),
           const SizedBox(height: AppSpacing.s),
           Padding(
             padding: const EdgeInsets.only(left: 2),
             child: Text(
-              '演示模式：新增、勾选、删除只改内存（首页会同步变化），退出应用后恢复初始数据。'
-              '应用一直开着跨过午夜不会清空，昨天没做完的会自然归入「已逾期」。'
-              '直接添加不设截止时间，也可以选择「设置截止时间等」。',
+              '回车 = 只记名称（显示「未设置截止时间」，不算逾期）；'
+              '点「添加任务」可以设截止日期、具体时间、优先级、分类、耗时和备注。'
+              '演示模式：改动只存在内存（首页、日历会同步变化），退出应用后恢复初始数据；'
+              '一直开着跨过午夜不会清空。',
               style: AppTypography.caption(context),
             ),
           ),

@@ -38,6 +38,7 @@ class QuickAddResult {
     required this.kind,
     this.dueAt,
     this.dueHasTime = true,
+    this.note = '',
   });
 
   final String title;
@@ -54,6 +55,13 @@ class QuickAddResult {
 
   final DateTime? dueAt;
   final bool dueHasTime;
+
+  /// 用户自己写的备注（可空）。
+  ///
+  /// 以前这个面板没有备注入口，任务落库时备注被写死成「快速添加 · 演示数据」，
+  /// 用户想补一句「带计算器」只能去详情页——而详情页的「编辑」还是占位。
+  /// 现在这里是真字段，空着就是空着，不塞系统文案。
+  final String note;
 }
 
 /// 全局快速添加面板（策划案第七章）。
@@ -65,7 +73,13 @@ class QuickAddResult {
 ///    就算一遍（策划案 3.2 明确要求防抖 / 提交后解析）；
 /// 3. **模型不可用也能用**：手动表单始终可用，识别只是加速。
 class QuickAddSheet extends StatefulWidget {
-  const QuickAddSheet({super.key, this.initialKind = QuickAddKind.task, this.initialTitle = ''});
+  const QuickAddSheet({
+    super.key,
+    this.initialKind = QuickAddKind.task,
+    this.initialTitle = '',
+    this.title = '快速添加',
+    this.showKindSelector = true,
+  });
 
   /// 打开时预选的类型。
   ///
@@ -75,17 +89,37 @@ class QuickAddSheet extends StatefulWidget {
   final QuickAddKind initialKind;
   final String initialTitle;
 
+  /// 面板标题。
+  ///
+  /// 任务页的「添加任务」入口打开的是**这同一个面板**（需求要求沿用统一
+  /// 快速添加组件，不另建一套表单），但标题还写「快速添加」会让用户以为点错了。
+  final String title;
+
+  /// 是否显示顶部的「类型」三选一（任务 / 考试 / 个人安排）。
+  ///
+  /// 从任务页「添加任务」进来时关掉：用户点的就是「添加任务」，
+  /// 再让他确认一遍「这是任务吗」纯属浪费一屏高度——关掉这一行后，
+  /// 主按钮才回得到首屏（否则内容超长，要滚一下才能点到「加入任务列表」）。
+  final bool showKindSelector;
+
   /// 打开面板。返回 null 表示用户取消。
   static Future<QuickAddResult?> show(
     BuildContext context, {
     QuickAddKind initialKind = QuickAddKind.task,
     String initialTitle = '',
+    String title = '快速添加',
+    bool showKindSelector = true,
   }) {
     return AppBottomSheet.show<QuickAddResult>(
       context,
-      title: '快速添加',
+      title: title,
       subtitle: '一句话说清楚就行，识别不了的部分你还能手动改',
-      child: QuickAddSheet(initialKind: initialKind, initialTitle: initialTitle),
+      child: QuickAddSheet(
+        initialKind: initialKind,
+        initialTitle: initialTitle,
+        title: title,
+        showKindSelector: showKindSelector,
+      ),
     );
   }
 
@@ -95,6 +129,7 @@ class QuickAddSheet extends StatefulWidget {
 
 class _QuickAddSheetState extends State<QuickAddSheet> {
   late final TextEditingController _text = TextEditingController(text: widget.initialTitle);
+  final TextEditingController _note = TextEditingController();
 
   TaskPriority _priority = TaskPriority.medium;
   late TaskCategory _category = switch (widget.initialKind) {
@@ -115,6 +150,7 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
   @override
   void dispose() {
     _text.dispose();
+    _note.dispose();
     super.dispose();
   }
 
@@ -177,27 +213,36 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
     if (picked == null || !mounted) {
       return;
     }
+    // 之前已经选过具体时刻才保留时分；只选日期时**不补时刻**。
     final bool hadTime = _dueAt != null && _dueHasTime;
+    final int hour = hadTime ? _dueAt!.hour : 0;
+    final int minute = hadTime ? _dueAt!.minute : 0;
     setState(() {
-      _dueAt = DateTime(
-        picked.year,
-        picked.month,
-        picked.day,
-        _dueAt?.hour ?? 0,
-        _dueAt?.minute ?? 0,
-      );
+      _dueAt = DateTime(picked.year, picked.month, picked.day, hour, minute);
       _dueHasTime = hadTime;
-      _guessNote = '日期已手动选择。';
+      _guessNote = hadTime
+          ? '日期已手动选择，时间仍是 ${_two(hour)}:${_two(minute)}。'
+          : '日期已手动选择：只到日，显示为「全天」，不会替你补一个 00:00。';
     });
   }
 
   Future<void> _pickTime() async {
+    if (_dueAt == null) {
+      // 只有时间、没有日期时，唯一能落库的解释就是「今天」——那是替用户
+      // 做决定，而且他刚建的任务很可能立刻变成「已逾期」（例如现在 15:30，
+      // 他选 09:00）。所以先让他选日期，选完再连着选时间。
+      await _pickDate();
+      if (!mounted || _dueAt == null) {
+        return;
+      }
+    }
     final TimeOfDay? picked = await showTimePicker(
       context: context,
-      initialTime: TimeOfDay(
-        hour: _dueAt?.hour ?? 9,
-        minute: _dueAt?.minute ?? 0,
-      ),
+      // 还没有具体时刻时默认 09:00，而不是 0 点：0 点是「没选」的样子，
+      // 拿来当默认值等于替他挑了个半夜。
+      initialTime: _dueHasTime
+          ? TimeOfDay(hour: _dueAt!.hour, minute: _dueAt!.minute)
+          : const TimeOfDay(hour: 9, minute: 0),
       helpText: '选择截止时间',
       cancelText: '取消',
       confirmText: '确定',
@@ -205,12 +250,12 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
     if (picked == null || !mounted) {
       return;
     }
-    final DateTime base = _dueAt ?? AppClock.now();
+    final DateTime base = _dueAt!;
     setState(() {
       _dueAt =
           DateTime(base.year, base.month, base.day, picked.hour, picked.minute);
       _dueHasTime = true;
-      _guessNote = '时间已手动选择。';
+      _guessNote = '时间已手动选择：${_two(picked.hour)}:${_two(picked.minute)}。';
     });
   }
 
@@ -225,7 +270,9 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
   void _submit() {
     final String title = _text.text.trim();
     if (title.isEmpty) {
-      AppFeedback.message(context, '先写一句话再保存');
+      // 名称是唯一必填项。提示语不写「先写一句话」：从任务页的「添加任务」
+      // 进来时用户面对的就是一个名称输入框，说「一句话」会让他以为走错了。
+      AppFeedback.message(context, '先填任务名称再保存');
       return;
     }
     Navigator.of(context).pop(
@@ -237,6 +284,7 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
         kind: _kind,
         dueAt: _dueAt,
         dueHasTime: _dueAt == null ? true : _dueHasTime,
+        note: _note.text.trim(),
       ),
     );
   }
@@ -312,30 +360,32 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
         ),
         const SizedBox(height: AppSpacing.l),
 
-        _label(context, '类型'),
-        const SizedBox(height: AppSpacing.s),
-        Wrap(
-          spacing: AppSpacing.s,
-          runSpacing: AppSpacing.s,
-          children: <Widget>[
-            for (final QuickAddKind kind in QuickAddKind.values)
-              _Choice(
-                label: kind.label,
-                selected: _kind == kind,
-                onTap: () => setState(() {
-                  _kind = kind;
-                  // 换类型时把分类带过去，少让用户点一次：
-                  // 建考试默认就是「考试复习」，个人安排默认「个人计划」。
-                  if (kind == QuickAddKind.exam) {
-                    _category = TaskCategory.examReview;
-                  } else if (kind == QuickAddKind.personal) {
-                    _category = TaskCategory.personal;
-                  }
-                }),
-              ),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.l),
+        if (widget.showKindSelector) ...<Widget>[
+          _label(context, '类型'),
+          const SizedBox(height: AppSpacing.s),
+          Wrap(
+            spacing: AppSpacing.s,
+            runSpacing: AppSpacing.s,
+            children: <Widget>[
+              for (final QuickAddKind kind in QuickAddKind.values)
+                _Choice(
+                  label: kind.label,
+                  selected: _kind == kind,
+                  onTap: () => setState(() {
+                    _kind = kind;
+                    // 换类型时把分类带过去，少让用户点一次：
+                    // 建考试默认就是「考试复习」，个人安排默认「个人计划」。
+                    if (kind == QuickAddKind.exam) {
+                      _category = TaskCategory.examReview;
+                    } else if (kind == QuickAddKind.personal) {
+                      _category = TaskCategory.personal;
+                    }
+                  }),
+                ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.l),
+        ],
 
         if (_kind == QuickAddKind.task) ...<Widget>[
           _label(context, '任务分类'),
@@ -373,6 +423,19 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
             _Choice(label: '清空', selected: false, onTap: _dueAt == null ? null : _clearDue, disabled: _dueAt == null),
           ],
         ),
+        const SizedBox(height: AppSpacing.xs),
+        // 三种状态各说一句话。用户最容易误解的是「只选了日期」会不会被
+        // 当成当天零点——这里直接写清楚判断口径，而不是留他自己猜。
+        Text(
+          _dueAt == null
+              ? '不设截止时间：列表显示「未设置截止时间」，永远不会被判成逾期。'
+              : _dueHasTime
+                  ? '保存后按 '
+                      '${AppDateUtils.dayOnlyLabel(_dueAt!, AppClock.now())} '
+                      '${_two(_dueAt!.hour)}:${_two(_dueAt!.minute)} 判断是否逾期。'
+                  : '只到日：显示「（全天）」，当天之内都算未逾期，过了这一天才变成「已逾期」。',
+          style: AppTypography.caption(context),
+        ),
         const SizedBox(height: AppSpacing.l),
 
         _label(context, '优先级'),
@@ -397,11 +460,26 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
           children: <Widget>[
             for (final int minutes in <int>[30, 60, 90, 120])
               _Choice(
-                label: minutes < 60 ? '$minutes 分钟' : '${minutes ~/ 60} 小时${minutes % 60 == 0 ? '' : ' ${minutes % 60} 分'}',
+                label: TaskItem.formatDuration(minutes) ?? '$minutes 分钟',
                 selected: _duration == minutes,
                 onTap: () => setState(() => _duration = minutes),
               ),
           ],
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        Text(
+          '默认 1 小时。它只决定日历里时间块的长度，不参与是否逾期的判断。',
+          style: AppTypography.caption(context),
+        ),
+        const SizedBox(height: AppSpacing.l),
+
+        _label(context, '备注（可选）'),
+        const SizedBox(height: AppSpacing.s),
+        AppTextField(
+          controller: _note,
+          hintText: '例如：带计算器和学生证',
+          maxLines: 2,
+          textInputAction: TextInputAction.newline,
         ),
         const SizedBox(height: AppSpacing.l),
 

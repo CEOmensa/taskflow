@@ -195,6 +195,15 @@ class _TaskDetailPageState extends State<TaskDetailPage>
                   '截止时间',
                   task.dueLabelAt(now),
                 ),
+                // 没设耗时时整行不出现：摆一行「预计耗时：未设置」只会让
+                // 详情页更长，用户也没法从这里改。
+                if (task.durationLabel != null)
+                  _infoRow(
+                    context,
+                    Icons.timelapse_rounded,
+                    '预计耗时',
+                    task.durationLabel!,
+                  ),
                 _infoRow(
                   context,
                   Icons.notes_rounded,

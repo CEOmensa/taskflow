@@ -1592,3 +1592,120 @@ Android 14 / API 34 / pixel_6 轮廓 / 1080×2400 / 420dpi，WHPX 加速。
 - 版本 `2.2.0+16`，`dist/TaskFlow-v2.2.0-internal.apk`（53,504,654 字节），
   SHA-256 `4BB42DDE588CBC3B9A98DC27AEDCD82B4250C7DA3C62998A837D9A003CFED0AD`
 - 模拟器实装 + 6 张截图（含深色模式）
+
+---
+
+# 第十七轮：任务页的完整添加流程（V2.3，2026-11-17）
+
+## 一、现状：任务页只有一条路
+
+任务页输入栏的逻辑是「写名字 → 回车 → 建任务」，走 `_quickAdd()`：
+
+```dart
+final TaskItem task = TaskItem(
+  title: title,
+  note: '快速添加 · 演示数据',   // 备注被系统文案占用
+  // 截止时间空、优先级默认中、分类跟着筛选走
+);
+```
+
+想设截止时间只有绕路：概览页 FAB、日历页 FAB。而这两个入口都叫「快速添加」，
+从任务页进去的人会先怀疑自己点错了。
+
+需求第 7 条写得很清楚：**沿用现有设计系统和统一快速添加组件，避免另建一套
+行为不一致的表单**。所以这一轮要做的不是新组件，而是把这个面板变成
+「任务页也愿意用」的样子。
+
+## 二、加的是参数，不是组件
+
+`openQuickAdd` 多了三个参数（`initialTitle` 是原来就有的）：
+
+| 参数 | 解决什么 |
+|---|---|
+| `sheetTitle` | 从任务页进来标题还写「快速添加」，用户以为自己点错了 |
+| `showKindSelector` | 从任务页进只会建任务，再问「这是任务吗」是废话；而且多一行会把主按钮挤到折叠线以下 |
+| `note`（`QuickAddResult` 新增） | 面板原来没有备注入口，落库时把「演示数据」写进去 |
+
+最后一条值得展开：`TaskItem.note` 一直是用户字段，但面板没入口，于是代码里
+写了 `note: '快速添加 · 演示数据'`——**用用户的字段装系统提示**。后果是详情页
+「备注」行永远有内容，用户自己写的备注和系统提示混在一起分不清。
+这轮把备注框补上，提示交给面板底部的固定标签。
+
+## 三、截止时间：三种状态，别让数据结构的 0 跑出来
+
+`DateTime` 没有「只到日」这个概念。面板上用 `dueHasTime` 标记：
+
+| 状态 | `dueAt` | `dueHasTime` | 卡片 | 逾期判定 |
+|---|---|---|---|---|
+| 未设置 | `null` | — | `未设置截止时间` | 永不算 |
+| 只到日 | 当天 00:00 | `false` | `明天（全天）` | 按日期比，过完当天才算 |
+| 有时刻 | 带时分 | `true` | `明天 21:30` | 按时刻比 |
+
+**关键取舍**：只选日期时仍然存 00:00（结构上必须有值），但**绝不把这个 0 显示
+出来**，也不让 0 参与逾期判断。否则晚上八点建一个「明天」的任务，一保存就红色
+「已逾期」——这是最容易被验收抓的那种错。
+
+`showDatePicker` 回来的处理：
+
+```dart
+final bool hadTime = _dueAt != null && _dueHasTime;
+final int hour = hadTime ? _dueAt!.hour : 0;
+setState(() {
+  _dueAt = DateTime(picked.year, picked.month, picked.day, hour, minute);
+  _dueHasTime = hadTime;   // 之前没有时刻，现在也没有
+});
+```
+
+如果之前已经有时刻，改日期**保留原时刻**（用户只是想换一天）；
+说明文字也分两句写（「时间仍是 20:00」/「不会替你补一个 00:00」）。
+
+对称的另一半：点「选时间」时如果还没有日期，**先弹日期选择器**。
+以前是静默按「今天」落库——用户以为自己选的是明天，结果建出来就逾期了。
+
+## 四、面板变高之后暴露的全局 bug
+
+加完备注框和说明文字，面板从 5 行涨到 8 行，实机截图一看：标题「添加任务」
+钻到状态栏后面，和时钟叠在一起。
+
+原因：`showModalBottomSheet(isScrollControlled: true)` 不限高度；而
+`SafeArea` 在面板**内部**，`MediaQuery.padding.top` 已经被消费成 0，
+面板自己算不出该让多少。
+
+第一次修：取 `MediaQuery.of(context).padding.top` → 仍然是 0，截图没变化。
+第二次修：取 `View.of(context).padding.top / devicePixelRatio`（物理像素 → 逻辑像素），
+给 `constraints` 一个 `maxHeight = 屏高 − 状态栏 − 12`，终于分开。
+
+修在 `AppBottomSheet` 而不是 `QuickAddSheet`：快速添加、消息详情、日历事件详情、
+当日详情都走同一个入口，谁先变高谁先出这个 bug。
+
+## 五、测试：8 条新用例，三个坑
+
+新增 `test/task_add_flow_test.dart`，把时钟钉在 `2026-11-15 15:30`，
+覆盖需求 8 条 + 验收 7 条。三个坑：
+
+1. **`ensureVisible` 的反作用**：为了让面板里的胶囊可点，先 `ensureVisible`，
+   结果列表轻微上推，取消面板后原本的输入框落到视口上方被判 offstage，
+   `find.byType(TextField)` 报 `Bad state: No element`。改用
+   `find.byWidgetPredicate(..., skipOffstage: false)`。
+2. **时间选择器 12 小时制只认 1–12**：测试环境 locale 是 `en_US`，
+   输入 `21` 被直接丢掉，面板停在「今天（全天）」。改法：按
+   `TimeOfDayFormat` 判断要不要先点 PM，输入 12 小时制的 9；
+   并且必须逐格 `receiveAction(TextInputAction.next/done)`——只 `enterText`
+   不触发 `onSubmitted`，选中值不会写回。
+3. **`find.text` 撞名**：种子里有一条「考试复习」分类的卡片，
+   面板里的同名胶囊会 `Too many elements`。加 `sheetText()` 限定
+   `descendant(of: QuickAddSheet)`。
+
+第 2 条最值得记：它不是「测试写得不对」，而是**测试环境的 locale 与真机不一致
+导致同一条路径行为不同**。真机上（中文、24 小时制）输入 21 没问题，
+en_US 下就静默失败。测试要么钉 locale，要么按 format 自适应——我选了后者，
+因为将来换测试机不用再改。
+
+## 六、结果
+
+- `flutter analyze lib test` → No issues found
+- `./tools/test.sh --concurrency=1` → **255 条全绿**（247 → 255）
+- 版本 `2.3.0+17`，`dist/TaskFlow-v2.3.0-internal.apk`（53,504,706 字节），
+  SHA-256 `32306C15A06B10E6D538E103798C14626A8DA392A0D0BB8862D98AD565F49C62`
+- 模拟器实装，走完整条「填满字段 → 提交 → 列表 → 详情 → 日历」链路，6 张截图
+  （17–22）

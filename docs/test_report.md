@@ -3,6 +3,13 @@
 > 测试日期：2026-11-14 ｜ 执行环境：Windows 11 / Flutter 3.47.9 / Dart 3.13.7 / JDK 17.0.21
 > 本报告只记录**真实执行过**的命令与结果，未执行的项目会明确标注。
 
+> **2026-11-17 追加：V2.3 · 任务页完整添加流程**
+> 任务页原来只能「写名字 + 回车」，本版补上详细添加面板（复用 `QuickAddSheet`）、
+> 备注字段、全天截止语义、预计耗时展示，并修掉面板变高后标题钻进状态栏的实机缺陷。
+> 测试 247 → **255 条全绿**，`flutter analyze` 无问题；
+> 模拟器实装并新增 6 张截图（17–22）。详细记录见文末
+> 「V2.3（任务页完整添加流程）验证记录」。
+
 > **2026-11-14 追加：第三方评审整改（第二轮）**
 > 评审指出 5 项必须修正（标签对比度 1.74:1、任务滑动/勾选未接通、AI 卡片模拟数量误导、
 > 弹窗与导航动效注释先行、适配缺证据），本轮已全部修复并补充可验证的自动化测试。
@@ -1266,3 +1273,132 @@ Success
 2. **来源从真实通知读取**：项目一边界，不监听通知、不读聊天记录。
 3. **任务编辑后的来源保持**：编辑页仍是占位，只有 `copyWith` 层面的保证。
 4. **TalkBack 读来源**：来源是 `Text.rich`，语义上是完整一句，但没有用读屏实走。
+
+---
+
+# V2.3（任务页完整添加流程）验证记录 · 2026-11-17
+
+> 只写实际跑过的命令与真实输出。
+
+## 一、环境
+
+与 V2.2 相同：Flutter 3.47.9 / Dart 3.13.7、JDK 17.0.21、Android SDK compile 36、
+模拟器 AVD `tf_test`（API 34，1080×2400 / 420dpi）、零第三方依赖。
+
+```bash
+$ export PATH="/c/Users/Mensa/dev/toolchain/flutter/bin:$PATH"
+$ flutter --version
+Flutter 3.47.9 • channel stable • Dart 3.13.7
+```
+
+## 二、静态分析
+
+```bash
+$ flutter analyze lib test
+Analyzing 2 items...
+No issues found! (ran in 26.9s)
+```
+
+第一次跑是红的：`unnecessary_non_null_assertion`——`_pickDate` 里写了
+`previous!.hour`，而 `previous` 在上一行已经被判过非空。改成先算局部变量：
+
+```dart
+final int hour = hadTime ? _dueAt!.hour : 0;
+final int minute = hadTime ? _dueAt!.minute : 0;
+```
+
+## 三、自动化测试
+
+```bash
+$ ./tools/test.sh --concurrency=1
+...
+01:28 +255: All tests passed!
+```
+
+耗时 1 分 47 秒。**247 → 255，新增 8 条**，全部在新文件
+`test/task_add_flow_test.dart`：
+
+| # | 用例 | 对应的验收项 |
+|---|---|---|
+| 1 | 任务页有明确的「添加任务」入口，已输入的名称自动带入 | 需求 1、4 |
+| 2 | 只填名称直接添加：截止时间为空，显示「未设置截止时间」且不算逾期 | 验收 1 |
+| 3 | 只选日期：存 16 日 00:00 但 `dueHasTime == false`，16 日 23:59 未逾期、17 日 00:00 逾期，面板上不渲染「明天 HH:mm」 | 验收 3 |
+| 4 | 日期 + 时间 + 优先级 + 分类 + 耗时 + 备注：保存值与选择一致，列表文案 / 详情 / 日历 `20:00`–`21:30` / 概览快照四处一致 | 验收 2、6 |
+| 5 | 清空截止时间：回到 `null`，不残留旧值 | 验收 4 |
+| 6 | 取消详细设置：不创建任务，输入栏里的名称原样保留 | 验收 4、5 |
+| 7 | 空名称提交：不创建、面板不关、给出「先填任务名称再保存」 | 验收 4 |
+| 8 | 长名称 + 深色 + 1.35 倍字体 + 360×640：面板与任务卡片都不溢出 | 验收 7 |
+
+改了一条既有断言：`quick_add_test.dart` 里空标题的提示文案从「请先输入」改成
+`find.textContaining('先填任务名称')`——文案是本版重写的，测试跟着走。
+
+跑测试过程中踩到三个坑，都记在这里，免得下次重新踩：
+
+1. **`ensureVisible` 让输入框跑到视口上方**：取消面板后去找输入栏里的名称，
+   `find.byType(TextField)` 报 `Bad state: No element`。调试打印发现
+   `fieldsAny=3` 而 `fields=0`——元素在树里但被判为 offstage。
+   改用 `find.byWidgetPredicate(..., skipOffstage: false)` 定位。
+2. **时间选择器在 12 小时制下只认 1–12**：测试机 locale 是 `en_US`，
+   `TimeOfDayFormat.h_colon_mm_space_a`，直接输入 `21` 会被丢弃，
+   面板还停在「今天（全天）」。用例改成按当前格式换算成 12 小时制，
+   需要时先点 PM，再逐格 `receiveAction(TextInputAction.next / done)`——
+   **只 `enterText` 不触发 `onSubmitted` 不会写入选中值**。
+3. **`find.text` 撞名**：种子任务里本来就有一条「考试复习」分类的卡片，
+   点面板里的同名胶囊会报 `Too many elements`。加了个 `sheetText()` 把查找
+   限定在 `find.descendant(of: find.byType(QuickAddSheet))` 内。
+
+## 四、构建
+
+```bash
+$ ./tools/build_apk.sh --internal
+构建完成：dist/TaskFlow-v2.3.0-internal.apk
+文件：  dist/TaskFlow-v2.3.0-internal.apk
+大小：  53504706 字节（51.0 MB）
+版本：  2.3.0 (17)
+包名：  cn.edu.cumt.taskflow
+证书：  81e05a66cc5bab4ec896cbee175197605e9f018810785fdf27028ba52c35d25c
+签名：  C=US, O=Android, CN=Android Debug
+SHA-256：
+32306C15A06B10E6D538E103798C14626A8DA392A0D0BB8862D98AD565F49C62
+```
+
+归档副本 `历史版本/V2.3.0.apk` 的哈希与上面一致（已校验）。
+
+## 五、设备验证（模拟器实装 + 看屏）
+
+```bash
+$ adb -s emulator-5554 install -r dist/TaskFlow-v2.3.0-internal.apk
+Performing Streamed Install
+Success
+```
+
+本轮走完整条链路：任务页 → 点「添加任务 · 设置截止时间等」→ 填名称 / 选分类 /
+选截止（17→18 日，20:00）/ 选高优先级 / 选 1 小时 30 分 / 写备注 →
+提交 → 列表新卡片 → 详情页 → 日历当日详情。
+
+截图（`docs/screenshots/`）：
+
+| 文件 | 内容 |
+|---|---|
+| `17-task-add-entry.png` | 任务页：输入栏 + 通栏「添加任务 · 设置截止时间等」+ 两句说明 |
+| `18-task-add-sheet.png` | 面板刚打开：字段分组、截止说明、主按钮在首屏 |
+| `19-task-add-sheet-filled.png` | 字段填满：`明天 20:00`、高优先级、1 小时 30 分、备注 |
+| `20-task-list-created.png` | 列表新卡片：`Circuit report` / 考试复习 / `明天 20:00 · 高优先级 · 预计 1 小时 30 分` |
+| `21-task-detail-created.png` | 详情：三枚标签 + 截止 + 预计耗时 + 备注 |
+| `22-calendar-day-created.png` | 日历 11 月 18 日：任务块 `18:30 - 20:00`（= 20:00 减 1 小时 30 分） |
+
+看屏时发现并修掉的三个问题（widget test 断言不了「观感」）：
+
+| 问题 | 现象 | 处理 |
+|---|---|---|
+| 面板标题钻进状态栏 | 面板内容从 5 行涨到 8 行后，标题「添加任务」被顶到状态栏后面，与时钟重叠 | `AppBottomSheet` 给 `showModalBottomSheet` 加 `constraints: maxHeight = 屏高 − 状态栏 − 12`；状态栏高度取 `View.of().padding.top / devicePixelRatio`（`MediaQuery.padding` 在 `SafeArea` 内恒为 0，第一次就是这里修的没用） |
+| 输入栏提示被截断 | `输入任务名称，直接添加（不设截止时间）` 在小屏上显示成「…（不设…」 | 缩短为「输入任务名称，按回车直接添加」，括号里的补充说明挪到下方的两句里 |
+| 主按钮被挤到折叠线以下 | 面板多了备注框后，「加入任务列表」要滚一下才点得到 | 从任务页进入时传 `showKindSelector: false`（这条路只会建任务），省掉「类型」一行，主按钮回到首屏 |
+
+## 六、本版**仍然没有**验证的部分
+
+1. **真机**：仍然没有设备，只有模拟器。
+2. **TalkBack 走面板**：胶囊有 `Semantics(selected / enabled)`，但没有用读屏
+   完整走一遍「填名称 → 选截止 → 提交」。
+3. **任意时长的耗时输入**：只验了四个档位。
+4. **任务编辑**：详情页「编辑任务」仍是占位，所以「建完再改」没有链路可验。

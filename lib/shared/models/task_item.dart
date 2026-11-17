@@ -209,4 +209,26 @@ class TaskItem {
   String get categoryLabel => category.label;
 
   String get priorityLabel => '${priority.label}优先级';
+
+  /// 预计耗时的中文文案；没设置（或不是正数）时返回 `null`。
+  ///
+  /// 返回 `null` 而不是 `''` 是给界面用的信号：任务卡片和详情页据此决定
+  /// **整块不出现**，而不是渲染一个空的「预计耗时：」。
+  String? get durationLabel => formatDuration(durationMinutes);
+
+  /// 分钟数 → 中文时长（`45 分钟` / `1 小时` / `1 小时 30 分`）。
+  ///
+  /// 面板里的耗时胶囊、任务卡片的时间行、详情页的「预计耗时」都走这里，
+  /// 否则同一个 90 分钟会出现「1.5 小时」「90 分钟」「1 小时 30 分」三种写法。
+  static String? formatDuration(int? minutes) {
+    if (minutes == null || minutes <= 0) {
+      return null;
+    }
+    if (minutes < 60) {
+      return '$minutes 分钟';
+    }
+    final int hours = minutes ~/ 60;
+    final int rest = minutes % 60;
+    return rest == 0 ? '$hours 小时' : '$hours 小时 $rest 分';
+  }
 }
