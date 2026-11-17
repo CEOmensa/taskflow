@@ -111,6 +111,17 @@ void main() {
       (WidgetTester tester) async {
     // 第十三轮起勾选是「原地停留 → 收起 → 归组」三段，整段约 840ms，
     // 这里按阶段推进，不再用「点完 300ms 就断言已换组」。
+    //
+    // **时钟必须钉死**：种子任务按 `AppClock.now()` 相对生成，下面断言的
+    // 「今天 · 2」依赖「今天 21:30 那条还在未来」。用真实时钟跑，21:30 之后
+    // 它变成逾期、今天只剩 1 条，这条断言就会在晚上九点半后无端变红——
+    // 那是用例对墙上时钟的依赖，不是功能坏了。钉到 15:30 后，种子和断言
+    // 用的是同一时刻，白天晚上都跑得出同样结果。
+    final DateTime pinnedNow = DateTime(2026, 11, 15, 15, 30);
+    AppClock.use(() => pinnedNow);
+    addTearDown(AppClock.reset);
+    DemoTaskStore.instance.resetForTest();
+
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
     await openTab(tester, Icons.assignment_outlined);

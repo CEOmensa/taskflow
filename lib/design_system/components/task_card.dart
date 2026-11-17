@@ -6,6 +6,7 @@ import '../radius.dart';
 import '../spacing.dart';
 import '../typography.dart';
 import 'app_card.dart';
+import 'message_origin_view.dart';
 import 'status_tag.dart';
 import 'swipe_confirm_card.dart';
 
@@ -169,6 +170,17 @@ class TaskCard extends StatelessWidget {
                       ),
                     ],
                   ),
+                  // 由消息生成的任务带来源，手动任务**不显示任何来源**
+                  // （`origin == null` 时这行根本不出现，不会出现「来源未知」
+                  // 这种凭空冒出来的字样）。长群名在这里省略，详情页看全。
+                  if (task.hasOrigin) ...<Widget>[
+                    const SizedBox(height: 4),
+                    MessageOriginLine(
+                      origin: task.origin!,
+                      icon: Icons.forum_outlined,
+                      maxLines: 1,
+                    ),
+                  ],
                 ],
               ),
             ),

@@ -1,18 +1,10 @@
 import '../../core/utils/app_clock.dart';
 import '../../core/utils/date_utils.dart';
+import 'message_origin.dart';
 
-/// 消息来源应用。项目一不监听通知、不接收分享，仅演示来源标签。
-enum MessageSource {
-  wechat('微信'),
-  qq('QQ'),
-  sms('短信'),
-  campus('教务通知'),
-  manual('手动录入');
-
-  const MessageSource(this.label);
-
-  final String label;
-}
+// 来源相关的类型（`MessageSource` / `MessageSourceType` / `MessageOrigin`）
+// 定义在 message_origin.dart，这里转出去，避免消息与任务各自维护一套来源。
+export 'message_origin.dart';
 
 /// 消息处理状态（对齐策划案 4.4）。
 ///
@@ -47,7 +39,7 @@ enum MessageStatus {
 class InboxMessage {
   const InboxMessage({
     required this.id,
-    required this.source,
+    this.origin = MessageOrigin.unknown,
     required this.summary,
     required this.detail,
     required this.receivedAt,
@@ -57,7 +49,13 @@ class InboxMessage {
   });
 
   final String id;
-  final MessageSource source;
+
+  /// 这条消息从哪来：应用 / 类型（群聊、私聊、其他）/ 群名称 / 发送人。
+  ///
+  /// 默认 [MessageOrigin.unknown]：老模拟数据没有来源字段时照常显示
+  /// 「来源未知」，不报错、不留空白。**任何字段都不能从 [summary] 或
+  /// [detail] 的正文里猜**——正文里的「学习委员：」是文本，不是发送人。
+  final MessageOrigin origin;
   final String summary;
   final String detail;
   final DateTime receivedAt;
@@ -120,7 +118,7 @@ class InboxMessage {
   /// 演示阶段用：转化后把状态改掉，原始文案一字不动（用户仍能点开看原文）。
   InboxMessage copyWith({
     String? id,
-    MessageSource? source,
+    MessageOrigin? origin,
     String? summary,
     String? detail,
     DateTime? receivedAt,
@@ -132,7 +130,7 @@ class InboxMessage {
   }) {
     return InboxMessage(
       id: id ?? this.id,
-      source: source ?? this.source,
+      origin: origin ?? this.origin,
       summary: summary ?? this.summary,
       detail: detail ?? this.detail,
       receivedAt: receivedAt ?? this.receivedAt,
@@ -144,7 +142,12 @@ class InboxMessage {
     );
   }
 
-  String get sourceLabel => source.label;
+  /// 来源应用名（详情页标题用）。
+  ///
+  /// 只给应用名，不带群名和发送人：标题栏宽度有限，长群名会把标题挤成两行。
+  /// 四个字段的完整来源在正文的 `MessageOriginBlock` 里逐行列出。
+  /// 连应用都不知道时写「来源未知」，不写「应用未知」——标题上「未知」就是未知。
+  String get sourceLabel => origin.app?.label ?? '来源未知';
 
   String get statusLabel => status.label;
 

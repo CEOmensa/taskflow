@@ -1,7 +1,7 @@
 name: taskflow
-description: "TaskFlow Offline 1.0 - 项目一：基础框架与 UI/UX 视觉交互系统（V2.1）"
+description: "TaskFlow Offline 1.0 - 项目一：基础框架与 UI/UX 视觉交互系统（V2.2）"
 publish_to: 'none'
-version: 2.1.0+15
+version: 2.2.0+16
 
 environment:
   sdk: '>=3.13.0 <4.0.0'

@@ -119,9 +119,10 @@ void main() {
   /// 种子里转过任务的那条（msg-003）。
   const String convertedSeed = '实验小组：周六早上九点实验室集合';
 
-  // 种子数据：共 7 条 / 未处理 5 条 / 已转化 1 条 / 已归档 1 条。
-  const int seedTotal = 7;
-  const int seedPending = 5;
+  // 种子数据：共 10 条 / 未处理 8 条 / 已转化 1 条 / 已归档 1 条。
+  // （V2.2 补了三条来源形态各异的模拟消息，总数与未处理条数一并上调。）
+  const int seedTotal = 10;
+  const int seedPending = 8;
   const int seedConverted = 1;
   const int seedArchived = 1;
 

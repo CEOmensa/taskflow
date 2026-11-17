@@ -1,5 +1,6 @@
 import '../../core/utils/app_clock.dart';
 import '../../core/utils/date_utils.dart';
+import 'message_origin.dart';
 
 /// 任务优先级。
 enum TaskPriority {
@@ -49,6 +50,7 @@ class TaskItem {
     this.note = '',
     this.startAt,
     this.durationMinutes,
+    this.origin,
   });
 
   final String id;
@@ -88,6 +90,23 @@ class TaskItem {
   /// 不参与逾期判断——一个任务拖了三天才做完，不代表它「逾期三天」。
   final int? durationMinutes;
 
+  /// 这条任务是从哪条消息来的。
+  ///
+  /// - `null` = **手动创建**（快速添加、任务页输入框、AI 页新建）。这类任务
+  ///   界面上**不显示任何来源**，因为确实没有来源——不是「来源未知」，
+  ///   更不能根据任务名反推一个出来。
+  /// - 非空 = 由收集箱消息转化而来，值与那条消息的 `InboxMessage.origin`
+  ///   **是同一个对象**（转换时整块传过来，不做字段级搬运），所以消息栏和
+  ///   任务栏看到的来源永远一致。
+  ///
+  /// 注意「非空但为空来源」是有意义的状态：消息本身来源就未知
+  /// （老数据 / 转发文本），转成任务后仍然显示「来源未知」，
+  /// 而不是伪装成手动任务。
+  final MessageOrigin? origin;
+
+  /// 是否带了来源字段（哪怕四个字段都为空，只要是「从消息来的」就算）。
+  bool get hasOrigin => origin != null;
+
   /// 是否设置了截止时间。
   bool get hasDue => dueAt != null;
 
@@ -108,6 +127,9 @@ class TaskItem {
   }
 
   /// 演示阶段用：修改内存中的完成状态而不落库。
+  ///
+  /// 所有字段都用 `?? this.x` 兜底，所以勾选完成、改标题、改优先级之后
+  /// `origin` 会被原样带过去——不会出现「标记完成后来源就没了」。
   TaskItem copyWith({
     String? id,
     String? title,
@@ -119,6 +141,7 @@ class TaskItem {
     String? note,
     DateTime? startAt,
     int? durationMinutes,
+    MessageOrigin? origin,
     bool clearDueAt = false,
   }) {
     return TaskItem(
@@ -133,6 +156,7 @@ class TaskItem {
       note: note ?? this.note,
       startAt: clearDueAt ? null : (startAt ?? this.startAt),
       durationMinutes: durationMinutes ?? this.durationMinutes,
+      origin: origin ?? this.origin,
     );
   }
 

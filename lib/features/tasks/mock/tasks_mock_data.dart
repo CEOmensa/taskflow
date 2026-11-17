@@ -1,5 +1,6 @@
 import '../../../core/utils/app_clock.dart';
 import '../../../core/utils/date_utils.dart';
+import '../../../shared/models/message_origin.dart';
 import '../../../shared/models/task_item.dart';
 
 /// ⚠️ 演示数据（DEMO ONLY）
@@ -7,6 +8,10 @@ import '../../../shared/models/task_item.dart';
 /// 仅用于项目一的界面展示，**不是真实任务数据**，不持久化、不写入数据库。
 /// 后续任务模块接入时，删除本文件并改用 data/domain/application 层提供数据。
 /// 日期以 [now] 为基准相对生成，避免写死日期导致几天后全部变成逾期。
+///
+/// **只有三条带 `origin`**（task-001 / 005 / 006）：它们代表「由收集箱消息
+/// 生成的任务」，用来演示任务卡片与详情上的来源行。其余六条 `origin` 为空，
+/// 代表手动创建的任务——界面上**不会**出现任何来源，这是刻意的对照组。
 class TasksMockData {
   const TasksMockData._();
 
@@ -22,6 +27,14 @@ class TasksMockData {
         dueAt: at(0, 23, 59),
         priority: TaskPriority.high,
         category: TaskCategory.homework,
+        // 与消息 msg-002 是同一份来源：群聊、群名、发送人都对得上，
+        // 用来验证「消息栏和任务栏显示一致」。
+        origin: const MessageOrigin(
+          app: MessageSource.wechat,
+          type: MessageSourceType.group,
+          groupName: '2024级高数A班学习交流群',
+          sender: '李静',
+        ),
         note: '教材 P78 第 1、4、7 题，需写出完整推导。',
       ),
       TaskItem(
@@ -54,6 +67,12 @@ class TasksMockData {
         priority: TaskPriority.medium,
         category: TaskCategory.homework,
         isCompleted: true,
+        // 已完成的任务仍然保留来源：勾选不该把「这条任务从哪来」弄丢。
+        origin: const MessageOrigin(
+          app: MessageSource.campus,
+          type: MessageSourceType.other,
+          sender: '教务处',
+        ),
       ),
       TaskItem(
         id: 'task-006',
@@ -61,6 +80,13 @@ class TasksMockData {
         dueAt: at(-1, 17),
         priority: TaskPriority.low,
         category: TaskCategory.personal,
+        // 已逾期 + 有来源：验证卡片在逾期红色文案旁边仍能正常排下来源行。
+        origin: const MessageOrigin(
+          app: MessageSource.wechat,
+          type: MessageSourceType.group,
+          groupName: '社团部长群',
+          sender: '王宇',
+        ),
       ),
       TaskItem(
         id: 'task-007',

@@ -1168,3 +1168,101 @@ $ adb -s emulator-5554 shell dumpsys package cn.edu.cumt.taskflow | grep version
 4. **深色主题的观感**：`10-dark.png` 证明没有白底卡片和低对比文字，
    但「好不好看」不是截图能回答的。
 5. **正式签名**：仍是 debug 证书，只能内部测试（见 `docs/release_signing.md`）。
+
+---
+
+# V2.2（消息来源显示优化）验证记录 · 2026-11-17
+
+> 只写实际跑过的命令与真实输出。
+
+## 一、环境
+
+与 V2.1 相同：Flutter 3.47.9 / Dart 3.13.7、JDK 17、Android SDK compile 36、
+模拟器 AVD `tf_test`（Android 14 / API 34 / 1080×2400 / 420dpi / WHPX）。
+**真机仍然没有**。
+
+## 二、静态分析
+
+```bash
+$ flutter analyze lib test
+Analyzing 2 items...
+No issues found! (ran in 6.1s)
+```
+
+## 三、自动化测试
+
+```bash
+$ ./tools/test.sh --concurrency=1
+01:19 +247: All tests passed!
+```
+
+**247 条 / 24 个文件**（V2.1 是 228 条，本版新增 19 条）。
+新增文件 `test/message_origin_test.dart`：
+
+| # | 用例 | 覆盖的要求 |
+|---|---|---|
+| 1–9 | 来源文案口径（群聊 / 缺发送人 / 缺群名 / 私聊 / 私聊缺发送人 / 短信 / 只有应用 / 完全未知 / 空白字符串） | 需求一、二 |
+| 10 | 完成任务后来源不丢（`copyWith`） | 需求三.5 |
+| 11 | 手动任务 `origin` 为空 | 需求三.3 |
+| 12 | 群聊卡片显示三段式 | 需求二.1 |
+| 13 | 私聊卡片不出现群名占位 | 需求二.1 |
+| 14 | 缺发送人 / 缺群名 / 完全没来源 三种提示 | 需求二.4、三.4 |
+| 15 | 详情四行 + 长群名完整换行 | 需求二.2 |
+| 16 | 来源未知的消息详情不摆四行「未知」 | 需求二.4 |
+| 17 | 转任务后卡片与详情来源一致 | 需求三.1–3.2 |
+| 18 | 手动任务卡片与详情都不出现来源 | 需求三.3 |
+| 19 | 360dp + 1.35 字体 + 深色不溢出 | 需求二.3、验收 6 |
+
+另外调整了两处既有断言（都是数据变了，不是放宽标准）：
+
+| 文件 | 改动 | 原因 |
+|---|---|---|
+| `inbox_convert_state_test.dart` | `seedTotal 7 → 10`、`seedPending 5 → 8`、待识别 2 → 3、待确认 2 → 4 | 补了三条来源形态各异的模拟消息 |
+| `inbox_archive_test.dart` | `seedTotal 7 → 10`、`seedPending 5 → 8` | 同上 |
+| `quick_add_test.dart` | 点主按钮前先 `ensureVisible` | 面板加了「任务分类」一行后比 800×600 画布高，按钮在滚动区外（真机竖屏放得下，小屏要滚） |
+| `features_interaction_test.dart` | 该用例钉死时钟到 15:30 再重置数据源 | 断言「今天 · 2」依赖「今天 21:30 那条还在未来」；用真实时钟时 21:30 之后它会变成逾期，用例在晚上九点半后必红——这是用例依赖墙上时钟，不是功能坏了 |
+
+## 四、构建
+
+```bash
+$ ./tools/build_apk.sh --internal
+文件：  dist/TaskFlow-v2.2.0-internal.apk
+大小：  53504654 字节（51.0 MB）
+版本：  2.2.0 (16)
+包名：  cn.edu.cumt.taskflow
+证书：  81e05a66cc5bab4ec896cbee175197605e9f018810785fdf27028ba52c35d25c
+签名：  C=US, O=Android, CN=Android Debug
+SHA-256：
+4BB42DDE588CBC3B9A98DC27AEDCD82B4250C7DA3C62998A837D9A003CFED0AD
+```
+
+## 五、设备验证（模拟器实装 + 看屏）
+
+```bash
+$ adb -s emulator-5554 install -r dist/TaskFlow-v2.2.0-internal.apk
+Performing Streamed Install
+Success
+```
+
+截图（`docs/screenshots/`）：`11-inbox-source.png`、`12-inbox-missing-source.png`、
+`13-message-detail-source.png`、`14-task-source.png`、`15-task-detail-source.png`、
+`16-inbox-source-dark.png`。
+
+看屏时确认的几件事（widget test 断言不了「观感」）：
+
+| 确认项 | 结果 |
+|---|---|
+| 卡片来源行一段还是两段挤在一起 | 一段，应用名加粗，`·` 分隔，读得顺 |
+| 13 字群名在卡片上怎么处理 | `微信 · 2024级高数A班学习交流群 · …`，省略号收尾，不压时间 |
+| 详情里长群名 | 完整一行，不截断 |
+| 「发送人未知」能不能看出是「没读到」 | 斜体，和真实值有区别 |
+| 深色模式来源行对比度 | 与正文同档可读，无白底卡片 |
+| 任务卡片多一行后会不会挤 | 不会；有来源的任务末行多一行，手动任务不变 |
+| 消息总数 / 待处理的数字 | 10 / 8，与筛选胶囊上的数字一致 |
+
+## 六、本版**仍然没有**验证的部分
+
+1. **真机**：仍然没有设备。
+2. **来源从真实通知读取**：项目一边界，不监听通知、不读聊天记录。
+3. **任务编辑后的来源保持**：编辑页仍是占位，只有 `copyWith` 层面的保证。
+4. **TalkBack 读来源**：来源是 `Text.rich`，语义上是完整一句，但没有用读屏实走。

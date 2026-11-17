@@ -320,3 +320,68 @@ TimelineMetrics.minutesAt(px)   // 像素 → 分钟，自动吸附 15 分钟
 `TimeBlock` 返回的是 `Positioned`，**必须**是 `Stack` 的直接子级。想给它套
 `Align`/`FractionallySizedBox` 做分栏会在运行期报 `Incorrect use of ParentDataWidget`，
 分栏请用 `LayoutBuilder` 量出列宽后把 `left` / `width` 算成像素传进来。
+
+---
+
+## 七、V2.2 新增组件：来源展示两件套
+
+消息来源（应用 / 类型 / 群名 / 发送人）原来只有一个 `MessageSource` 枚举，
+卡片上显示 `微信` 两个字就完了，任务端更是一个字段都没有。V2.2 补了数据模型
+（`MessageOrigin` 值对象，见 `shared/models/message_origin.dart`）和两个展示组件：
+
+| 组件 | 文件 | 用在哪 | 关键约束 |
+|---|---|---|---|
+| `MessageOriginLine` | `design_system/components/message_origin_view.dart` | 消息卡片顶部、任务卡片末行 | **一行**，超出省略，不换行 |
+| `MessageOriginBlock` | 同上 | 消息详情面板、任务详情页 | **不截断**，长群名换行 |
+
+### 7.1 `MessageOriginLine`
+
+```dart
+MessageOriginLine(
+  origin: task.origin!,          // 来自消息的任务；手动任务没有 origin，不渲染这一行
+  icon: Icons.forum_outlined,    // 可选；消息卡片左侧已有应用图标，传 null
+  maxLines: 1,
+  baseStyle: AppTypography.caption(context),  // 消息卡片传 overline（小一号）
+)
+```
+
+排版规则（由 `MessageOrigin.parts` 决定，组件只负责画）：
+
+| 场景 | 显示 |
+|---|---|
+| 群聊，字段齐全 | `微信 · 高数学习群 · 张三` |
+| 群聊，缺发送人 | `微信 · 高数学习群 · 发送人未知` |
+| 群聊，缺群名 | `微信 · 群聊名称未知 · 张三` |
+| 私聊 | `微信 · 李四` |
+| 只有应用 | `教务通知` |
+| 全都没有 | `来源未知` |
+
+三条硬约定：
+
+1. **应用名加粗**，群名与发送人常规——三者共用一个 `·`，靠字重与顺序区分，
+   不给每个字段配一个彩色标签（卡片会变成标签墙）。
+2. **占位词用斜体**（`MessageOriginPart.inferred`）。斜体是「这不是读到的内容」
+   的信号，且两种主题下都不影响对比度；不要用浅灰，那会掉到 4.5:1 以下。
+3. **不臆造「张三」这种名字**。缺字段就写「发送人未知」，正文里的
+   「学习委员：」是文本不是字段。
+
+### 7.2 `MessageOriginBlock`
+
+```dart
+MessageOriginBlock(origin: latest.origin)   // 逐行：来源应用 / 来源类型 / 群名称 / 发送人
+```
+
+- **群名称只在群聊里出现**：给私聊摆一行「群名称 —」等于告诉用户这里本该有个群名。
+- 四个字段全空时**不摆四行「未知」**，而是一句话说明「来源未知：这条消息没有
+  携带来源信息」——四行「未知」的信息量等于零。
+- 值的 `Text` 不加 `maxLines`：详情页就是给用户看全的地方，长群名换行显示。
+
+### 7.3 任务端怎么接
+
+`TaskItem.origin` 是 `MessageOrigin?`：
+
+- `null` = 手动创建（快速添加 / 任务页输入框 / AI 页新建）→ 界面**整块不出现**；
+- 非空 = 由消息转化而来，转换时整块传 `message.origin`，不做字段搬运。
+
+因此「消息栏和任务栏显示一致」不是靠两边各自拼字符串，而是**同一个值对象**。
+`TaskItem.copyWith` 用 `?? this.origin` 兜底，勾选完成、改优先级都不会丢来源。

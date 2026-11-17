@@ -12,6 +12,7 @@ import '../../../design_system/components/app_scaffold.dart';
 import '../../../design_system/components/app_search_field.dart';
 import '../../../design_system/components/confirm_dialog.dart';
 import '../../../design_system/components/filter_chip.dart';
+import '../../../design_system/components/message_origin_view.dart';
 import '../../../design_system/components/section_header.dart';
 import '../../../design_system/components/state_views.dart';
 import '../../../design_system/components/status_tag.dart';
@@ -139,7 +140,10 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
     if (q.isEmpty) {
       return true;
     }
-    return '${message.summary} ${message.detail} ${message.sourceLabel}'
+    // 搜索命中范围包含来源：用户记得「谁发的」但忘了原话时也能搜到，
+    // 例如搜「张三」直接出张三那条。来源串与卡片上显示的是同一份。
+    return '${message.summary} ${message.detail} '
+            '${message.origin.compactLabel}'
         .toLowerCase()
         .contains(q);
   }
@@ -192,6 +196,15 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
           Text(latest.summary, style: AppTypography.cardTitle(context)),
           const SizedBox(height: AppSpacing.m),
           Text(latest.detail, style: AppTypography.body(context)),
+          const SizedBox(height: AppSpacing.l),
+          // 完整来源（应用 / 类型 / 群名 / 发送人）。
+          // 卡片上被省略号截掉的长群名在这里换行显示全，缺字段如实写「未知」。
+          Text(
+            '来源信息',
+            style: AppTypography.overline(context).copyWith(letterSpacing: 0),
+          ),
+          const SizedBox(height: AppSpacing.s),
+          MessageOriginBlock(origin: latest.origin),
           // 处理过的消息把结果说清楚，用户不用猜「这条还在不在待办里」。
           if (converted) ...<Widget>[
             const SizedBox(height: AppSpacing.m),
@@ -398,7 +411,12 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
         dueHasTime: draft.dueHasTime,
         priority: TaskPriority.medium,
         category: ConvertToTaskSheet.guessCategory(message),
-        note: '来自收集箱「${message.sourceLabel}」的演示消息',
+        // 来源**整块**传过去（不是把应用名抄进备注）：
+        // 任务卡片和详情读的就是消息上这一份 `MessageOrigin`，
+        // 四个字段永远和消息端一致，不会出现「消息显示张三、任务显示李四」。
+        // 备注里不再重复写来源，避免同一件事有两个会漂移的说法。
+        origin: message.origin,
+        note: '由收集箱消息生成的演示任务',
       );
       try {
         DemoTaskStore.instance.add(task);

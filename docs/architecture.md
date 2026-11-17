@@ -56,8 +56,13 @@ JDK 17.0.21+9   •  build-tools 36.0.0  •  platform-tools 37.0.1
 | `lib/features/*/presentation/` | 四个主页面、工作台三个内嵌页与页面私有 widget | → `design_system/`, `shared/`, `*/data/`, `*/mock/` |
 | `lib/features/*/data/` | **跨页共享的演示数据源**（`ChangeNotifier` 单例） | 只依赖 `shared/models/` |
 | `lib/features/*/mock/` | **明确标记 DEMO ONLY** 的种子数据，只在首次访问时被 `data/` 读取一次 | 只被同模块 `data/` 引用 |
-| `lib/shared/models/` | 跨模块展示模型（任务、事件、消息、高亮） | 纯数据，无 UI 依赖 |
+| `lib/shared/models/` | 跨模块展示模型（任务、事件、消息、高亮、消息来源 `MessageOrigin`） | 纯数据，无 UI 依赖 |
 | `lib/shared/widgets/` | 预留的跨模块共享 widget 位置 | — |
+
+> **V2.2 的来源建模**：`MessageOrigin`（应用 / 类型 / 群名 / 发送人）是
+> `shared/models/message_origin.dart` 里的值对象，`InboxMessage.origin` 与
+> `TaskItem.origin` 共用同一类型——转化时整块传，不在两处各拼一套字符串。
+> 因此「消息栏与任务栏显示一致」是类型层面的保证，不是约定。
 
 **依赖原则**：`design_system` 不 import `features`；`features/A` 不 import `features/B/presentation`；
 概览统计通过 `dashboard/mock/dashboard_mock_data.dart` **从共享数据源现算**，不自己硬编码一份。

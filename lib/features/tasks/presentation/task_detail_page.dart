@@ -7,6 +7,7 @@ import '../../../design_system/components/app_buttons.dart';
 import '../../../design_system/components/app_card.dart';
 import '../../../design_system/components/app_feedback.dart';
 import '../../../design_system/components/app_state_view.dart';
+import '../../../design_system/components/message_origin_view.dart';
 import '../../../design_system/components/section_header.dart';
 import '../../../design_system/components/status_tag.dart';
 import '../../../design_system/spacing.dart';
@@ -203,6 +204,18 @@ class _TaskDetailPageState extends State<TaskDetailPage>
               ],
             ),
           ),
+          // 由消息转化来的任务才显示来源卡片；手动创建的任务（origin 为 null）
+          // 这一块**整块不出现**——不虚构来源，也不摆一行「来源未知」让人以为
+          // 数据丢了。来源未知的老消息转成的任务仍然显示（四个字段写「未知」）。
+          if (task.hasOrigin) ...<Widget>[
+            const SizedBox(height: AppSpacing.sectionGap),
+            const SectionHeader(
+              title: '来源信息',
+              subtitle: '由收集箱消息生成，与消息栏显示同一份来源',
+            ),
+            const SizedBox(height: AppSpacing.m),
+            AppCard(child: MessageOriginBlock(origin: task.origin!)),
+          ],
           const SizedBox(height: AppSpacing.sectionGap),
           const SectionHeader(title: '操作', subtitle: '与任务列表共用同一份演示数据'),
           const SizedBox(height: AppSpacing.m),

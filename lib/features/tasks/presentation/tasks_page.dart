@@ -20,6 +20,7 @@ import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
 import '../../../navigation/navigation_config.dart';
 import '../../../shared/models/task_item.dart';
+import '../../quick_add/presentation/quick_add_fab.dart';
 import '../data/demo_task_store.dart';
 
 /// 任务筛选维度。
@@ -515,13 +516,35 @@ class _TasksPageState extends State<TasksPage>
               onPressed: _quickAdd,
             ),
           ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: () async {
+                _quickAddFocus.unfocus();
+                final bool saved = await openQuickAdd(
+                  context,
+                  initialTitle: _quickAddController.text.trim(),
+                );
+                if (!mounted || !saved) return;
+                _quickAddController.clear();
+                setState(() {
+                  _filter = TaskFilter.all;
+                  _category = null;
+                  _query = '';
+                  _searchController.clear();
+                });
+              },
+              icon: const Icon(Icons.tune_rounded),
+              label: const Text('设置截止时间等'),
+            ),
+          ),
           const SizedBox(height: AppSpacing.s),
           Padding(
             padding: const EdgeInsets.only(left: 2),
             child: Text(
               '演示模式：新增、勾选、删除只改内存（首页会同步变化），退出应用后恢复初始数据。'
               '应用一直开着跨过午夜不会清空，昨天没做完的会自然归入「已逾期」。'
-              '快速添加的任务不设截止时间。',
+              '直接添加不设截止时间，也可以选择「设置截止时间等」。',
               style: AppTypography.caption(context),
             ),
           ),

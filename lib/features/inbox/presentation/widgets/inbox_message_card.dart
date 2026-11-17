@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../../../core/utils/date_utils.dart';
 import '../../../../../design_system/colors.dart';
 import '../../../../../design_system/components/app_card.dart';
+import '../../../../../design_system/components/message_origin_view.dart';
 import '../../../../../design_system/components/status_tag.dart';
 import '../../../../../design_system/spacing.dart';
 import '../../../../../design_system/typography.dart';
@@ -47,7 +48,9 @@ class InboxMessageCard extends StatelessWidget {
   final Future<void> Function()? onConvert;
 
   IconData _sourceIcon() {
-    switch (message.source) {
+    // 来源应用可能为空（历史数据 / 转发文本没带来源），给个中性图标，
+    // 不要为了「总得有个图标」随便挑一个微信图标——那是编造来源。
+    switch (message.origin.app) {
       case MessageSource.wechat:
         return Icons.chat_bubble_outline_rounded;
       case MessageSource.qq:
@@ -58,6 +61,8 @@ class InboxMessageCard extends StatelessWidget {
         return Icons.account_balance_outlined;
       case MessageSource.manual:
         return Icons.edit_note_outlined;
+      case null:
+        return Icons.help_outline_rounded;
     }
   }
 
@@ -87,15 +92,18 @@ class InboxMessageCard extends StatelessWidget {
                 // 来源在左、时间在右。用 spaceBetween + 来源侧 Flexible：
                 // 空间富余时时间贴右边，空间不够时**先压来源标签**，
                 // 时间（「11月12日 周三」这类，信息量更大）不会被挤掉。
+                //
+                // 来源是**结构化字段**拼出来的「应用 · 群名 · 发送人」，
+                // 不是从正文里截的：正文里那句「学习委员：」不是发送人。
+                // 群名太长时这里省略，点开详情能看到完整来源。
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: <Widget>[
                     Flexible(
-                      child: Text(
-                        message.sourceLabel,
+                      child: MessageOriginLine(
+                        origin: message.origin,
                         maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTypography.overline(context)
+                        baseStyle: AppTypography.overline(context)
                             .copyWith(letterSpacing: 0),
                       ),
                     ),

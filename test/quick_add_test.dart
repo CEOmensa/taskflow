@@ -50,6 +50,19 @@ void main() {
     expect(find.byType(QuickAddSheet), findsOneWidget);
   }
 
+  /// 点面板底部的主按钮。
+  ///
+  /// 面板内容（一句话输入 + 类型 + 任务分类 + 截止 + 优先级 + 手动表单）在
+  /// 800×600 的测试画布上比可视区高，按钮落在滚动区外，直接 tap 会打空。
+  /// 真机竖屏一般放得下，但小屏一样要滚——所以测试按用户的做法先滚到可见。
+  Future<void> tapSheetButton(WidgetTester tester, String label) async {
+    final Finder button = find.text(label);
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+  }
+
   testWidgets('工作台右下角的 FAB 打开快速添加面板', (WidgetTester tester) async {
     await openWorkbench(tester);
     await openSheet(tester);
@@ -104,8 +117,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final int before = DemoTaskStore.instance.total;
-    await tester.tap(find.text('加入任务列表'));
-    await tester.pumpAndSettle();
+    await tapSheetButton(tester, '加入任务列表');
 
     expect(DemoTaskStore.instance.total, before + 1);
     final TaskItem added = DemoTaskStore.instance.items.first;
@@ -134,8 +146,7 @@ void main() {
     expect(find.text('选时间'), findsOneWidget);
 
     final int before = DemoTaskStore.instance.total;
-    await tester.tap(find.text('加入任务列表'));
-    await tester.pumpAndSettle();
+    await tapSheetButton(tester, '加入任务列表');
 
     final TaskItem added = DemoTaskStore.instance.items.first;
     expect(DemoTaskStore.instance.total, before + 1);
@@ -147,8 +158,7 @@ void main() {
     await openSheet(tester);
 
     final int before = DemoTaskStore.instance.total;
-    await tester.tap(find.text('加入任务列表'));
-    await tester.pumpAndSettle();
+    await tapSheetButton(tester, '加入任务列表');
 
     expect(DemoTaskStore.instance.total, before);
     expect(find.textContaining('先写一句话'), findsWidgets);
@@ -180,8 +190,7 @@ void main() {
     await tester.pump();
     await tester.enterText(find.byType(TextField).first, '电路期末');
     await tester.pump();
-    await tester.tap(find.text('加入日历'));
-    await tester.pumpAndSettle();
+    await tapSheetButton(tester, '加入日历');
 
     expect(DemoTaskStore.instance.total, taskBefore,
         reason: '考试不是待办，不该进任务页');
@@ -201,8 +210,7 @@ void main() {
     await tester.pump();
     await tester.enterText(find.byType(TextField).first, '取快递');
     await tester.pump();
-    await tester.tap(find.text('加入日历'));
-    await tester.pumpAndSettle();
+    await tapSheetButton(tester, '加入日历');
 
     expect(DemoCalendarStore.instance.countOf(EventType.personal),
         personalBefore + 1);
@@ -217,8 +225,7 @@ void main() {
     await tester.enterText(find.byType(TextField).first, '临时任务');
     await tester.pump();
     final int before = DemoTaskStore.instance.total;
-    await tester.tap(find.text('加入任务列表'));
-    await tester.pumpAndSettle();
+    await tapSheetButton(tester, '加入任务列表');
 
     expect(DemoTaskStore.instance.total, before + 1);
 
@@ -234,8 +241,7 @@ void main() {
 
     await tester.enterText(find.byType(TextField).first, '给工作台看的任务');
     await tester.pump();
-    await tester.tap(find.text('加入任务列表'));
-    await tester.pumpAndSettle();
+    await tapSheetButton(tester, '加入任务列表');
 
     await openWorkbenchTab(tester, '任务');
     expect(find.text('给工作台看的任务'), findsWidgets);

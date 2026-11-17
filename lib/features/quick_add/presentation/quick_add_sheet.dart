@@ -65,7 +65,7 @@ class QuickAddResult {
 ///    就算一遍（策划案 3.2 明确要求防抖 / 提交后解析）；
 /// 3. **模型不可用也能用**：手动表单始终可用，识别只是加速。
 class QuickAddSheet extends StatefulWidget {
-  const QuickAddSheet({super.key, this.initialKind = QuickAddKind.task});
+  const QuickAddSheet({super.key, this.initialKind = QuickAddKind.task, this.initialTitle = ''});
 
   /// 打开时预选的类型。
   ///
@@ -73,17 +73,19 @@ class QuickAddSheet extends StatefulWidget {
   /// 用户不用再点一次类型胶囊——按钮上写的是「考试」，点进去却是「任务」，
   /// 那是把选择成本又还给了他。
   final QuickAddKind initialKind;
+  final String initialTitle;
 
   /// 打开面板。返回 null 表示用户取消。
   static Future<QuickAddResult?> show(
     BuildContext context, {
     QuickAddKind initialKind = QuickAddKind.task,
+    String initialTitle = '',
   }) {
     return AppBottomSheet.show<QuickAddResult>(
       context,
       title: '快速添加',
       subtitle: '一句话说清楚就行，识别不了的部分你还能手动改',
-      child: QuickAddSheet(initialKind: initialKind),
+      child: QuickAddSheet(initialKind: initialKind, initialTitle: initialTitle),
     );
   }
 
@@ -92,7 +94,7 @@ class QuickAddSheet extends StatefulWidget {
 }
 
 class _QuickAddSheetState extends State<QuickAddSheet> {
-  final TextEditingController _text = TextEditingController();
+  late final TextEditingController _text = TextEditingController(text: widget.initialTitle);
 
   TaskPriority _priority = TaskPriority.medium;
   late TaskCategory _category = switch (widget.initialKind) {
@@ -172,9 +174,10 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
       cancelText: '取消',
       confirmText: '确定',
     );
-    if (picked == null) {
+    if (picked == null || !mounted) {
       return;
     }
+    final bool hadTime = _dueAt != null && _dueHasTime;
     setState(() {
       _dueAt = DateTime(
         picked.year,
@@ -183,7 +186,7 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
         _dueAt?.hour ?? 0,
         _dueAt?.minute ?? 0,
       );
-      _dueHasTime = _dueHasTime && _dueAt != null && _dueAt!.hour != 0;
+      _dueHasTime = hadTime;
       _guessNote = '日期已手动选择。';
     });
   }
@@ -199,7 +202,7 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
       cancelText: '取消',
       confirmText: '确定',
     );
-    if (picked == null) {
+    if (picked == null || !mounted) {
       return;
     }
     final DateTime base = _dueAt ?? AppClock.now();
@@ -333,6 +336,24 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
           ],
         ),
         const SizedBox(height: AppSpacing.l),
+
+        if (_kind == QuickAddKind.task) ...<Widget>[
+          _label(context, '任务分类'),
+          const SizedBox(height: AppSpacing.s),
+          Wrap(
+            spacing: AppSpacing.s,
+            runSpacing: AppSpacing.s,
+            children: <Widget>[
+              for (final TaskCategory category in TaskCategory.values)
+                _Choice(
+                  label: category.label,
+                  selected: _category == category,
+                  onTap: () => setState(() => _category = category),
+                ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.l),
+        ],
 
         _label(context, '截止'),
         const SizedBox(height: AppSpacing.s),

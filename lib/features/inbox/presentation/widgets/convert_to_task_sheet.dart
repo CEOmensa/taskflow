@@ -56,7 +56,9 @@ class ConvertToTaskSheet extends StatefulWidget {
     return AppBottomSheet.show<TaskDraft>(
       context,
       title: '转为任务',
-      subtitle: '${message.sourceLabel} · ${message.receivedLabel}',
+      // 副标题给完整来源（应用 · 群名 · 发送人）：用户确认建任务时就能看清
+      // 这条任务将来会挂在哪条来源下，而不是建完才在卡片上看到。
+      subtitle: '${message.origin.compactLabel} · ${message.receivedLabel}',
       child: ConvertToTaskSheet(message: message),
     );
   }

@@ -7,9 +7,27 @@ import '../../../shared/models/inbox_message.dart';
 /// 这些消息仅用于验证搜索、筛选、卡片点击与空状态。
 ///
 /// **状态分布是刻意配的**（V2.1 对齐策划案 4.4 的六态）：
-/// 7 条里「未处理」5 条，分别是 AI 提取中 1、待确认 2、疑似重复 1、识别失败 1，
-/// 另外已生成任务 1、已归档 1。这个 5 条的口径被概览统计、消息筛选、
+/// 10 条里「未处理」8 条，分别是 AI 提取中 2、待确认 4、疑似重复 1、识别失败 1，
+/// 另外已生成任务 1、已归档 1。这个 8 条的口径被概览统计、消息筛选、
 /// 「我的」格子三处共用，改种子数据时三处会一起变——这是有意为之。
+///
+/// **来源分布同样是刻意配的**（V2.2 消息来源优化），十条覆盖全部形态：
+///
+/// | 形态 | 卡片显示 | 哪条 |
+/// |---|---|---|
+/// | 群聊，字段齐全 | `微信 · 2024级高数A班学习交流群 · 李静` | msg-002 |
+/// | 群聊，超长群名 | 同上，卡片省略、详情换行 | msg-002 |
+/// | 群聊，缺发送人 | `微信 · 考研数学冲刺群 · 发送人未知` | msg-008 |
+/// | 群聊，缺群名 | `微信 · 群聊名称未知 · 赵敏` | msg-009 |
+/// | 私聊 | `微信 · 陈浩` | msg-006 |
+/// | 其他来源（有发送人） | `短信 · 图书馆` | msg-004 |
+/// | 只有应用 | `教务通知` | msg-001 |
+/// | 手动录入 | `手动录入` | msg-005 |
+/// | 来源完全缺失 | `来源未知` | msg-010 |
+///
+/// 「缺发送人 / 缺群名 / 完全缺失」这三条不是凑数：它们验证「界面必须明确
+/// 提示、且绝不从正文猜测」——正文里明明写着「辅导员：」，但发送人字段
+/// 该空就是空。
 class InboxMockData {
   const InboxMockData._();
 
@@ -19,7 +37,11 @@ class InboxMockData {
     return <InboxMessage>[
       InboxMessage(
         id: 'msg-001',
-        source: MessageSource.campus,
+        // 只有应用，没有群名也没有发送人：教务通知是公告，本来就没有「谁」。
+        origin: const MessageOrigin(
+          app: MessageSource.campus,
+          type: MessageSourceType.other,
+        ),
         summary: '【教务通知】关于第 10 周课程调整的说明',
         detail: '因运动会场地占用，11 月 18 日（周三）下午第 5-6 节课程调整至周六上午，请相互转告。',
         receivedAt: base.subtract(const Duration(minutes: 26)),
@@ -28,7 +50,12 @@ class InboxMockData {
       ),
       InboxMessage(
         id: 'msg-007',
-        source: MessageSource.wechat,
+        origin: const MessageOrigin(
+          app: MessageSource.wechat,
+          type: MessageSourceType.group,
+          groupName: '社团部长群',
+          sender: '王宇',
+        ),
         summary: '社团部长：明天下午五点前把活动策划发我',
         detail: '社团部长：明天下午五点前把活动策划发我，记得带上预算表。',
         receivedAt: base.subtract(const Duration(minutes: 40)),
@@ -36,7 +63,13 @@ class InboxMockData {
       ),
       InboxMessage(
         id: 'msg-002',
-        source: MessageSource.wechat,
+        // 超长群名（13 个字）：用来验证卡片省略 + 详情完整换行。
+        origin: const MessageOrigin(
+          app: MessageSource.wechat,
+          type: MessageSourceType.group,
+          groupName: '2024级高数A班学习交流群',
+          sender: '李静',
+        ),
         summary: '学习委员：高数作业明天上课前交，别忘啦',
         detail: '学习委员：高数作业明天上课前交，别忘啦，教材 P78 第 1、4、7 题。',
         receivedAt: base.subtract(const Duration(hours: 2)),
@@ -44,7 +77,12 @@ class InboxMockData {
       ),
       InboxMessage(
         id: 'msg-003',
-        source: MessageSource.qq,
+        origin: const MessageOrigin(
+          app: MessageSource.qq,
+          type: MessageSourceType.group,
+          groupName: '大学物理实验第 3 小组',
+          sender: '张岩',
+        ),
         summary: '实验小组：周六早上九点实验室集合',
         detail: '实验小组：周六早上九点实验室集合，记得带打印好的预习报告。',
         receivedAt: base.subtract(const Duration(hours: 5)),
@@ -53,7 +91,12 @@ class InboxMockData {
       ),
       InboxMessage(
         id: 'msg-004',
-        source: MessageSource.sms,
+        // 系统短信：不属于群聊也不属于私聊，归到「其他」，发送人是发送方名称。
+        origin: const MessageOrigin(
+          app: MessageSource.sms,
+          type: MessageSourceType.other,
+          sender: '图书馆',
+        ),
         summary: '【图书馆】您预约的研讨间将于 19:30 到期',
         detail: '【图书馆】您预约的研讨间 2 将于 19:30 到期，如需续用请在小程序内操作。',
         receivedAt: base.subtract(const Duration(days: 1, hours: 3)),
@@ -62,7 +105,10 @@ class InboxMockData {
       ),
       InboxMessage(
         id: 'msg-005',
-        source: MessageSource.manual,
+        origin: const MessageOrigin(
+          app: MessageSource.manual,
+          type: MessageSourceType.other,
+        ),
         summary: '记一笔：买电路实验用的面包板',
         detail: '手动录入：下周二之前买一块面包板和若干杜邦线。',
         receivedAt: base.subtract(const Duration(days: 2)),
@@ -70,12 +116,53 @@ class InboxMockData {
       ),
       InboxMessage(
         id: 'msg-006',
-        source: MessageSource.wechat,
+        // 私聊：没有群名，对方直接就是发送人。
+        origin: const MessageOrigin(
+          app: MessageSource.wechat,
+          type: MessageSourceType.direct,
+          sender: '陈浩',
+        ),
         summary: '班长：四级模拟考准考证记得打印',
         detail: '班长：四级模拟考准考证记得打印，考场在教三楼 401。',
         receivedAt: base.subtract(const Duration(days: 3, hours: 4)),
         // 「准考证记得打印」与已有的「英语四级模拟考」高度相似 —— 疑似重复。
         status: MessageStatus.duplicate,
+      ),
+      InboxMessage(
+        id: 'msg-008',
+        // 群聊但拿不到发送人（例如群成员设了不显示昵称）。
+        // 正文里写着「辅导员：」，**不能**拿它当发送人——那是正文不是字段。
+        origin: const MessageOrigin(
+          app: MessageSource.wechat,
+          type: MessageSourceType.group,
+          groupName: '考研数学冲刺群',
+        ),
+        summary: '辅导员：奖学金材料下周一前交到办公室',
+        detail: '辅导员：奖学金材料下周一前交到办公室，成绩单和获奖证明各一份。',
+        receivedAt: base.subtract(const Duration(hours: 8)),
+        status: MessageStatus.review,
+      ),
+      InboxMessage(
+        id: 'msg-009',
+        // 群聊类型但群名没取到（例如群已解散、或通知里不带会话名）。
+        origin: const MessageOrigin(
+          app: MessageSource.wechat,
+          type: MessageSourceType.group,
+          sender: '赵敏',
+        ),
+        summary: '赵敏：帮我在三教门口带一份实验报告',
+        detail: '赵敏：帮我在三教门口带一份实验报告，我上午有课走不开。',
+        receivedAt: base.subtract(const Duration(minutes: 14)),
+        status: MessageStatus.analyzing,
+      ),
+      InboxMessage(
+        id: 'msg-010',
+        // 来源完全未知：典型的「转发文本」「历史数据」「通知里没带来源」。
+        // 不写 origin 就走 MessageOrigin.unknown，卡片显示「来源未知」。
+        summary: '周三前把实验预习报告交到 3 号楼 205',
+        detail: '（原文只有这句话，没有携带任何来源信息）周三前把实验预习报告交到 3 号楼 205。',
+        receivedAt: base.subtract(const Duration(days: 1, hours: 9)),
+        status: MessageStatus.review,
       ),
     ];
   }

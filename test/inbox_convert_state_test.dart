@@ -123,12 +123,14 @@ void main() {
   const String target = '【教务通知】关于第 10 周课程调整的说明';
   const String newName = '确认第 10 周课程调整';
 
-  // 种子数据：共 7 条，未处理 5 条（msg-001/002/004/006/007），
+  // 种子数据：共 10 条，未处理 8 条（msg-001/002/004/006/007/008/009/010），
   // 已转化 1 条（msg-003 转过任务），已归档 1 条（msg-005，只归档没建任务）。
   //
   // 第十轮起「已归档」不再并进「已转化」：归档不创建任务，两者必须分开统计。
-  const int seedTotal = 7;
-  const int seedPending = 5;
+  // V2.2 补了三条来源形态各异的模拟消息（缺发送人 / 缺群名 / 完全没来源），
+  // 总数 7 → 10、未处理 5 → 8，下面的分状态断言一并跟着改。
+  const int seedTotal = 10;
+  const int seedPending = 8;
   const int seedConverted = 1;
   const int seedArchived = 1;
 
@@ -140,9 +142,9 @@ void main() {
     expect(await chipCount(tester, '未处理'), seedPending);
     // 「待识别」把「AI 提取中」和「识别失败」算在一起：
     // 对用户来说两者都是「AI 还没给我结果」。
-    expect(await chipCount(tester, '待识别'), 2,
-        reason: 'AI 提取中 1 条 + 识别失败 1 条');
-    expect(await chipCount(tester, '待确认'), 2);
+    expect(await chipCount(tester, '待识别'), 3,
+        reason: 'AI 提取中 2 条（msg-001/009）+ 识别失败 1 条（msg-004）');
+    expect(await chipCount(tester, '待确认'), 4);
     expect(await chipCount(tester, '疑似重复'), 1);
     expect(await chipCount(tester, '已生成任务'), seedConverted);
     expect(await chipCount(tester, '已归档'), seedArchived);

@@ -59,7 +59,9 @@ class QuickAddFab extends StatelessWidget {
     );
   }
 
-  Future<void> _open(BuildContext context) => openQuickAdd(context);
+  Future<void> _open(BuildContext context) async {
+    await openQuickAdd(context);
+  }
 }
 
 /// 打开快速添加面板，并把结果写进**对应的**演示数据源。
@@ -73,16 +75,18 @@ class QuickAddFab extends StatelessWidget {
 ///
 /// 考试不是待办：到了那天你要去考场，不需要「勾完成」。个人安排同理。
 /// 把它们塞进任务列表会让「待办」这个词失去意义。
-Future<void> openQuickAdd(
+Future<bool> openQuickAdd(
   BuildContext context, {
   QuickAddKind kind = QuickAddKind.task,
+  String initialTitle = '',
 }) async {
   final QuickAddResult? result = await QuickAddSheet.show(
     context,
     initialKind: kind,
+    initialTitle: initialTitle,
   );
   if (result == null || !context.mounted) {
-    return;
+    return false;
   }
 
   final String id = 'quick-${AppClock.now().microsecondsSinceEpoch}';
@@ -97,7 +101,7 @@ Future<void> openQuickAdd(
 
   final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger == null) {
-    return;
+    return true;
   }
   messenger.hideCurrentSnackBar();
   messenger.showSnackBar(
@@ -122,6 +126,7 @@ Future<void> openQuickAdd(
       ),
     ),
   );
+  return true;
 }
 
 void _addTask(String id, QuickAddResult result) {

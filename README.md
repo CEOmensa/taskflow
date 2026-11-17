@@ -1,4 +1,4 @@
-# TaskFlow Offline 1.0 — 项目一：基础框架与 UI/UX 视觉交互系统（V2.1）
+# TaskFlow Offline 1.0 — 项目一：基础框架与 UI/UX 视觉交互系统（V2.2）
 
 > 一个**完全离线**的 Android 效率工具基础工程。本项目交付基础工程 + UI/UX 视觉交互系统：
 > **没有任何联网权限**，任务/消息/考试全部是本机内存里的演示数据。
@@ -9,26 +9,74 @@
 | 项目名 | `taskflow` |
 | APP 显示名 | `TaskFlow` |
 | Android 包名 | `cn.edu.cumt.taskflow` |
-| 版本 | **`2.1.0+15`**（内部测试包） |
+| 版本 | **`2.2.0+16`**（内部测试包） |
 | 设计规范 | TF-01 UI/UX V2.0（主色 `#2563EB`） |
 | Flutter | `3.47.9`（stable）/ Dart `3.13.7` |
 | JDK | Eclipse Temurin `17.0.21+9` |
 | Android SDK | compile 36 / min 24 / target 36 |
 | 第三方依赖 | **0 个**（只用 Flutter SDK 自带包） |
-| 交付产物 | `dist/TaskFlow-v2.1.0-internal.apk`（51.0 MB / 53,488,162 字节） |
-| SHA-256 | `890509657EC3BC7BD03E1642B82E79020077B22B46A6DE74379276CE9A1AB8B0` |
+| 交付产物 | `dist/TaskFlow-v2.2.0-internal.apk`（51.0 MB / 53,504,654 字节） |
+| SHA-256 | `4BB42DDE588CBC3B9A98DC27AEDCD82B4250C7DA3C62998A837D9A003CFED0AD` |
 | 签名 | Android debug 证书（内部测试用，正式方案见 `docs/release_signing.md`） |
-| 自动化测试 | **228 条全部通过**；`flutter analyze` 无问题 |
-| 设备验证 | Android 14 模拟器（1080×2400 / 420dpi）实装跑通，10 张截图见 `docs/screenshots/` |
+| 自动化测试 | **247 条全部通过**；`flutter analyze` 无问题 |
+| 设备验证 | Android 14 模拟器（1080×2400 / 420dpi）实装跑通，16 张截图见 `docs/screenshots/` |
 | 构建日期 | 2026-11-17 |
 
-> **本轮（V2.1）是对照第三方《验收结论：暂不通过》的整改。**
+> **本版（V2.2）做的是「消息来源」**：每条消息带来源应用 / 类型 / 群名 / 发送人，
+> 由消息生成的任务也带着同一份来源。逐条对照见
+> [`docs/acceptance_checklist_v2.2.md`](docs/acceptance_checklist_v2.2.md)。
+>
+> 上一版（V2.1）是对照第三方《验收结论：暂不通过》的整改，记录保留在第二节。
 > 逐条对照表在 [`docs/acceptance_checklist_v2.1.md`](docs/acceptance_checklist_v2.1.md)，
 > 包括仍然没有闭环的 4 项，不遮掩。
 
 ---
 
-## 一、这一版（V2.1）改了什么
+## 一、本版（V2.2）改了什么：消息与任务的来源
+
+### 1. 一条消息现在知道自己从哪来
+
+原来是「微信」两个字就完了。现在每条消息带四个独立字段：
+
+```dart
+MessageOrigin(app: 微信, type: 群聊, groupName: '2024级高数A班学习交流群', sender: '李静')
+```
+
+卡片顶部一行：`微信 · 2024级高数A班学习交流群 · 李静`（应用名加粗，放不下就省略）
+详情面板四行：来源应用 / 来源类型 / 群名称 / 发送人（长群名换行，不截断）
+
+### 2. 缺字段就说「未知」，绝不从正文猜
+
+| 情况 | 显示 |
+|---|---|
+| 群聊缺发送人 | `微信 · 高数学习群 · 发送人未知` |
+| 群聊缺群名 | `微信 · 群聊名称未知 · 张三` |
+| 私聊 | `微信 · 李四` |
+| 什么都没有 | `来源未知` |
+
+`msg-008` 的正文写着「辅导员：奖学金材料下周一前交到办公室」，但它的发送人字段
+是空的，界面就写「发送人未知」——**不会**把「辅导员」三个字当人名。
+占位词用斜体，是「这不是读到的内容」的视觉信号。
+
+### 3. 转成任务后，来源跟着走
+
+`TaskItem.origin` 是 `MessageOrigin?`：
+
+- 由消息转化而来 → 整块传 `message.origin`，任务卡片末行、任务详情「来源信息」
+  显示的是**同一个值对象**，不可能出现「消息显示张三、任务显示李四」；
+- 手动创建（快速添加 / 任务页输入框 / AI 页新建）→ `origin == null`，
+  界面**整块不出现**，不会凭空冒出一个「来源未知」。
+
+勾选完成、改优先级都走 `copyWith`，`origin` 用 `?? this.origin` 兜底，不会丢。
+
+### 4. 演示数据覆盖九种来源形态
+
+10 条消息里：群聊齐全 / 超长群名 / 缺发送人 / 缺群名 / 私聊 / 短信 / 只有应用 /
+手动录入 / 完全没来源，各有一条。三条新增的都带明确目的，不是凑数。
+
+---
+
+## 二、上一版（V2.1）改了什么（保留记录）
 
 ### 1. 日历和任务页共用一份数据（P0）
 
@@ -120,7 +168,7 @@
 
 ---
 
-## 二、怎么运行（Windows / Git Bash）
+## 三、怎么运行（Windows / Git Bash）
 
 ### 1. 先设置环境变量
 
@@ -182,7 +230,7 @@ sha256sum dist/TaskFlow-v2.1.0-internal.apk
 
 ---
 
-## 三、目录结构
+## 四、目录结构
 
 ```text
 taskflow/
@@ -221,7 +269,7 @@ taskflow/
 
 ---
 
-## 四、完全离线与权限策略
+## 五、完全离线与权限策略
 
 Release APK 实际核对（`aapt2 dump permissions`）：
 
@@ -240,7 +288,7 @@ uses-permission: name='cn.edu.cumt.taskflow.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMIS
 
 ---
 
-## 五、项目一做了什么 / 没做什么
+## 六、项目一做了什么 / 没做什么
 
 **已完成**：环境搭建、工程目录、设计系统（浅色 + 深色 + 减少动画）、四栏导航、
 工作台三 Tab、概览页六部分、AI 助手（结构化卡片 + 模拟流式 + 三级确认）、
@@ -256,7 +304,7 @@ uses-permission: name='cn.edu.cumt.taskflow.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMIS
 
 ---
 
-## 六、已知限制（如实说明）
+## 七、已知限制（如实说明）
 
 1. **真机没测过**。这台机器没有 Android 设备，也没有第二个能借的。已经做的是：
    Android 14 模拟器（1080×2400 / 420dpi）实装、跑通全流程并截图。
@@ -277,21 +325,28 @@ uses-permission: name='cn.edu.cumt.taskflow.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMIS
 7. **日历的 FAB 会盖住周/日视图右下角一小块时间轴**（约 56dp 见方）。
    时间轴随页面滚动，把那一块滚上来即可；没有做成自动避让，因为周视图的列宽
    本来就紧张，再让出 56dp 会让 7 天彻底挤不下。
+8. **消息来源全是模拟数据**。项目一不监听通知、不读聊天记录，所以「微信 ·
+   高数群 · 李静」里的每一个字都来自演示数据，不是真的从系统里读到的。
+   真实来源要在通知监听子项目里接（届时扩 `MessageSource` / `MessageSourceType`
+   即可，`switch` 是穷尽的，编译器会拦住漏改）。
+9. **任务的「编辑」仍是占位**：详情页点「编辑任务」只提示开发中。因此
+   「编辑后来源不变」目前由 `TaskItem.copyWith` 兜底保证，没有端到端链路可验。
 
 ---
 
-## 七、文档索引
+## 八、文档索引
 
 | 文档 | 内容 |
 |---|---|
 | [PRD.md](PRD.md) | TaskFlow Offline 1.0 产品范围、功能规则和验收基准 |
 | [PROJECT_GUIDE.md](PROJECT_GUIDE.md) | 十个子项目的目录、实施顺序与阶段交付导引 |
-| **`docs/acceptance_checklist_v2.1.md`** | **对照第三方验收清单的逐条整改与证据（含未闭环项）** |
+| **`docs/acceptance_checklist_v2.2.md`** | **本版（消息来源）逐条对照与证据，含没做到的边界** |
+| `docs/acceptance_checklist_v2.1.md` | 上一版：对照第三方验收清单的逐条整改与证据 |
 | `docs/architecture.md` | 分层架构、技术选型理由、导航与状态方案（含 Riverpod 偏差决策） |
 | `docs/ui_design_system.md` | 色板、字体、间距、圆角、组件规范、深浅色与适配 |
-| `docs/component_guide.md` | 全部通用组件的参数、用法与复用关系（含 V2.1 新组件） |
-| `docs/development_log.md` | 十五轮开发记录（第十五轮 = V2.1 验收整改） |
-| `docs/test_report.md` | 实际执行过的命令与测试结果（含 V2.1 章节） |
-| `docs/design_decisions.md` | 规范冲突的逐条裁定（30 条决策） |
+| `docs/component_guide.md` | 全部通用组件的参数、用法与复用关系（含 V2.2 来源组件） |
+| `docs/development_log.md` | 十六轮开发记录（第十六轮 = V2.2 消息来源） |
+| `docs/test_report.md` | 实际执行过的命令与测试结果（含 V2.2 章节） |
+| `docs/design_decisions.md` | 规范冲突的逐条裁定（33 条决策） |
 | `docs/release_signing.md` | 正式签名方案：keystore 生成、备份、升级策略 |
-| `历史版本/README.md` | 十五个版本的版本号、日期、改动与 SHA-256 |
+| `历史版本/README.md` | 十六个版本的版本号、日期、改动与 SHA-256 |
