@@ -328,7 +328,7 @@ taskflow/
 │   ├── app/                       # App 根组件、静态配置、全局主题、AppPalette
 │   ├── core/                      # 常量、日期工具、应用级时钟、错误抽象
 │   ├── navigation/                # 路由表、AppShell（4 栏）、导航配置
-│   ├── design_system/             # 色板 / 字体 / 间距 / 圆角 + 23 个通用组件
+│   ├── design_system/             # 色板 / 字体 / 间距 / 圆角 + 22 个组件文件（31 个组件类）
 │   ├── features/
 │   │   ├── workbench/             # 工作台容器（概览 / 任务 / 消息三 Tab）
 │   │   ├── dashboard/             # 概览页 + 六部分组件
@@ -433,6 +433,7 @@ uses-permission: name='cn.edu.cumt.taskflow.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMIS
 | **`docs/acceptance_checklist_v2.3.md`** | **本版（任务页完整添加流程）逐条对照与证据，含没做到的边界** |
 | `docs/acceptance_checklist_v2.2.md` | 上一版：消息来源逐条对照与证据 |
 | `docs/acceptance_checklist_v2.1.md` | 上上版：对照第三方验收清单的逐条整改与证据 |
+| `docs/project1_audit.md` | 项目一（九项交付）自查：逐项证据、3 处 PRD 偏差、7 条真实缺口 |
 | `docs/architecture.md` | 分层架构、技术选型理由、导航与状态方案（含 Riverpod 偏差决策） |
 | `docs/ui_design_system.md` | 色板、字体、间距、圆角、组件规范、深浅色与适配 |
 | `docs/component_guide.md` | 全部通用组件的参数、用法与复用关系（含 V2.3 面板参数与高度上限） |
