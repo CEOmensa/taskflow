@@ -19,6 +19,7 @@ import '../../../shared/models/calendar_event.dart';
 import '../../../shared/models/dashboard_highlight.dart';
 import '../../../shared/models/inbox_filter.dart';
 import '../../../shared/models/task_item.dart';
+import '../../calendar/data/demo_calendar_store.dart';
 import '../../calendar/presentation/widgets/event_detail_sheet.dart';
 import '../../inbox/data/demo_inbox_store.dart';
 import '../../quick_add/presentation/quick_add_fab.dart';
@@ -62,17 +63,25 @@ class _DashboardPageState extends State<DashboardPage>
   /// 消息统计与消息页共用同一份（[DemoInboxStore]）。
   final DemoInboxStore _inbox = DemoInboxStore.instance;
 
+  /// 日历事件（考试 / 个人安排 / 学习计划 + 任务派生）。
+  ///
+  /// 首页也要订阅它：在快捷操作里加一场考试后，如果只订阅任务数据源，
+  /// 「今日学习安排」还停在加之前的样子——用户会以为没添加成功。
+  final DemoCalendarStore _calendar = DemoCalendarStore.instance;
+
   @override
   void initState() {
     super.initState();
     _store.addListener(_onStoreChanged);
     _inbox.addListener(_onStoreChanged);
+    _calendar.addListener(_onStoreChanged);
   }
 
   @override
   void dispose() {
     _store.removeListener(_onStoreChanged);
     _inbox.removeListener(_onStoreChanged);
+    _calendar.removeListener(_onStoreChanged);
     super.dispose();
   }
 
@@ -91,6 +100,44 @@ class _DashboardPageState extends State<DashboardPage>
   void _openWorkbench(WorkbenchTab tab, {InboxFilter? messageFilter}) =>
       AppShellScope.maybeOf(context)
           ?.openWorkbench(tab, messageFilter: messageFilter);
+
+  /// 打开一条任务的详情页。
+  ///
+  /// 首页原来点「重要事项」和「今日待办」都只是切到任务 Tab，然后让用户
+  /// 自己在整张列表里找那一条——列表一长，这等于没导航。现在直接进详情，
+  /// 与任务页点卡片是**同一个页面、同一份数据源**。
+  void _openTaskDetail(TaskItem task) {
+    Navigator.of(context).pushNamed(
+      AppRoutes.taskDetail,
+      arguments: TaskDetailArgs(task: task),
+    );
+  }
+
+  /// 点「重要事项」卡片。
+  ///
+  /// 卡片可能指向一条任务（逾期 / 今日截止），也可能指向一场考试或个人
+  /// 安排。任务进详情页，事件打开事件详情面板（与日历页点事件一致）。
+  void _openHighlight(DashboardHighlight item) {
+    final String? taskId = item.taskId;
+    if (taskId != null) {
+      final TaskItem? task = _store.byId(taskId);
+      if (task != null) {
+        _openTaskDetail(task);
+        return;
+      }
+    }
+    final String? eventId = item.eventId;
+    if (eventId != null) {
+      final CalendarEvent? event = _calendar.eventById(eventId);
+      if (event != null) {
+        showEventDetailSheet(context, event);
+        return;
+      }
+    }
+    // 兜底：卡片指向的东西在点之前被删掉了。退回任务列表，
+    // 至少给个反馈，而不是「点了没反应」。
+    _openWorkbench(WorkbenchTab.tasks);
+  }
 
   /// 概览页也能勾选：勾选圆环已经画在卡片上了，点了没反应比没有更糟。
   void _toggleTask(TaskItem task) {
@@ -173,8 +220,7 @@ class _DashboardPageState extends State<DashboardPage>
           const SizedBox(height: AppSpacing.m),
           HighlightRail(
             highlights: snapshot.highlights,
-            onTap: (DashboardHighlight item) =>
-                _openWorkbench(WorkbenchTab.tasks),
+            onTap: _openHighlight,
           ),
           const SizedBox(height: AppSpacing.sectionGap),
 
@@ -226,7 +272,8 @@ class _DashboardPageState extends State<DashboardPage>
               TaskCard(
                 task: pendingTasks[i],
                 now: currentTime,
-                onTap: () => _openWorkbench(WorkbenchTab.tasks),
+                // 直接进这一条的详情，而不是切到任务 Tab 让他自己找。
+                onTap: () => _openTaskDetail(pendingTasks[i]),
                 onToggle: () => _toggleTask(pendingTasks[i]),
               ),
             ],

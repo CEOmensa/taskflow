@@ -133,6 +133,82 @@ Future<bool> openQuickAdd(
   return true;
 }
 
+/// 打开「编辑任务」面板，把结果写回 [DemoTaskStore]。
+///
+/// **为什么编辑也走这个面板**：截止时间的「只到日」语义、逾期判定口径、
+/// 分类枚举、耗时档位全在 [QuickAddSheet] 这一套代码里。另写一个编辑页，
+/// 短则一个版本、长则两个版本，两边一定会在某个判断上分叉（例如编辑页
+/// 忘了处理 `dueHasTime`，改完日期任务立刻变红）。
+///
+/// 返回 `true` 表示确实保存了。调用方不需要自己再刷新界面——
+/// [DemoTaskStore] 是 [ChangeNotifier]，列表页与详情页都订阅了它。
+Future<bool> openEditTask(BuildContext context, TaskItem task) async {
+  // 回数据源取最新值：调用方手里的可能是详情页打开那一刻的副本。
+  final TaskItem current = DemoTaskStore.instance.byId(task.id) ?? task;
+
+  final QuickAddResult? result = await QuickAddSheet.show(
+    context,
+    title: '编辑任务',
+    showKindSelector: false,
+    editingTask: current,
+  );
+  if (result == null || !context.mounted) {
+    return false;
+  }
+
+  // 显式构造而不是 copyWith：编辑到底改了哪些字段，在这里一眼能看全。
+  // - `isCompleted` / `origin` 不在表单里，原样带过去（改标题不能把
+  //   完成状态或消息来源弄丢）；
+  // - `startAt` 置空：面板没有「开始时间」字段，留着旧值会让日历时间块
+  //   停在旧日期上。清空后日历按「截止 − 预计耗时」重新派生。
+  // - `dueAt == null` 表示用户点了「清空」，必须真的清空；
+  //   `copyWith` 无法表达置空，这也是这里不走 copyWith 的原因之一。
+  final TaskItem updated = TaskItem(
+    id: current.id,
+    title: result.title,
+    dueAt: result.dueAt,
+    dueHasTime: result.dueAt == null ? true : result.dueHasTime,
+    priority: result.priority,
+    category: result.category,
+    isCompleted: current.isCompleted,
+    note: result.note,
+    durationMinutes: result.durationMinutes,
+    startAt: null,
+    origin: current.origin,
+  );
+
+  if (!DemoTaskStore.instance.update(updated)) {
+    // 面板停留期间这条任务被别处删掉了：不静默失败，也不假装保存成功。
+    if (context.mounted) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('这条任务已经不在列表里了，改动没有保存')),
+        );
+    }
+    return false;
+  }
+
+  final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger == null) {
+    return true;
+  }
+  messenger.hideCurrentSnackBar();
+  messenger.showSnackBar(
+    SnackBar(
+      content: Text('已保存「${updated.title}」· 退出应用后不保存'),
+      duration: const Duration(seconds: 4),
+      persist: false,
+      action: SnackBarAction(
+        label: '撤销',
+        // 撤销就是把整条旧任务放回去：比逐字段回滚更不容易漏。
+        onPressed: () => DemoTaskStore.instance.update(current),
+      ),
+    ),
+  );
+  return true;
+}
+
 void _addTask(String id, QuickAddResult result) {
   DemoTaskStore.instance.add(
     TaskItem(
@@ -166,7 +242,7 @@ void _addCalendarEvent(String id, QuickAddResult result) {
       date: DateTime(day.year, day.month, day.day),
       startLabel: hasTime ? ClockLabel.of(startMinutes) : '全天',
       endLabel: hasTime
-          ? ClockLabel.of(startMinutes + result.durationMinutes)
+          ? ClockLabel.of(startMinutes + (result.durationMinutes ?? 60))
           : '',
       type: result.kind == QuickAddKind.exam
           ? EventType.exam

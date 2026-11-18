@@ -90,6 +90,7 @@ class DashboardMockData {
           subtitle: '${task.categoryLabel} · 已过截止时间',
           timeLabel: task.dueLabel,
           kind: HighlightKind.overdue,
+          taskId: task.id,
         ));
       } else if (!task.isCompleted && task.isToday(base)) {
         highlights.add(DashboardHighlight(
@@ -98,6 +99,7 @@ class DashboardMockData {
           subtitle: '${task.categoryLabel} · ${task.priorityLabel}',
           timeLabel: task.dueLabel,
           kind: HighlightKind.dueSoon,
+          taskId: task.id,
         ));
       }
     }
@@ -119,6 +121,7 @@ class DashboardMockData {
         },
         timeLabel: event.startLabel,
         kind: HighlightKind.reminder,
+        eventId: event.id,
       ));
     }
 

@@ -14,6 +14,7 @@ import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
 import '../../../navigation/navigation_config.dart';
 import '../../../shared/models/task_item.dart';
+import '../../quick_add/presentation/quick_add_fab.dart';
 import '../data/demo_task_store.dart';
 
 /// 任务详情页。
@@ -245,8 +246,9 @@ class _TaskDetailPageState extends State<TaskDetailPage>
           SecondaryButton(
             label: '编辑任务',
             icon: Icons.edit_outlined,
-            onPressed: () =>
-                AppFeedback.comingSoon(context, feature: '任务编辑'),
+            // 与「添加任务」共用同一个面板：字段、截止语义、逾期口径全一致。
+            // 保存后本页靠 store 的监听自动刷新，不需要手动 setState。
+            onPressed: () => openEditTask(context, task),
           ),
           const SizedBox(height: AppSpacing.m),
           SecondaryButton(

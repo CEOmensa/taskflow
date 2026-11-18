@@ -78,7 +78,6 @@ class AppRoutes {
 
   static const String shell = '/';
   static const String placeholder = '/placeholder';
-  static const String taskForm = '/tasks/form';
   static const String taskDetail = '/tasks/detail';
   static const String importMessage = '/inbox/import';
   static const String themeSettings = '/settings/theme';

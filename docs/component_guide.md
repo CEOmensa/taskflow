@@ -461,3 +461,71 @@ task.durationLabel            // 上面三者的 getter 封装
 
 顺序刻意：「什么时候交、多急」比「要花多久」更不能丢。这与周视图「块内先省时间、
 再省标题」是同一套分级逻辑（决策 30）。
+
+---
+
+## 九、V2.4 变更：同一个面板的编辑模式 + 卡片带目标 id
+
+### 9.1 `QuickAddSheet.editingTask`：编辑就是同一张表
+
+```dart
+QuickAddSheet.show(
+  context,
+  title: '编辑任务',
+  showKindSelector: false,
+  editingTask: task,        // 非空 = 编辑模式
+);
+```
+
+| 编辑模式下的差异 | 实现位置 | 理由 |
+|---|---|---|
+| 字段按 `editingTask` 预填 | `_text` / `_note` / `_priority` / `_category` / `_duration` / `_dueAt` / `_dueHasTime` 的 `late` 初始化 | 编辑不是重填一遍 |
+| 不显示「识别」按钮，回车也不触发 | `if (!widget.isEditing)` + `onSubmitted` 内部判断 | 识别会用一句话覆盖用户刚改好的日期与分类 |
+| 不显示「类型」三选一 | `if (widget.showKindSelector && !widget.isEditing)` | 这条已经是任务了 |
+| 主按钮「保存修改」+ 底部说明改写 | `_submit` 上方 | 「加入任务列表」会让人以为又建了一条 |
+| 耗时胶囊可取消选中 | `onTap` 里判断 `isEditing && _duration == minutes` | 原任务没有耗时时，不该被塞一个 60 分钟 |
+
+`QuickAddResult.durationMinutes` 因此从 `int` 改成 `int?`：新建时面板默认选中
+1 小时（不为空），编辑时可以取消（为空）。调用方 `_addCalendarEvent` 用
+`result.durationMinutes ?? 60` 兜底——考试 / 个人安排没有「取消耗时」这条路。
+
+### 9.2 `openEditTask()`：写回的入口
+
+```dart
+Future<bool> openEditTask(BuildContext context, TaskItem task);
+```
+
+和 `openQuickAdd` 放在同一个文件（`quick_add_fab.dart`），因为它们是同一件事
+的两个方向，分开放一定会有一边忘了维护。
+
+三处细节值得记住：
+
+1. **进面板前先回数据源取最新值**：调用方手里可能是详情页打开那一刻的副本；
+2. **保存时显式构造 `TaskItem`，不用 `copyWith`**：`copyWith` 无法表达「把截止
+   时间置空」和「把耗时置空」，而编辑表单恰恰允许清空；显式构造也把
+   `isCompleted` / `origin` 原样保留写在了明面上；
+3. **`startAt` 置空**：面板没有「开始时间」字段，留着旧值会让日历块停在旧日期。
+
+撤销就是把整条旧任务 `update` 回去，不逐字段回滚。
+
+### 9.3 `DashboardHighlight` 的 `taskId` / `eventId`
+
+展示模型原来只有 `id`（形如 `hl-task-001`），点卡片只能切 Tab。加两个可空
+外键后，首页可以按 id 回数据源取最新值：
+
+```dart
+if (item.taskId != null) → push 任务详情
+else if (item.eventId != null) → showEventDetailSheet
+else → 退回任务列表
+```
+
+不靠裁剪 `id` 字符串反查：展示用的 id 是给人看的，不该承担外键职责。
+
+### 9.4 删除了 `TaskFormPage`
+
+`lib/features/tasks/presentation/task_form_page.dart` 与 `/tasks/form` 路由一起删除。
+它是项目一早期的「新建任务表单占位页」，字段齐全但**没有任何入口**，提交只弹
+「未保存」，而且行为与面板不一致（强制选截止日期）。留着它，后来的人会以为
+编辑功能已经做了一半。
+
+现在全项目只有一处任务表单：`QuickAddSheet`（新建）+ `editingTask`（编辑）。

@@ -60,6 +60,20 @@ class DemoCalendarStore extends ChangeNotifier {
     return List<CalendarEvent>.unmodifiable(merged);
   }
 
+  /// 按 id 查一条事件，找不到返回 null。
+  ///
+  /// 首页「重要事项」拿到的是一份展示用的快照，点进去要按 id 回源头取
+  /// 最新值——快照里的 `isCompleted`、时间都可能已经变了。
+  /// 任务派生事件的 id 形如 `task-<任务id>`，与独立事件共用这个查询。
+  CalendarEvent? eventById(String id) {
+    for (final CalendarEvent event in events) {
+      if (event.id == id) {
+        return event;
+      }
+    }
+    return null;
+  }
+
   /// 把任务列表里**有截止时间**的任务派生成日历事件。
   ///
   /// 没有截止时间的任务不进日历：日历是「按时间排的视图」，

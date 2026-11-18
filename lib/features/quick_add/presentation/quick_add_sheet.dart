@@ -34,7 +34,7 @@ class QuickAddResult {
     required this.title,
     required this.priority,
     required this.category,
-    required this.durationMinutes,
+    this.durationMinutes,
     required this.kind,
     this.dueAt,
     this.dueHasTime = true,
@@ -45,11 +45,14 @@ class QuickAddResult {
   final TaskPriority priority;
   final TaskCategory category;
 
-  /// 预计耗时（分钟）。
+  /// 预计耗时（分钟），可空。
   ///
   /// V2.0 时 [TaskItem] 没有这个字段，只能写进备注；V2.1 给任务加了
   /// `durationMinutes`，它现在是**真字段**，日历时间块的高度也用它。
-  final int durationMinutes;
+  ///
+  /// V2.4 起允许为空：编辑一条从来没有耗时的任务时，取消选中即可回到空，
+  /// 不强迫用户接受一个系统给的 60 分钟。新建时面板默认选中 1 小时。
+  final int? durationMinutes;
 
   final QuickAddKind kind;
 
@@ -72,6 +75,10 @@ class QuickAddResult {
 /// 2. **识别一次，不在每次输入时识别**：点「识别」才跑，避免每敲一个字
 ///    就算一遍（策划案 3.2 明确要求防抖 / 提交后解析）；
 /// 3. **模型不可用也能用**：手动表单始终可用，识别只是加速。
+///
+/// V2.4 起它同时是**任务编辑表单**：传 [editingTask] 进入编辑模式，
+/// 字段与规则完全沿用同一套（截止的「只到日」语义、耗时档位、分类枚举），
+/// 不另做一套「编辑页」——两套表单最终一定会在逾期判定或文案上分叉。
 class QuickAddSheet extends StatefulWidget {
   const QuickAddSheet({
     super.key,
@@ -79,6 +86,7 @@ class QuickAddSheet extends StatefulWidget {
     this.initialTitle = '',
     this.title = '快速添加',
     this.showKindSelector = true,
+    this.editingTask,
   });
 
   /// 打开时预选的类型。
@@ -102,6 +110,24 @@ class QuickAddSheet extends StatefulWidget {
   /// 主按钮才回得到首屏（否则内容超长，要滚一下才能点到「加入任务列表」）。
   final bool showKindSelector;
 
+  /// 非空表示**编辑这条任务**，而不是新建。
+  ///
+  /// 编辑模式下的差异只有四处，其余全部共用：
+  /// 1. 所有字段按这条任务预填（[initialTitle] 让位给它）；
+  /// 2. 不显示「识别」按钮——识别是新增时的加速器，编辑时重跑一遍
+  ///    会拿一句话把用户辛苦改好的字段冲掉；
+  /// 3. 不显示「类型」三选一——这条任务已经是任务了，「编辑成考试」
+  ///    是另一件事（需要删掉重建，本版不做）；
+  /// 4. 主按钮写「保存修改」，底部说明改成「保存后立刻同步」。
+  ///
+  /// 传的是**打开那一刻的快照**：真正的写入由调用方交回
+  /// [DemoTaskStore.update]，出库时以数据源里的最新值为基底，
+  /// 避免面板停留期间别处的改动被这个快照覆盖。
+  final TaskItem? editingTask;
+
+  /// 是否处于编辑模式。
+  bool get isEditing => editingTask != null;
+
   /// 打开面板。返回 null 表示用户取消。
   static Future<QuickAddResult?> show(
     BuildContext context, {
@@ -109,16 +135,21 @@ class QuickAddSheet extends StatefulWidget {
     String initialTitle = '',
     String title = '快速添加',
     bool showKindSelector = true,
+    TaskItem? editingTask,
   }) {
+    final bool editing = editingTask != null;
     return AppBottomSheet.show<QuickAddResult>(
       context,
       title: title,
-      subtitle: '一句话说清楚就行，识别不了的部分你还能手动改',
+      subtitle: editing
+          ? '改完点保存，任务列表、详情和日历会一起更新'
+          : '一句话说清楚就行，识别不了的部分你还能手动改',
       child: QuickAddSheet(
         initialKind: initialKind,
         initialTitle: initialTitle,
         title: title,
         showKindSelector: showKindSelector,
+        editingTask: editingTask,
       ),
     );
   }
@@ -128,19 +159,33 @@ class QuickAddSheet extends StatefulWidget {
 }
 
 class _QuickAddSheetState extends State<QuickAddSheet> {
-  late final TextEditingController _text = TextEditingController(text: widget.initialTitle);
-  final TextEditingController _note = TextEditingController();
+  /// 编辑模式下要改的那条任务；空表示新建。
+  TaskItem? get _editing => widget.editingTask;
 
-  TaskPriority _priority = TaskPriority.medium;
-  late TaskCategory _category = switch (widget.initialKind) {
+  late final TextEditingController _text = TextEditingController(
+    text: _editing?.title ?? widget.initialTitle,
+  );
+  late final TextEditingController _note = TextEditingController(
+    text: _editing?.note ?? '',
+  );
+
+  late TaskPriority _priority = _editing?.priority ?? TaskPriority.medium;
+  late TaskCategory _category = _editing?.category ?? switch (widget.initialKind) {
     QuickAddKind.task => TaskCategory.personal,
     QuickAddKind.exam => TaskCategory.examReview,
     QuickAddKind.personal => TaskCategory.personal,
   };
   late QuickAddKind _kind = widget.initialKind;
-  int _duration = 60;
-  DateTime? _dueAt;
-  bool _dueHasTime = true;
+
+  /// 预计耗时（分钟）。
+  ///
+  /// 新建时默认 1 小时（面板上写着「默认 1 小时」）；**编辑时可以为空**——
+  /// 原任务本来就没设耗时，保存后不该凭空多出一个「1 小时」。
+  late int? _duration =
+      _editing != null ? _editing!.durationMinutes : 60;
+
+  late DateTime? _dueAt = _editing?.dueAt;
+  late bool _dueHasTime = _editing?.dueHasTime ?? true;
 
   /// 上一次识别用的原文。用来判断「原文变了但没重新识别」。
   String _parsedFrom = '';
@@ -304,9 +349,11 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         Text(
-          // 三类都能建了，标题就别只写「任务或考试」——
-          // 用户看到什么就以为能建什么。
-          '一句话添加任务、考试或个人安排……',
+          widget.isEditing
+              ? '修改任务内容，保存后列表与日历一起更新'
+              // 三类都能建了，标题就别只写「任务或考试」——
+              // 用户看到什么就以为能建什么。
+              : '一句话添加任务、考试或个人安排……',
           style: AppTypography.bodyStrong(context).copyWith(fontSize: 15),
         ),
         const SizedBox(height: AppSpacing.s),
@@ -316,10 +363,18 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
             Expanded(
               child: AppTextField(
                 controller: _text,
-                hintText: '例如：明天下午 3 点交高数作业',
+                hintText: widget.isEditing
+                    ? '任务名称'
+                    : '例如：明天下午 3 点交高数作业',
                 prefixIcon: Icons.edit_note_rounded,
                 textInputAction: TextInputAction.done,
-                onSubmitted: (_) => _parse(),
+                // 回车也是「识别」的快捷入口，编辑时必须一起关掉：
+                // 否则用户敲完标题按回车，日期和分类会被一句话解析结果覆盖。
+                onSubmitted: (_) {
+                  if (!widget.isEditing) {
+                    _parse();
+                  }
+                },
                 onChanged: (_) {
                   // 只在「原文变了」时重建界面，绝不在输入过程中跑解析：
                   // 逐字正则识别既费电，又会让说明文字一直闪。
@@ -327,40 +382,47 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
                 },
               ),
             ),
-            const SizedBox(width: AppSpacing.s),
-            SizedBox(
-              height: AppSpacing.inputHeight,
-              child: SecondaryButton(
-                label: '识别',
-                expand: false,
-                icon: Icons.auto_awesome_rounded,
-                onPressed: _parse,
+            // 编辑时不提供「识别」：它会把一句话的识别结果盖到下面已经填好的
+            // 日期/分类上，等于用一句话覆盖用户刚改的字段。
+            if (!widget.isEditing) ...<Widget>[
+              const SizedBox(width: AppSpacing.s),
+              SizedBox(
+                height: AppSpacing.inputHeight,
+                child: SecondaryButton(
+                  label: '识别',
+                  expand: false,
+                  icon: Icons.auto_awesome_rounded,
+                  onPressed: _parse,
+                ),
               ),
-            ),
+            ],
           ],
         ),
-        const SizedBox(height: AppSpacing.s),
-        // 识别结果说明：命中的原文片段、为什么没填、为什么留空，全部写清楚。
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Icon(
-              _dueAt == null ? Icons.info_outline_rounded : Icons.check_circle_outline_rounded,
-              size: 15,
-              color: _dueAt == null ? palette.textHint : palette.brandInk,
-            ),
-            const SizedBox(width: AppSpacing.xs),
-            Expanded(
-              child: Text(
-                note,
-                style: AppTypography.caption(context),
+        // 识别结果说明只在新建时出现：编辑模式下没有识别这一步，
+        // 留一行「还没有识别」等于凭空造一个不存在的问题。
+        if (!widget.isEditing) ...<Widget>[
+          const SizedBox(height: AppSpacing.s),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Icon(
+                _dueAt == null ? Icons.info_outline_rounded : Icons.check_circle_outline_rounded,
+                size: 15,
+                color: _dueAt == null ? palette.textHint : palette.brandInk,
               ),
-            ),
-          ],
-        ),
+              const SizedBox(width: AppSpacing.xs),
+              Expanded(
+                child: Text(
+                  note,
+                  style: AppTypography.caption(context),
+                ),
+              ),
+            ],
+          ),
+        ],
         const SizedBox(height: AppSpacing.l),
 
-        if (widget.showKindSelector) ...<Widget>[
+        if (widget.showKindSelector && !widget.isEditing) ...<Widget>[
           _label(context, '类型'),
           const SizedBox(height: AppSpacing.s),
           Wrap(
@@ -462,13 +524,26 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
               _Choice(
                 label: TaskItem.formatDuration(minutes) ?? '$minutes 分钟',
                 selected: _duration == minutes,
-                onTap: () => setState(() => _duration = minutes),
+                // 编辑时再点一次已选中的胶囊＝取消耗时：原任务本来就可能
+                // 没有耗时，不给他留一条退回去的路，他只能把 60 分钟当成
+                // 系统强加的。新建时不这么做，避免一个都没选。
+                onTap: () => setState(() {
+                  if (widget.isEditing && _duration == minutes) {
+                    _duration = null;
+                  } else {
+                    _duration = minutes;
+                  }
+                }),
               ),
           ],
         ),
         const SizedBox(height: AppSpacing.xs),
         Text(
-          '默认 1 小时。它只决定日历里时间块的长度，不参与是否逾期的判断。',
+          widget.isEditing
+              ? (_duration == null
+                  ? '未设置预计耗时：日历里只标截止时刻，不画时段。'
+                  : '只决定日历里时间块的长度，不参与逾期判断；再点一次可取消。')
+              : '默认 1 小时。它只决定日历里时间块的长度，不参与是否逾期的判断。',
           style: AppTypography.caption(context),
         ),
         const SizedBox(height: AppSpacing.l),
@@ -499,22 +574,27 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
         const SizedBox(height: AppSpacing.l),
 
         PrimaryButton(
-          label: _kind == QuickAddKind.task ? '加入任务列表' : '加入日历',
-          icon: Icons.add_rounded,
+          label: widget.isEditing
+              ? '保存修改'
+              : (_kind == QuickAddKind.task ? '加入任务列表' : '加入日历'),
+          icon: widget.isEditing ? Icons.check_rounded : Icons.add_rounded,
           onPressed: _submit,
         ),
         const SizedBox(height: AppSpacing.s),
         Text(
-          switch (_kind) {
-            QuickAddKind.task =>
-              '保存后只写入当前运行会话：任务页、概览统计、日历都会立刻变化，'
-                  '退出应用后恢复初始演示数据。',
-            QuickAddKind.exam =>
-              '考试会写进日历（橙色事件）；它不进任务页，因为考试不是待办，'
-                  '到点要去考。退出应用后恢复初始演示数据。',
-            QuickAddKind.personal =>
-              '个人安排会写进日历（绿色事件），不产生任务——私事不该被当成待办催你。',
-          },
+          widget.isEditing
+              ? '保存后立刻更新任务列表、详情和日历。改错了可以在提示条上撤销；'
+                  '这些改动仍然只存在当前运行会话里，退出应用后恢复初始演示数据。'
+              : switch (_kind) {
+                  QuickAddKind.task =>
+                    '保存后只写入当前运行会话：任务页、概览统计、日历都会立刻变化，'
+                        '退出应用后恢复初始演示数据。',
+                  QuickAddKind.exam =>
+                    '考试会写进日历（橙色事件）；它不进任务页，因为考试不是待办，'
+                        '到点要去考。退出应用后恢复初始演示数据。',
+                  QuickAddKind.personal =>
+                    '个人安排会写进日历（绿色事件），不产生任务——私事不该被当成待办催你。',
+                },
           style: AppTypography.caption(context).copyWith(color: palette.textHint),
         ),
       ],

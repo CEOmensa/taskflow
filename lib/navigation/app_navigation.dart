@@ -5,7 +5,6 @@ import '../design_system/components/placeholder_page.dart';
 import '../features/inbox/presentation/import_message_page.dart';
 import '../features/profile/presentation/settings_pages.dart';
 import '../features/tasks/presentation/task_detail_page.dart';
-import '../features/tasks/presentation/task_form_page.dart';
 import 'app_shell.dart';
 import 'navigation_config.dart';
 
@@ -33,9 +32,6 @@ class AppNavigation {
           ),
           settings,
         );
-
-      case AppRoutes.taskForm:
-        return _page<Object?>(const TaskFormPage(), settings);
 
       case AppRoutes.taskDetail:
         final TaskDetailArgs? args = settings.arguments is TaskDetailArgs
