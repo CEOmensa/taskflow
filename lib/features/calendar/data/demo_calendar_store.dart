@@ -108,7 +108,10 @@ class DemoCalendarStore extends ChangeNotifier {
       // 只有截止时刻：按「预计耗时」反推块的起点，画出一个截止前的时段。
       final int? duration = task.durationMinutes;
       if (duration != null && duration > 0) {
-        startLabel = ClockLabel.of(dueMinutes - duration);
+        // 耗时比「截止时刻到零点」还长时（例如 00:30 截止、预计 2 小时），
+        // `due - duration` 会变成负数，`ClockLabel.of` 一回绕就把块画到
+        // 23:00 去了——轴外。夹到 0 点，块的起点就是当天最早。
+        startLabel = ClockLabel.of((dueMinutes - duration).clamp(0, 1439));
         endLabel = ClockLabel.of(dueMinutes);
       } else {
         startLabel = ClockLabel.of(dueMinutes);
@@ -201,6 +204,51 @@ class DemoCalendarStore extends ChangeNotifier {
       notifyListeners();
     }
     return removed;
+  }
+
+  /// 把一条事件挪到当天第 [newStartMinutes] 分钟，返回是否真的改了。
+  ///
+  /// 为什么写回数据源而不是在页面里存一份覆盖值（V2.6）：
+  /// 旧版把拖动结果存成 `_moved` 覆盖表，于是「日历上挪到 9:00、任务页还写着
+  /// 10:00」——用户分不清哪一个是真时间。现在两边读同一份数据：
+  ///
+  /// - **独立事件**（考试 / 个人安排 / 学习计划）：直接改 [CalendarEvent]
+  ///   的起止时刻，时长按原样保留；
+  /// - **任务派生事件**：改任务本身（[DemoTaskStore.reschedule]），
+  ///   日历只是它的投影，改投影不改源等于撒谎。
+  ///
+  /// 单点事件（只有开始时刻、没有结束时刻）**不补结束时间**：
+  /// 「23:59 交作业」本来就没有时长，补一个 30 分钟的尾巴，用户会以为
+  /// 这块被拉长了。
+  ///
+  /// 找不到 / 不能改（例如只到日的任务）返回 false，调用方据此提示，
+  /// 并且界面上的块会自己弹回原位——数据没变，位置自然没变。
+  bool moveEvent(String id, int newStartMinutes) {
+    _ensureSeeded();
+
+    final int ownIndex = _own!.indexWhere((CalendarEvent e) => e.id == id);
+    if (ownIndex >= 0) {
+      final CalendarEvent event = _own![ownIndex];
+      final int start = newStartMinutes.clamp(0, 1439);
+      _own![ownIndex] = event.copyWith(
+        startLabel: ClockLabel.of(start),
+        endLabel: event.endLabel.isEmpty
+            ? ''
+            : ClockLabel.of((start + event.durationMinutes).clamp(0, 1439)),
+      );
+      notifyListeners();
+      return true;
+    }
+
+    for (final CalendarEvent event in _taskEvents()) {
+      if (event.id != id) {
+        continue;
+      }
+      final String? taskId = event.sourceTaskId;
+      return taskId != null &&
+          DemoTaskStore.instance.reschedule(taskId, newStartMinutes);
+    }
+    return false;
   }
 
   /// 「我的 → 数据管理 → 清理演示数据」用：恢复初始种子。

@@ -186,7 +186,15 @@ void main() {
     final int examBefore = DemoCalendarStore.instance.countOf(EventType.exam);
 
     // ① 考试：点类型 → 写标题 → 提交，进日历不进任务页。
-    await tester.tap(find.text('考试').first);
+    //
+    // 必须限定在面板内：面板后面的概览页也有「考试」这两个字
+    // （「重点与今日安排」里考试行的状态标签），全树 `.first` 会点到背景上。
+    await tester.tap(
+      find.descendant(
+        of: find.byType(QuickAddSheet),
+        matching: find.text('考试'),
+      ).first,
+    );
     await tester.pump();
     await tester.enterText(find.byType(TextField).first, '电路期末');
     await tester.pump();
@@ -206,7 +214,12 @@ void main() {
     final int personalBefore =
         DemoCalendarStore.instance.countOf(EventType.personal);
     await openSheet(tester);
-    await tester.tap(find.text('个人安排').first);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(QuickAddSheet),
+        matching: find.text('个人安排'),
+      ).first,
+    );
     await tester.pump();
     await tester.enterText(find.byType(TextField).first, '取快递');
     await tester.pump();

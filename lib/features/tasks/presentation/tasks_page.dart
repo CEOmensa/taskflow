@@ -68,16 +68,9 @@ enum _TaskGroup {
 
 /// 列表排序方式。
 ///
-/// 分组是「先按紧急程度分堆」，排序是「堆内怎么排」——两件事。
-/// 默认按截止时间：用户打开任务页最常问的是「下一步做什么」。
-enum TaskSort {
-  due('按截止时间'),
-  priority('按优先级');
-
-  const TaskSort(this.label);
-
-  final String label;
-}
+/// V2.5 删除了「按优先级」（优先级已从界面退役），只剩「按截止时间」一种，
+/// 而它本来就是默认规则——一个点了不会改变任何东西的按钮不如不要，
+/// 因此排序整行一并删除。组内规则固定写在 [_TasksPageState._compare]。
 
 /// 任务页。
 ///
@@ -111,8 +104,6 @@ class _TasksPageState extends State<TasksPage>
 
   String _query = '';
   TaskFilter _filter = TaskFilter.all;
-  TaskSort _sort = TaskSort.due;
-  TaskCategory? _category;
   bool _searching = false;
 
   /// 勾选后「原地停留」的卡片。key 是任务 id。
@@ -204,9 +195,6 @@ class _TasksPageState extends State<TasksPage>
   }
 
   bool _matches(TaskItem task) {
-    if (_category != null && task.category != _category) {
-      return false;
-    }
     final TaskStatus status = task.status(now);
     switch (_filter) {
       case TaskFilter.all:
@@ -232,7 +220,9 @@ class _TasksPageState extends State<TasksPage>
     if (q.isEmpty) {
       return true;
     }
-    return '${task.title} ${task.categoryLabel} ${task.note}'
+    // 搜索范围只有名称与备注：分类已从界面退役，界面上看不见的东西
+    // 不应该还能被搜到——那样用户会以为哪里藏着一个分类筛选。
+    return '${task.title} ${task.note}'
         .toLowerCase()
         .contains(q);
   }
@@ -260,8 +250,9 @@ class _TasksPageState extends State<TasksPage>
       id: 'demo-${AppClock.now().microsecondsSinceEpoch}',
       title: text,
       // dueAt 留空 = 未设置截止时间。
-      priority: TaskPriority.medium,
-      category: _category ?? TaskCategory.personal,
+      // 分类不再让用户选，快捷路径一律归「个人计划」；这个值不会显示，
+      // 只是让底层字段有个确定值，不是「未知」。
+      category: TaskCategory.personal,
       // 备注留空：这是「只填名称」的快捷路径，不塞系统文案占着备注位。
       note: '',
     );
@@ -271,7 +262,6 @@ class _TasksPageState extends State<TasksPage>
     if (!_matches(task)) {
       setState(() {
         _filter = TaskFilter.all;
-        _category = null;
         _query = '';
         _searchController.clear();
       });
@@ -310,7 +300,6 @@ class _TasksPageState extends State<TasksPage>
     _quickAddController.clear();
     setState(() {
       _filter = TaskFilter.all;
-      _category = null;
       _query = '';
       _searchController.clear();
     });
@@ -524,7 +513,7 @@ class _TasksPageState extends State<TasksPage>
             AppSearchField(
               controller: _searchController,
               autofocus: true,
-              hintText: '搜索任务名称、分类或备注',
+              hintText: '搜索任务名称或备注',
               onChanged: (String value) => setState(() => _query = value),
               trailing: IconButton(
                 icon: Icon(Icons.close_rounded,
@@ -564,7 +553,7 @@ class _TasksPageState extends State<TasksPage>
             padding: const EdgeInsets.only(left: 2),
             child: Text(
               '回车 = 只记名称（显示「未设置截止时间」，不算逾期）；'
-              '点「添加任务」可以设截止日期、具体时间、优先级、分类、耗时和备注。'
+              '点「添加任务」可以设截止日期、具体时间、耗时和备注。'
               '演示模式：改动只存在内存（首页、日历会同步变化），退出应用后恢复初始数据；'
               '一直开着跨过午夜不会清空。',
               style: AppTypography.caption(context),
@@ -582,50 +571,6 @@ class _TasksPageState extends State<TasksPage>
               ],
             ],
           ),
-          const SizedBox(height: AppSpacing.s),
-          // 排序是「组内怎么排」，与上面的筛选是两件事，因此单独一行、
-          // 前面带一个「排序」提示——混在筛选胶囊里用户会以为又是一条筛选。
-          _chipRow(
-            <Widget>[
-              Padding(
-                padding: const EdgeInsets.only(right: AppSpacing.xs),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Icon(Icons.swap_vert_rounded,
-                        size: 15, color: palette.textHint),
-                    const SizedBox(width: 4),
-                    Text('排序', style: AppTypography.caption(context)),
-                  ],
-                ),
-              ),
-              for (final TaskSort sort in TaskSort.values) ...<Widget>[
-                AppFilterChip(
-                  label: sort.label,
-                  selected: _sort == sort,
-                  onTap: () => setState(() => _sort = sort),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: AppSpacing.s),
-          _chipRow(
-            <Widget>[
-              AppFilterChip(
-                label: '全部分类',
-                selected: _category == null,
-                onTap: () => setState(() => _category = null),
-              ),
-              for (final TaskCategory category
-                  in TaskCategory.values) ...<Widget>[
-                AppFilterChip(
-                  label: category.label,
-                  selected: _category == category,
-                  onTap: () => setState(() => _category = category),
-                ),
-              ],
-            ],
-          ),
           const SizedBox(height: AppSpacing.sectionGap),
           if (showEmpty)
             EmptyState(
@@ -637,7 +582,6 @@ class _TasksPageState extends State<TasksPage>
               actionLabel: '清除筛选条件',
               onAction: () => setState(() {
                 _filter = TaskFilter.all;
-                _category = null;
                 _query = '';
                 _searchController.clear();
               }),
@@ -774,49 +718,26 @@ class _TasksPageState extends State<TasksPage>
     return groups;
   }
 
-  /// 组内排序。
+  /// 组内排序：按截止时间升序，没有截止时间的排最后。
   ///
-  /// 按截止时间时，**没有截止时间的任务永远排在后面**：它们没有"到点"的概念，
+  /// 没有截止时间的任务**永远排在后面**：它们没有"到点"的概念，
   /// 插在 08:00 和 09:00 之间会让用户以为它们是今天要做的。
+  /// 同一时刻按标题排，保证顺序稳定——否则新增一条任务就可能让
+  /// 两条同截止时间的卡片互换位置，看起来像列表在乱跳。
   int _compare(TaskItem a, TaskItem b) {
-    switch (_sort) {
-      case TaskSort.due:
-        final DateTime? da = a.dueAt;
-        final DateTime? db = b.dueAt;
-        if (da == null && db == null) {
-          // 都没时间：按优先级兜底，免得顺序随插入顺序乱跳。
-          return b.priority.weight.compareTo(a.priority.weight);
-        }
-        if (da == null) {
-          return 1;
-        }
-        if (db == null) {
-          return -1;
-        }
-        final int byDue = da.compareTo(db);
-        if (byDue != 0) {
-          return byDue;
-        }
-        return b.priority.weight.compareTo(a.priority.weight);
-      case TaskSort.priority:
-        final int byPriority =
-            b.priority.weight.compareTo(a.priority.weight);
-        if (byPriority != 0) {
-          return byPriority;
-        }
-        final DateTime? da = a.dueAt;
-        final DateTime? db = b.dueAt;
-        if (da == null && db == null) {
-          return 0;
-        }
-        if (da == null) {
-          return 1;
-        }
-        if (db == null) {
-          return -1;
-        }
-        return da.compareTo(db);
+    final DateTime? da = a.dueAt;
+    final DateTime? db = b.dueAt;
+    if (da == null && db == null) {
+      return a.title.compareTo(b.title);
     }
+    if (da == null) {
+      return 1;
+    }
+    if (db == null) {
+      return -1;
+    }
+    final int byDue = da.compareTo(db);
+    return byDue != 0 ? byDue : a.title.compareTo(b.title);
   }
 
   /// 找出某个任务在分组里的落点（哪一组、第几个、后面跟着谁）。

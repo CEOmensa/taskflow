@@ -5,6 +5,7 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/design_system/components/filter_chip.dart';
+import 'package:taskflow/features/inbox/presentation/inbox_page.dart';
 import 'package:taskflow/features/inbox/presentation/widgets/convert_to_task_sheet.dart';
 import 'package:taskflow/features/inbox/presentation/widgets/inbox_message_card.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
@@ -64,7 +65,7 @@ void main() {
   /// 面板比测试视口高，`ensureVisible` 会一路冒泡到页面列表、把它滚下去，
   /// 顶部的筛选标签因此被懒加载回收。每次要读标签或找靠前的卡片之前都先归位。
   Future<void> scrollListToTop(WidgetTester tester) async {
-    await tester.drag(find.byType(Scrollable).first, const Offset(0, 2400));
+    await tester.drag(pageScrollableOf(InboxPage), const Offset(0, 2400));
     await settle(tester);
   }
 
@@ -85,7 +86,7 @@ void main() {
     await tester.scrollUntilVisible(
       cardOf(summary),
       200,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(InboxPage),
     );
     await settle(tester);
     await tester.ensureVisible(cardOf(summary));

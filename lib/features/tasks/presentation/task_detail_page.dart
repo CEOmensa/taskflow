@@ -164,16 +164,6 @@ class _TaskDetailPageState extends State<TaskDetailPage>
                   runSpacing: AppSpacing.s,
                   children: <Widget>[
                     StatusTag(
-                      label: task.categoryLabel,
-                      tone: StatusTone.brand,
-                    ),
-                    StatusTag(
-                      label: task.priorityLabel,
-                      tone: task.priority == TaskPriority.high
-                          ? StatusTone.danger
-                          : StatusTone.warning,
-                    ),
-                    StatusTag(
                       label: status == TaskStatus.overdue
                           ? '已逾期'
                           : status == TaskStatus.completed
@@ -196,15 +186,18 @@ class _TaskDetailPageState extends State<TaskDetailPage>
                   '截止时间',
                   task.dueLabelAt(now),
                 ),
-                // 没设耗时时整行不出现：摆一行「预计耗时：未设置」只会让
-                // 详情页更长，用户也没法从这里改。
-                if (task.durationLabel != null)
-                  _infoRow(
-                    context,
-                    Icons.timelapse_rounded,
-                    '预计耗时',
-                    task.durationLabel!,
-                  ),
+                // 没设耗时时**如实写「未设置」**，不要整行藏掉。
+                //
+                // 藏掉会让「没设」和「这个字段不存在」看起来一样，也跟紧邻的
+                // 备注行（空着写「暂无备注」）自相矛盾。V2.5 把耗时改成可自定义
+                // 之后，不填是完全合法的状态，详情页应当把它作为一个状态说出来，
+                // 而不是沉默——但绝不许拿 60 分钟之类的默认值顶上。
+                _infoRow(
+                  context,
+                  Icons.timelapse_rounded,
+                  '预计耗时',
+                  task.durationLabel ?? '未设置预计耗时',
+                ),
                 _infoRow(
                   context,
                   Icons.notes_rounded,

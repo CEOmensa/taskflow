@@ -155,9 +155,10 @@ AppBottomSheet / EmptyState / PrimaryButton` 等都在 **≥3 个页面**使用�
 修改 `colors.dart` 的 `brand` 或 `AppRadius.card`，上述页面与组件会一起变化。
 
 `TaskCard` 与 `EventCard` 是业务型组件，只用于对应页面；但两者内部都复用
-`AppCard + StatusTag`，因此依然受设计系统统一控制。首页"重要事项"用私有
-`HighlightList` 而不是 `TaskCard`，因为两者的信息结构不同（前者是紧凑提醒条），
-强行复用反而会损害信息层次。
+`AppCard + StatusTag`，因此依然受设计系统统一控制。首页的「重点与今日安排」
+用 `FocusSection`（一行一件事的紧凑行）而不是 `TaskCard`：任务卡一屏只放得下
+四五条，而这一块要同时装下逾期任务、今天的安排和未来三天的日程，用大卡会让
+「一眼看全」变成「一路往下翻」（V2.5 变更，见 10.1）。
 
 > **`TaskCard` 只画圆环，不管「勾完之后卡片去哪」**（第十三轮）。勾选的三段动效
 > （原地停留 → 收起 → 归入已完成）由任务页控制：页面持有停留卡片、负责分组与
@@ -242,13 +243,14 @@ dangerous})`，所以圆角、内边距、图标尺寸只有一份定义。
 | 组件 | 说明 |
 |---|---|
 | `TodayProgressCard` | 进度环 + 「已完成 x / 总 y 项」+ 逾期小字。全部完成时环变成功绿 |
-| `HighlightRail` | 重要事项**横向**卡片（宽 208dp），左侧 3dp 状态色条 + 标签 + 标题 + 时间 |
+| `FocusSection` | 「重点与今日安排」：一组紧凑行，内部按已逾期 / 今日 / 即将到来分段（V2.5 起替代 `HighlightRail` + `TodayTimeline` + 首页待办列表） |
 | `InboxStatCard` | 待处理消息：未处理 / 已转化 / 已归档**三个独立口径**，点整卡跳消息 Tab 并带「未处理」筛选 |
 | `QuickActionsPanel` | 快捷操作宫格，字号 > 1.2 倍时自动从 4 列变 2 列 |
 
-> `HighlightRail` 的卡片高度是**跟随系统字体缩放**算出来的（基数 126，
-> `(126 * (1 + (scale - 1) * 0.6)).clamp(126, 190)`）。写死会在 1.35 倍字体下
-> 报 `RenderFlex overflowed by 9.0 pixels`——这是实测出来的数字，不是估的。
+> `FocusSection` 每行 48dp 高（WCAG 2.5.5 触控下限），左边固定 24dp 槽位：
+> 任务画勾选圆环、事件画类型圆点，两种占同宽，标题才在同一条竖线上。
+> 状态标签包在 `Flexible` 里：320dp + 1.35 倍字体下「学习计划 · 待确认」会截断成
+> 「学习计划 · 待…」，但整行不会溢出报红。
 
 ### 5.5 我的页面两个组件
 
@@ -268,7 +270,7 @@ dangerous})`，所以圆角、内边距、图标尺寸只有一份定义。
 
 | 文件 | 说明 |
 |---|---|
-| `quick_add_sheet.dart` | 面板本体。一句话输入 + 手动表单（日期/时间/优先级/分类/预计耗时/备注/类型） |
+| `quick_add_sheet.dart` | 面板本体。一句话输入 + 手动表单（日期/时间/预计耗时（小时+分钟，可留空）/备注/类型）；V2.5 起没有优先级与分类 |
 | `quick_add_fab.dart` | 右下角 FAB + **顶层函数 `openQuickAdd(context)`** |
 
 `openQuickAdd` 是顶层函数而不是 FAB 的私有方法：入口有三个（FAB、概览页快捷操作宫格、
@@ -285,7 +287,7 @@ dangerous})`，所以圆角、内边距、图标尺寸只有一份定义。
 |---|---|---|---|
 | `AppSearchField` | `design_system/components/app_search_field.dart` | 任务页、消息页 | 之前两处各写一个「带放大镜的输入框」，图标大小、清空按钮、提示语都不一样 |
 | `TimeGridBackdrop` | `calendar/presentation/widgets/time_grid.dart` | 周视图、日视图 | 两个视图各画一遍网格必然对不齐（56dp vs 60dp 那种） |
-| `TimeBlock` | 同上 | 周视图、日视图 | 块高、拖动吸附、虚线边框（AI 建议）全在这里 |
+| `TimeBlock` | 同上 | 周视图、日视图 | 块高、长按拖动、吸附、虚线边框（AI 建议）全在这里；手势契约见 §6.3 |
 | `DayDetailSheet` | `calendar/.../day_detail_sheet.dart` | 日历月视图 | 点日期弹出当日详情，按类型分组 |
 | `showEventDetailSheet` | `calendar/.../event_detail_sheet.dart` | 日历、概览「今日学习安排」 | 两处点开的本来就是同一件事，面板各写一份迟早不一致 |
 
@@ -321,6 +323,41 @@ TimelineMetrics.minutesAt(px)   // 像素 → 分钟，自动吸附 15 分钟
 `TimeBlock` 返回的是 `Positioned`，**必须**是 `Stack` 的直接子级。想给它套
 `Align`/`FractionallySizedBox` 做分栏会在运行期报 `Incorrect use of ParentDataWidget`，
 分栏请用 `LayoutBuilder` 量出列宽后把 `left` / `width` 算成像素传进来。
+
+### 6.3 `TimeBlock` 的手势契约（V2.6 起：长按才拖）
+
+| 用户动作 | 谁接住 | 结果 |
+|---|---|---|
+| 点一下 | `onTap` | 打开事件详情，时间不变 |
+| 长按 500ms | `onLongPressStart` | 抖动 220ms + 触觉，进入 `_armed` |
+| 按住并移动 | `onLongPressMoveUpdate` | 块跟手，块内实时显示**吸附后的目标时间** |
+| 松手 | `onLongPressEnd` | 提交；目标 == 原值时不提交 |
+| 竖直滑动 | 页面 `ListView` | 页面滚动，块不动 |
+| 水平滑动 | 页面 `_withHorizontalSwipe` | 换月 / 换周 / 换日 |
+
+四条容易踩的实现约束：
+
+1. **只有真能拖时才挂长按识别器**（`onLongPressStart: _canDrag ? ... : null`）。
+   挂上了即使 `_arm()` 里 return，长按也会赢下手势竞技场，
+   用户在已完成 / 全天块上按住想滚动页面就滚不动了。
+2. **系统中断走 `Listener.onPointerCancel`**。`LongPressGestureRecognizer`
+   在已经识别成功后再被取消，**不会**回调 `onLongPressEnd`；不复位的话块会
+   「歪在半空」。正常松手走的是 `PointerUp`，两条路互斥、不会重复触发。
+3. **`_armed` 不会自己退回 false**。抖动播完就退回，等于让用户重新长按一次，
+   与「长按和拖动是一套连续操作」相违。
+4. **块的 `key` 不能省**。看板在拖动开始时把这块排到 `Stack` 最后（提高层级），
+   没有 `ValueKey(event.id)` 的话 Flutter 按位置匹配 Element，
+   `_armed` / `_dragPx` 会串到别的块上——表现为「拖着 A，B 在动」。
+
+`_targetStart` 的边界：上界是 `24:00 - 时长 - 1 分钟`。差这 1 分钟是因为
+`ClockLabel.of(1440)` 会回绕成 `00:00`，而 `durationMinutes` 又按
+「结束早于开始 → 退回 30 分钟」处理，块的高度和位置会一起乱掉。
+下界是 06:00（时间轴起点）；两者相等时用 `math.max` 兜住，
+避免 `clamp(lower, upper)` 在「时长超过 18 小时」的异常数据上抛异常。
+
+**拖动不跨日期**：只改当天的时刻，块永远留在原来那一列。跨天请用任务详情
+里的日期控件——在时间轴上把块拖到「明天」需要另一套视觉（跨列预览），
+本版没做，也不假装做了。
 
 ---
 
@@ -453,13 +490,14 @@ task.durationLabel            // 上面三者的 getter 封装
 详情页「预计耗时」行。以前面板写「1.5 小时」、卡片什么都不写——同一个数两种说法，
 用户会怀疑哪个是真的。
 
-`TaskCard` 时间行是**三段拼接**，靠 `Text` 的 `ellipsis` 在放不下时先吃掉末尾：
+`TaskCard` 时间行靠 `Text` 的 `ellipsis` 在放不下时先吃掉末尾。
+**V2.5 起这一段只有两段**（优先级已移除，`priorityLabel` 也删了）：
 
 ```dart
-[task.dueLabelAt(now), task.priorityLabel, if (task.durationLabel != null) '预计 ${task.durationLabel}']
+[task.dueLabelAt(now), if (task.durationLabel != null) '预计 ${task.durationLabel}'].join(' · ')
 ```
 
-顺序刻意：「什么时候交、多急」比「要花多久」更不能丢。这与周视图「块内先省时间、
+顺序刻意：「什么时候交」比「要花多久」更不能丢。这与周视图「块内先省时间、
 再省标题」是同一套分级逻辑（决策 30）。
 
 ---
@@ -488,6 +526,10 @@ QuickAddSheet.show(
 `QuickAddResult.durationMinutes` 因此从 `int` 改成 `int?`：新建时面板默认选中
 1 小时（不为空），编辑时可以取消（为空）。调用方 `_addCalendarEvent` 用
 `result.durationMinutes ?? 60` 兜底——考试 / 个人安排没有「取消耗时」这条路。
+
+> **V2.5 起这段已被取代**：「默认 1 小时」和「`?? 60` 兜底」都删了。
+> 现在新建默认 `null`（= 未设置），考试 / 个人安排也不再有 60 分钟的默认值；
+> 详见 §10.5。
 
 ### 9.2 `openEditTask()`：写回的入口
 
@@ -529,3 +571,92 @@ else → 退回任务列表
 编辑功能已经做了一半。
 
 现在全项目只有一处任务表单：`QuickAddSheet`（新建）+ `editingTask`（编辑）。
+
+---
+
+## 十、V2.5 变更：三块合一 + 分类优先级退场
+
+### 10.1 `FocusSection` 取代 `HighlightRail` / `TodayTimeline` / 首页待办列表
+
+`features/dashboard/presentation/widgets/focus_section.dart`
+
+概览页原来有三块：「重要事项」横向大卡、「今日学习安排」横向时间轴、「今日待办」
+竖向大卡。三块回答的是同一个问题——「我现在该干什么」，却各占近一屏、各有一套
+筛选，于是同一条任务可能同时出现在「重要事项」和「今日待办」里，任务与它派生出的
+日历事件也会各出现一次。
+
+现在合成一块：`SectionHeader('重点与今日安排') + FocusSection`。
+
+```dart
+FocusSection(
+  entries: snapshot.focusEntries,   // 已按 逾期 → 今日 → 即将到来 排好序
+  onTap: _openFocusEntry,           // 任务 → 详情页；事件 → 事件面板
+  onToggle: (FocusEntry e) { ... }, // 只有 canToggle 的行有圆环
+)
+```
+
+**分组、去重、排序全在 `DashboardMockData.focusEntriesFor()` 里算完**，组件只负责
+画和回调。三个不变量因此只有一处实现：
+
+1. 一条内容只落进一个组（逾期优先于今日，不会两边都出现）；
+2. 任务派生事件（`sourceTaskId != null`）一律跳过，由任务那条代表它；
+3. 去重**只认 `sourceTaskId` 这条真实关联，不按标题合并**——「线性代数期中考复习」
+   这个任务和同名的学习计划是两件事，按名字合并会吞掉用户真正要做的准备。
+
+`dashboard_focus_test.dart` 对这三条各有断言，其中「同名两条都在」是反向断言。
+
+### 10.2 `KeepAlivePage`：PageView 里切走不销毁
+
+`features/workbench/presentation/widgets/keep_alive_page.dart`
+
+工作台 V2.5 起用 `PageView` 支持左右滑动切 Tab。`PageView` 默认会回收滑出视口的
+页面，搜索词、筛选、滚动位置都会丢；包一层 `AutomaticKeepAliveClientMixin` 之后
+切走不销毁，滑回来还在原处（`workbench_swipe_test.dart` 有断言）。
+
+> 副作用要记住：三个页面都会一直留在树里，**测试里 `find.byType(Scrollable).first`
+> 拿到的是 PageView 自己**（它排在所有页面之前），拖它只会左右翻页。要取某个页面
+> 自己的列表，用 `test/support/workbench_nav.dart` 的 `pageScrollableOf(Page)`。
+
+### 10.3 退役：`HighlightRail` / `TodayTimeline` / `DashboardHighlight`
+
+三个文件已删除。`DashboardHighlight` 的 `taskId` / `eventId` 两个外键设计被
+`FocusEntry` 继承（字段名不变），页面上的点击分支也照搬，没有回退。
+
+### 10.4 `TaskCard` / `TaskDetailPage`：优先级与分类标签全部移除
+
+V2.5 起卡片上没有左侧 3px 优先级色条、没有「高优先级」文案、没有分类标签；
+详情页只剩「状态」一个标签。`TaskItem.priority` / `TaskItem.category` 字段仍在，
+只是没有任何界面读它们（原因见 `docs/design_decisions.md` 决策 41）。
+
+### 10.5 耗时：`null` 是一个正式取值，不是「还没填」
+
+`durationMinutes` 现在只有两种状态，没有「默认值」这一档：
+
+| 值 | 面板折叠行 | 卡片时间行 | 详情页 |
+|---|---|---|---|
+| `null` | 「未设置预计耗时」+「设置」 | 不出现「预计 …」 | 「未设置预计耗时」 |
+| `45` | 「45 分钟」+「清空」+「修改」 | 「… · 预计 45 分钟」 | 「45 分钟」 |
+
+三个细节：
+
+1. **日历只认这个字段**：`null` 时 `startLabel` 取截止时刻、`endLabel` 留空
+   （不编造时长）；有值时按「截止 − 耗时」反推起点。
+2. **折叠行有「清空」**（只有已设耗时时出现），一步回到未设置；
+   展开态里那个按钮叫「不设耗时」，因为它紧挨着确定 / 取消，写「清空」会被
+   理解成「清空刚输入的数字」。
+3. **与截止行的「清空」同名是已知代价**：两行各有 `截止` / `预计耗时` 小标题，
+   测试用「按行取按钮」（`duration_custom_test` 的 `durationRow()`）而不是
+   `find.text('清空')`，否则会命中两个。
+
+### 10.6 `FocusSection` 的完成语义：勾掉就走
+
+`FocusSection` 只显示**未完成**的事，因此：
+
+- 行内圆环只有「空心圈」一种样子——不存在「勾上之后」的状态（`FocusStatus.completed`
+  与 `FocusEntry.isCompleted` 已随之删除）；
+- 勾掉之后该行立刻从板块消失，靠页面底部的 `AppFeedback`（「已标记完成 · 演示数据不保存
+  + 撤销」）承担反馈；
+- 所以 `onToggle` 的回调方**必须**给可见反馈，否则用户会觉得「点没了、也不知道点中了什么」。
+
+`dashboard_focus_test.dart` 用两条用例守着：已完成的两条种子任务不出现；
+勾选后「写回 store + 行消失 + 出现带撤销的提示」三件事同时成立。

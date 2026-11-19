@@ -28,3 +28,16 @@ Future<void> openWorkbenchTab(WidgetTester tester, String label) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 400));
 }
+
+/// 某个页面**自己**的纵向滚动区。
+///
+/// 为什么不能再用 `find.byType(Scrollable).first`：V2.5 起工作台用
+/// [PageView] 承载三个 Tab，PageView 自己就是一个 `Scrollable`，而且排在
+/// 所有页面之前；三个页面又都保活，切走的页面仍留在树里。于是 `.first`
+/// 拿到的是**页面容器**——拖它只会左右翻页，纵向滚动永远不生效，
+/// `scrollUntilVisible` 会一直转圈直到超时报「No element」。
+///
+/// 用法：`scrollable: pageScrollableOf(InboxPage)`
+Finder pageScrollableOf(Type page) => find
+    .descendant(of: find.byType(page), matching: find.byType(Scrollable))
+    .first;

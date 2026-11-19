@@ -58,6 +58,19 @@ class InboxMessage {
   final MessageOrigin origin;
   final String summary;
   final String detail;
+
+  /// 原文正文。
+  ///
+  /// 消息详情只显示这一份，**不再显示 [summary]**（V2.5，真机反馈第 1 条）：
+  /// 摘要只是列表卡片上的短标题，详情里再出现一次等于同一句话说两遍。
+  ///
+  /// `detail` 这个名字是历史包袱（曾经用来区别于「摘要」），语义上它就是
+  /// 原文；保留字段名是为了不动搜索、转任务面板与种子数据，对外统一用
+  /// [rawText] 读。
+  String get rawText => detail.trim();
+
+  /// 是否有原文。为空时详情显示「暂无原文」，**绝不拿 [summary] 顶替**。
+  bool get hasRawText => rawText.isNotEmpty;
   final DateTime receivedAt;
   final MessageStatus status;
   final bool convertedToTask;

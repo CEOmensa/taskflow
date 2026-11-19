@@ -81,7 +81,7 @@ void main() {
       );
       expect(snapshot.todayEventCount, greaterThan(0));
       expect(snapshot.todayCompleted, greaterThanOrEqualTo(1));
-      expect(snapshot.highlights, isNotEmpty);
+      expect(snapshot.focusEntries, isNotEmpty);
     });
   });
 

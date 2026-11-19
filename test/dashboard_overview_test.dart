@@ -7,21 +7,26 @@ import 'package:taskflow/design_system/components/app_card.dart';
 import 'package:taskflow/design_system/components/progress_ring.dart';
 import 'package:taskflow/design_system/components/task_card.dart';
 import 'package:taskflow/app/app_theme.dart';
-import 'package:taskflow/features/dashboard/presentation/widgets/highlight_rail.dart';
+import 'package:taskflow/features/dashboard/presentation/dashboard_page.dart';
+import 'package:taskflow/features/dashboard/presentation/widgets/focus_section.dart';
 import 'package:taskflow/features/dashboard/presentation/widgets/inbox_stat_card.dart';
 import 'package:taskflow/features/dashboard/presentation/widgets/quick_actions_panel.dart';
 import 'package:taskflow/features/dashboard/presentation/widgets/today_progress_card.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/quick_add/presentation/quick_add_sheet.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
-import 'package:taskflow/shared/models/dashboard_highlight.dart';
+import 'package:taskflow/shared/models/focus_entry.dart';
 import 'package:taskflow/shared/models/inbox_filter.dart';
 import 'support/workbench_nav.dart';
 
 /// 工作台 · 概览页（策划案 2.1 / 三）。
 ///
-/// 策划案给的六部分必须**全部到位且顺序正确**：
-/// 问候区 → 今日任务进度环 → 重要事项 → 待处理消息 → 今日学习安排 → 快捷操作。
+/// 各区块必须**全部到位且顺序正确**：
+/// 问候区 → 今日任务进度环 → 今日概览统计 → 重点与今日安排 → 待处理消息 → 快捷操作。
+///
+/// V2.5 把「重要事项 / 今日学习安排 / 今日待办」三块并成了「重点与今日安排」，
+/// 合并规则本身（分组、去重、排序）在 `dashboard_focus_test.dart` 里验；
+/// 这里只验页面结构与跨页契约。
 ///
 /// 另外验证三个跨页契约：
 /// - 进度环比例来自与任务页同一份数据（勾完一条，环跟着涨）；
@@ -56,7 +61,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('六部分齐全，且自上而下顺序正确', (WidgetTester tester) async {
+  testWidgets('各区块齐全，且自上而下顺序正确', (WidgetTester tester) async {
     await openDashboard(tester);
 
     // ① 问候区（大标题 + 日期小字）。固定 09:30，落在「早上好」这一档。
@@ -67,26 +72,28 @@ void main() {
     expect(find.byType(TodayProgressCard), findsOneWidget);
     expect(find.byType(ProgressRing), findsWidgets);
 
-    // ③ 重要事项横向卡片
-    expect(find.text('重要事项'), findsOneWidget);
-    expect(find.byType(HighlightRail), findsOneWidget);
+    // ③ 今日概览统计条（原始计数，和进度环的比例不重复）
+    expect(find.text('今日概览'), findsOneWidget);
 
-    // ④ 待处理消息统计
+    // ④ 重点与今日安排（V2.5 由三块合并）
+    expect(find.text('重点与今日安排'), findsOneWidget);
+    expect(find.byType(FocusSection), findsOneWidget);
+
+    // ⑤ 待处理消息统计
     expect(find.byType(InboxStatCard), findsOneWidget);
-
-    // ⑤ 今日学习安排
-    expect(find.text('今日学习安排'), findsOneWidget);
 
     // ⑥ 快捷操作
     expect(find.text('快捷操作'), findsOneWidget);
     expect(find.byType(QuickActionsPanel), findsOneWidget);
 
-    // 顺序：进度环 → 重要事项 → 消息统计
+    // 顺序：进度环 → 重点与今日安排 → 消息统计 → 快捷操作
     final double ringY = tester.getTopLeft(find.byType(TodayProgressCard)).dy;
-    final double highlightY = tester.getTopLeft(find.byType(HighlightRail)).dy;
+    final double focusY = tester.getTopLeft(find.byType(FocusSection)).dy;
     final double inboxY = tester.getTopLeft(find.byType(InboxStatCard)).dy;
-    expect(ringY, lessThan(highlightY), reason: '进度环应在重要事项之上');
-    expect(highlightY, lessThan(inboxY), reason: '重要事项应在消息统计之上');
+    final double quickY = tester.getTopLeft(find.byType(QuickActionsPanel)).dy;
+    expect(ringY, lessThan(focusY), reason: '进度环应在重点与今日安排之上');
+    expect(focusY, lessThan(inboxY), reason: '重点与今日安排应在消息统计之上');
+    expect(inboxY, lessThan(quickY), reason: '消息统计应在快捷操作之上');
   });
 
   testWidgets('进度环与任务页同一份数据：勾完一条，比例上升',
@@ -188,7 +195,7 @@ void main() {
     await tester.scrollUntilVisible(
       find.byType(QuickActionsPanel),
       300,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(DashboardPage),
     );
     await tester.pumpAndSettle();
 
@@ -212,7 +219,7 @@ void main() {
     await tester.scrollUntilVisible(
       find.byType(QuickActionsPanel),
       300,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(DashboardPage),
     );
     await tester.pumpAndSettle();
 
@@ -233,7 +240,7 @@ void main() {
     await tester.scrollUntilVisible(
       find.byType(QuickActionsPanel),
       300,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(DashboardPage),
     );
     await tester.pumpAndSettle();
 
@@ -255,7 +262,7 @@ void main() {
     await tester.scrollUntilVisible(
       find.byType(QuickActionsPanel),
       300,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(DashboardPage),
     );
     await tester.pumpAndSettle();
 
@@ -279,7 +286,7 @@ void main() {
     await tester.scrollUntilVisible(
       find.byType(QuickActionsPanel),
       300,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(DashboardPage),
     );
     await tester.pumpAndSettle();
 
@@ -292,7 +299,8 @@ void main() {
     expect(find.textContaining('$pending 条'), findsWidgets);
   });
 
-  testWidgets('重要事项为空时给一句说明，不留空白', (WidgetTester tester) async {
+  testWidgets('重点与今日安排为空时给一句说明，不留空白',
+      (WidgetTester tester) async {
     // 直接单测组件空态：真实页面里今天必有事件，构造为空更直接。
     await tester.pumpWidget(
       MaterialApp(
@@ -300,9 +308,10 @@ void main() {
         home: Scaffold(
           body: Padding(
             padding: const EdgeInsets.all(20),
-            child: HighlightRail(
-              highlights: const <DashboardHighlight>[],
+            child: FocusSection(
+              entries: const <FocusEntry>[],
               onTap: (_) {},
+              onToggle: (_) {},
             ),
           ),
         ),
@@ -310,7 +319,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('今天没有需要特别关注的事项'), findsOneWidget);
+    expect(find.text('眼下没有要赶的事'), findsOneWidget);
     expect(find.byType(AppCard), findsOneWidget);
   });
 }

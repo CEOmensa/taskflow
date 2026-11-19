@@ -6,6 +6,7 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/design_system/components/task_card.dart';
+import 'package:taskflow/features/dashboard/presentation/dashboard_page.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'support/workbench_nav.dart';
 
@@ -73,7 +74,7 @@ void main() {
     await tester.scrollUntilVisible(
       find.textContaining('项待完成'),
       320,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(DashboardPage),
       maxScrolls: 30,
     );
     await tester.pump();

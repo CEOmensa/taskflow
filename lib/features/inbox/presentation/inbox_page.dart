@@ -191,11 +191,25 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          // 一律显示列表里的最新对象：归档 / 转化之后原文一字不改，
-          // 变的只有下面这行处理结果。
-          Text(latest.summary, style: AppTypography.cardTitle(context)),
-          const SizedBox(height: AppSpacing.m),
-          Text(latest.detail, style: AppTypography.body(context)),
+          // 只显示原文。列表卡片上的 summary 是给「扫一眼」用的短标题，
+          // 详情里再放一遍等于同一句话说两次；原文缺失时如实写「暂无原文」，
+          // 也不能拿摘要冒充（V2.5，真机反馈第 1 条）。
+          Text(
+            '原文',
+            style: AppTypography.overline(context).copyWith(letterSpacing: 0),
+          ),
+          const SizedBox(height: AppSpacing.s),
+          if (latest.hasRawText)
+            SelectableText(
+              latest.rawText,
+              style: AppTypography.body(context),
+            )
+          else
+            Text(
+              '暂无原文',
+              style: AppTypography.body(context)
+                  .copyWith(color: palette.textHint),
+            ),
           const SizedBox(height: AppSpacing.l),
           // 完整来源（应用 / 类型 / 群名 / 发送人）。
           // 卡片上被省略号截掉的长群名在这里换行显示全，缺字段如实写「未知」。
@@ -205,24 +219,27 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
           ),
           const SizedBox(height: AppSpacing.s),
           MessageOriginBlock(origin: latest.origin),
-          // 处理过的消息把结果说清楚，用户不用猜「这条还在不在待办里」。
-          if (converted) ...<Widget>[
-            const SizedBox(height: AppSpacing.m),
-            _StatusLine(
-              icon: Icons.task_alt_rounded,
-              color: palette.brandInk,
-              text: linked == null
-                  ? '已转化为任务（演示数据，未关联具体任务）'
-                  : '已转化为任务「${linked.title}」',
-            ),
-          ] else if (archived) ...<Widget>[
-            const SizedBox(height: AppSpacing.m),
-            _StatusLine(
-              icon: Icons.inventory_2_outlined,
-              color: palette.successInk,
-              text: '已归档，未创建任务',
-            ),
-          ],
+          // 处理状态恒定出现：三种情况都写清楚，用户不用猜「这条还在不在待办里」。
+          //
+          // V2.5 之前这行只在「已转化 / 已归档」时才出现，待处理的消息整块是空的，
+          // 看上去像「没有这个字段」。真机反馈第 1 条明确要求详情里保留处理状态，
+          // 所以改成三种状态都有一行，措辞与卡片上的状态标签口径一致。
+          const SizedBox(height: AppSpacing.m),
+          _StatusLine(
+            icon: converted
+                ? Icons.task_alt_rounded
+                : (archived
+                    ? Icons.inventory_2_outlined
+                    : Icons.radio_button_unchecked_rounded),
+            color: converted
+                ? palette.brandInk
+                : (archived ? palette.successInk : palette.textSecondary),
+            text: converted
+                ? (linked == null
+                    ? '已转化为任务（演示数据，未关联具体任务）'
+                    : '已转化为任务「${linked.title}」')
+                : (archived ? '已归档，未创建任务' : '待处理（未转化、未归档）'),
+          ),
           const SizedBox(height: AppSpacing.l),
           Row(
             children: <Widget>[
@@ -409,7 +426,6 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
         title: name,
         dueAt: draft.dueAt,
         dueHasTime: draft.dueHasTime,
-        priority: TaskPriority.medium,
         category: ConvertToTaskSheet.guessCategory(message),
         // 来源**整块**传过去（不是把应用名抄进备注）：
         // 任务卡片和详情读的就是消息上这一份 `MessageOrigin`，

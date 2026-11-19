@@ -32,7 +32,6 @@ enum QuickAddKind {
 class QuickAddResult {
   const QuickAddResult({
     required this.title,
-    required this.priority,
     required this.category,
     this.durationMinutes,
     required this.kind,
@@ -42,7 +41,13 @@ class QuickAddResult {
   });
 
   final String title;
-  final TaskPriority priority;
+
+  /// 分类仍会被写入任务（只存数据、界面不再展示，V2.5 起）。
+  ///
+  /// 面板里已经没有「任务分类」选项，这个值由类型与关键词识别自动决定：
+  /// 任务 → 个人计划，考试 → 考试复习，识别到「作业 / 复习 / 实验」时按
+  /// [_QuickAddSheetState._guessCategory] 归类。保留它是为了旧数据与将来的
+  /// 分类视图，不是为了给用户看。
   final TaskCategory category;
 
   /// 预计耗时（分钟），可空。
@@ -169,7 +174,6 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
     text: _editing?.note ?? '',
   );
 
-  late TaskPriority _priority = _editing?.priority ?? TaskPriority.medium;
   late TaskCategory _category = _editing?.category ?? switch (widget.initialKind) {
     QuickAddKind.task => TaskCategory.personal,
     QuickAddKind.exam => TaskCategory.examReview,
@@ -177,12 +181,21 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
   };
   late QuickAddKind _kind = widget.initialKind;
 
-  /// 预计耗时（分钟）。
+  /// 预计耗时（分钟）。**新建与编辑都默认为空**（V2.5）。
   ///
-  /// 新建时默认 1 小时（面板上写着「默认 1 小时」）；**编辑时可以为空**——
-  /// 原任务本来就没设耗时，保存后不该凭空多出一个「1 小时」。
-  late int? _duration =
-      _editing != null ? _editing!.durationMinutes : 60;
+  /// 以前新建默认 60 分钟——用户没填，任务却带着「预计 1 小时」进日历，
+  /// 等于系统替他做了一个他没做过的决定。现在未填写就是 `null`：
+  /// 卡片不显示耗时、日历只标截止点，绝不偷偷写入固定时长。
+  late int? _duration = _editing?.durationMinutes;
+
+  /// 是否展开了「小时 + 分钟」输入。
+  bool _editingDuration = false;
+
+  /// 耗时输入的错误提示；同一时刻只显示一条，不把两个输入框各自撑高。
+  String? _durationError;
+
+  late final TextEditingController _hoursController = TextEditingController();
+  late final TextEditingController _minutesController = TextEditingController();
 
   late DateTime? _dueAt = _editing?.dueAt;
   late bool _dueHasTime = _editing?.dueHasTime ?? true;
@@ -196,7 +209,89 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
   void dispose() {
     _text.dispose();
     _note.dispose();
+    _hoursController.dispose();
+    _minutesController.dispose();
     super.dispose();
+  }
+
+  /// 展开耗时输入，并用当前值预填（没有值就留空）。
+  void _startDurationEdit() {
+    final int? current = _duration;
+    _hoursController.text = current == null ? '' : '${current ~/ 60}';
+    _minutesController.text = current == null ? '' : '${current % 60}';
+    setState(() {
+      _editingDuration = true;
+      _durationError = null;
+    });
+  }
+
+  /// 收起输入但**不改**已保存的耗时。用户的「取消」就是取消。
+  void _cancelDurationEdit() {
+    setState(() {
+      _editingDuration = false;
+      _durationError = null;
+    });
+  }
+
+  /// 清空耗时：真的是「未设置」，不是回到某个默认值。
+  void _clearDuration() {
+    _hoursController.clear();
+    _minutesController.clear();
+    setState(() {
+      _duration = null;
+      _editingDuration = false;
+      _durationError = null;
+    });
+  }
+
+  /// 校验并提交耗时输入。返回是否成功。
+  ///
+  /// 为什么要返回 bool：[_submit] 会在用户没点「确定」就直接提交时先调它，
+  /// 校验不过就**不能保存任务**——否则用户填了 99 小时、界面报错，任务却
+  /// 带着一个他没确认过的耗时进列表，比不填更糟。
+  bool _commitDuration() {
+    final String rawHours = _hoursController.text.trim();
+    final String rawMinutes = _minutesController.text.trim();
+
+    // 两格都空 = 未设置，合法。
+    if (rawHours.isEmpty && rawMinutes.isEmpty) {
+      setState(() {
+        _duration = null;
+        _editingDuration = false;
+        _durationError = null;
+      });
+      return true;
+    }
+
+    final int? hours = int.tryParse(rawHours.isEmpty ? '0' : rawHours);
+    final int? minutes = int.tryParse(rawMinutes.isEmpty ? '0' : rawMinutes);
+    String? error;
+    if (hours == null || minutes == null) {
+      error = '小时和分钟都要填整数';
+    } else if (hours < 0 || minutes < 0) {
+      error = '预计耗时不能是负数';
+    } else if (hours > 12) {
+      error = '预计耗时最多 12 小时';
+    } else if (minutes > 59) {
+      error = '分钟请填 0-59';
+    } else if (hours == 0 && minutes == 0) {
+      // 「不设耗时」只在**已经有耗时**的时候出现（那时才有东西可清）。
+      // 新建任务时屏幕上没有这个按钮，提示就不能指着它说。
+      error = _duration == null
+          ? '至少填 1 分钟；两格都留空就是不设耗时'
+          : '至少填 1 分钟，或点「不设耗时」';
+    }
+    if (error != null) {
+      setState(() => _durationError = error);
+      return false;
+    }
+
+    setState(() {
+      _duration = hours! * 60 + minutes!;
+      _editingDuration = false;
+      _durationError = null;
+    });
+    return true;
   }
 
   void _parse() {
@@ -320,10 +415,14 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
       AppFeedback.message(context, '先填任务名称再保存');
       return;
     }
+    // 耗时输入还开着就先校验：不通过就不保存——否则用户看到报错，
+    // 任务却带着一个他没确认过的值进了列表。
+    if (_editingDuration && !_commitDuration()) {
+      return;
+    }
     Navigator.of(context).pop(
       QuickAddResult(
         title: title,
-        priority: _priority,
         category: _category,
         durationMinutes: _duration,
         kind: _kind,
@@ -449,24 +548,6 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
           const SizedBox(height: AppSpacing.l),
         ],
 
-        if (_kind == QuickAddKind.task) ...<Widget>[
-          _label(context, '任务分类'),
-          const SizedBox(height: AppSpacing.s),
-          Wrap(
-            spacing: AppSpacing.s,
-            runSpacing: AppSpacing.s,
-            children: <Widget>[
-              for (final TaskCategory category in TaskCategory.values)
-                _Choice(
-                  label: category.label,
-                  selected: _category == category,
-                  onTap: () => setState(() => _category = category),
-                ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.l),
-        ],
-
         _label(context, '截止'),
         const SizedBox(height: AppSpacing.s),
         Wrap(
@@ -500,50 +581,121 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
         ),
         const SizedBox(height: AppSpacing.l),
 
-        _label(context, '优先级'),
-        const SizedBox(height: AppSpacing.s),
-        Wrap(
-          spacing: AppSpacing.s,
-          children: <Widget>[
-            for (final TaskPriority priority in TaskPriority.values)
-              _Choice(
-                label: '${priority.label}优先级',
-                selected: _priority == priority,
-                onTap: () => setState(() => _priority = priority),
-              ),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.l),
-
         _label(context, '预计耗时'),
         const SizedBox(height: AppSpacing.s),
-        Wrap(
-          spacing: AppSpacing.s,
-          children: <Widget>[
-            for (final int minutes in <int>[30, 60, 90, 120])
-              _Choice(
-                label: TaskItem.formatDuration(minutes) ?? '$minutes 分钟',
-                selected: _duration == minutes,
-                // 编辑时再点一次已选中的胶囊＝取消耗时：原任务本来就可能
-                // 没有耗时，不给他留一条退回去的路，他只能把 60 分钟当成
-                // 系统强加的。新建时不这么做，避免一个都没选。
-                onTap: () => setState(() {
-                  if (widget.isEditing && _duration == minutes) {
-                    _duration = null;
-                  } else {
-                    _duration = minutes;
-                  }
-                }),
+        if (_editingDuration) ...<Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: AppTextField(
+                  controller: _hoursController,
+                  hintText: '0',
+                  labelText: '小时',
+                  keyboardType:
+                      const TextInputType.numberWithOptions(signed: true),
+                  textInputAction: TextInputAction.next,
+                ),
               ),
+              const SizedBox(width: AppSpacing.s),
+              Expanded(
+                child: AppTextField(
+                  controller: _minutesController,
+                  hintText: '0',
+                  labelText: '分钟',
+                  keyboardType:
+                      const TextInputType.numberWithOptions(signed: true),
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _commitDuration(),
+                ),
+              ),
+            ],
+          ),
+          if (_durationError != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              _durationError!,
+              style: AppTypography.caption(context)
+                  .copyWith(color: palette.dangerInk),
+            ),
           ],
-        ),
+          const SizedBox(height: AppSpacing.s),
+          Wrap(
+            spacing: AppSpacing.s,
+            runSpacing: AppSpacing.s,
+            children: <Widget>[
+              SecondaryButton(
+                label: '确定',
+                expand: false,
+                height: AppSpacing.smallButtonHeight,
+                onPressed: _commitDuration,
+              ),
+              SecondaryButton(
+                label: '取消',
+                expand: false,
+                height: AppSpacing.smallButtonHeight,
+                onPressed: _cancelDurationEdit,
+              ),
+              if (_duration != null)
+                SecondaryButton(
+                  // 展开态里仍叫「不设耗时」而不叫「清空」：它紧挨着
+                  // 确定 / 取消，写「清空」容易被当成「清空输入框」。
+                  // 折叠行另外有一个「清空」，见下面的注释。
+                  label: '不设耗时',
+                  expand: false,
+                  height: AppSpacing.smallButtonHeight,
+                  onPressed: _clearDuration,
+                ),
+            ],
+          ),
+        ] else ...<Widget>[
+          // 折叠态：当前值 + 可选的「清空」+「设置 / 修改」。
+          //
+          // 「清空」只在**已经设了耗时**时才出现——没设的时候那格写着
+          // 「未设置预计耗时」，再放一个清空按钮等于让人去点一个空操作。
+          //
+          // 这个「清空」与截止时间那一行的「清空」同名，是刻意的：
+          // 两行都各有 `_label` 标题（「截止」/「预计耗时」）在上面，
+          // 位置也隔着好几行，而一步清掉耗时正是需求要的；
+          // 展开态里那个按钮为了避免歧义仍叫「不设耗时」。
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  _duration == null
+                      ? '未设置预计耗时'
+                      : (TaskItem.formatDuration(_duration!) ?? '未设置预计耗时'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.body(context).copyWith(
+                    color: _duration == null
+                        ? palette.textHint
+                        : palette.textPrimary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.s),
+              if (_duration != null) ...<Widget>[
+                SecondaryButton(
+                  label: '清空',
+                  expand: false,
+                  height: AppSpacing.smallButtonHeight,
+                  onPressed: _clearDuration,
+                ),
+                const SizedBox(width: AppSpacing.s),
+              ],
+              SecondaryButton(
+                label: _duration == null ? '设置' : '修改',
+                expand: false,
+                height: AppSpacing.smallButtonHeight,
+                onPressed: _startDurationEdit,
+              ),
+            ],
+          ),
+        ],
         const SizedBox(height: AppSpacing.xs),
         Text(
-          widget.isEditing
-              ? (_duration == null
-                  ? '未设置预计耗时：日历里只标截止时刻，不画时段。'
-                  : '只决定日历里时间块的长度，不参与逾期判断；再点一次可取消。')
-              : '默认 1 小时。它只决定日历里时间块的长度，不参与是否逾期的判断。',
+          '只决定日历里时间块的长度，不参与逾期判断。不填也能保存。',
           style: AppTypography.caption(context),
         ),
         const SizedBox(height: AppSpacing.l),
@@ -562,12 +714,11 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
           spacing: AppSpacing.s,
           runSpacing: AppSpacing.s,
           children: <Widget>[
-            StatusTag(
-              label: _kind == QuickAddKind.task
-                  ? '分类：${_category.label}'
-                  : '类型：${_kind.label}',
-              tone: StatusTone.brand,
-            ),
+            // 任务不再标「分类：个人计划」——V2.5 起分类从界面退役。
+            // 考试 / 个人安排仍要标类型：它决定这条记录写进日历的哪一类，
+            // 是用户能看懂的实质信息，不是内部分类标签。
+            if (_kind != QuickAddKind.task)
+              StatusTag(label: '类型：${_kind.label}', tone: StatusTone.brand),
             const StatusTag(label: '演示数据 · 退出后不保存', tone: StatusTone.neutral),
           ],
         ),

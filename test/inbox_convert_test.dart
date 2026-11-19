@@ -4,6 +4,7 @@ import 'package:taskflow/app/app.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
+import 'package:taskflow/features/inbox/presentation/inbox_page.dart';
 import 'package:taskflow/features/inbox/presentation/widgets/convert_to_task_sheet.dart';
 import 'package:taskflow/features/inbox/presentation/widgets/inbox_message_card.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
@@ -68,7 +69,7 @@ void main() {
       await tester.scrollUntilVisible(
         cardOf(summary),
         200,
-        scrollable: find.byType(Scrollable).first,
+        scrollable: pageScrollableOf(InboxPage),
       );
       await settle(tester);
     }

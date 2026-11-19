@@ -48,11 +48,18 @@ class _CalendarPageState extends State<CalendarPage>
   /// 类型筛选：默认全开。
   final Set<EventType> _visibleTypes = <EventType>{...EventType.values};
 
-  /// 拖动产生的「临时改期」（事件 id → 新的开始分钟数）。
+  /// 视图内累计的水平位移。松手后按位移或速度判定要不要翻页。
   ///
-  /// 只存在内存里，不写回数据源：任务事件的时刻来自任务本身，
-  /// 日历单方面改会和任务页对不上。演示阶段明确标注「仅本次会话生效」。
-  final Map<String, int> _moved = <String, int>{};
+  /// 月 / 周 / 日三种视图共用同一个阈值与同一套判定，所以三处的
+  /// 「滑多远算数」完全一致——用户不用分别学。
+  double _swipeDx = 0;
+
+  /// 触发翻页需要的位移（dp）。太小会与「点日期 / 点时间块」抢手势，
+  /// 太大则用户得拖很久才认账。
+  static const double _swipeDistance = 56;
+
+  /// 触发翻页需要的甩动速度（px/s）。慢拖靠距离，快甩靠速度。
+  static const double _swipeVelocity = 300;
 
   DemoCalendarStore get _store => DemoCalendarStore.instance;
 
@@ -78,25 +85,15 @@ class _CalendarPageState extends State<CalendarPage>
     setState(() {});
   }
 
-  /// 应用筛选与拖动覆盖后的事件列表。
+  /// 应用类型筛选后的事件列表。
+  ///
+  /// V2.6 起没有「页面内的拖动覆盖表」了：拖动直接写回数据源，
+  /// 所以这里只做筛选。`_moved` 那套覆盖值曾经让「日历上 9:00、
+  /// 任务页 10:00」同时存在，用户没法判断哪个是真时间。
   List<CalendarEvent> get _events {
     return _store.events
         .where((CalendarEvent e) => _visibleTypes.contains(e.type))
-        .map(_applyMove)
         .toList();
-  }
-
-  /// 把拖动后的时刻套到事件上（不修改数据源）。
-  CalendarEvent _applyMove(CalendarEvent event) {
-    final int? minutes = _moved[event.id];
-    if (minutes == null) {
-      return event;
-    }
-    final int duration = event.durationMinutes;
-    return event.copyWith(
-      startLabel: ClockLabel.of(minutes),
-      endLabel: ClockLabel.of(minutes + duration),
-    );
   }
 
   void _changeMonth(int delta) {
@@ -109,6 +106,77 @@ class _CalendarPageState extends State<CalendarPage>
         _focusedMonth.month,
         _selectedDate.day > lastDay ? lastDay : _selectedDate.day,
       );
+    });
+  }
+
+  /// 视图内左右滑：左滑下一页、右滑上一页。月 / 周 / 日三个视图共用。
+  ///
+  /// 为什么不给三个视图各写一套：阈值、方向、取消规则一旦分家，就会出现
+  /// 「月视图滑 56dp 生效、日视图要滑 100dp」这种谁也说不清的差异。
+  ///
+  /// 日期怎么算由调用方给（月：`_changeMonth`；周 / 日：`_shiftDays`），
+  /// 这里只负责判定「算不算一次滑动」。
+  ///
+  /// 与时间块不冲突：时间块只挂了点按与**长按**识别器。普通横向滑动时
+  /// 长按还没成立就被抢先判负，手势落到这里；长按一旦成立，竞技场已经
+  /// 结算给长按识别器，这里收不到后续移动——这正是「拖着块不会翻页」。
+  Widget _withHorizontalSwipe({
+    required Widget child,
+    required VoidCallback onNext,
+    required VoidCallback onPrev,
+  }) {
+    return GestureDetector(
+      onHorizontalDragStart: (DragStartDetails _) => _swipeDx = 0,
+      onHorizontalDragUpdate: (DragUpdateDetails details) {
+        _swipeDx += details.delta.dx;
+      },
+      onHorizontalDragEnd: (DragEndDetails details) {
+        final double dx = _swipeDx;
+        // 先清零再判断：回调里可能同步改状态触发重建，留着旧值会波及下一次。
+        _swipeDx = 0;
+        final double velocity = details.primaryVelocity ?? 0;
+        if (dx <= -_swipeDistance || velocity <= -_swipeVelocity) {
+          onNext();
+        } else if (dx >= _swipeDistance || velocity >= _swipeVelocity) {
+          onPrev();
+        }
+      },
+      child: child,
+    );
+  }
+
+  /// 周 / 日视图按「一页」平移：周视图一次 7 天、日视图一次 1 天。
+  ///
+  /// 用 `DateTime(y, m, d + delta)` 而不是 `add(Duration(days: delta))`：
+  /// 日历运算走的是「年月日」，跨月、跨年、闰年都由 `DateTime` 自己规范化
+  /// （1 月 31 日 +1 → 2 月 1 日；2028 年 2 月 28 日 +1 → 2 月 29 日）。
+  /// `Duration` 走的是「经过了多少时间」，遇到夏令时会漂一小时。
+  ///
+  /// 周视图 +7 / -7 天然保持星期几：同一个星期几，日期差正好是 7 的倍数。
+  void _shiftDays(int delta) {
+    setState(() {
+      final DateTime next = DateTime(
+        _selectedDate.year,
+        _selectedDate.month,
+        _selectedDate.day + delta,
+      );
+      _selectedDate = next;
+      // 顶部月份标签跟着走：周视图滑到 12 月，标题还写「11月」就是错的。
+      _focusedMonth = DateTime(next.year, next.month, 1);
+    });
+  }
+
+  /// 切换视图：始终围绕**当前选中日期**，不回到今天。
+  ///
+  /// 顺带把月份对齐到选中日期所在月：从「12 月的那一周」切回月视图时，
+  /// 若不对齐，网格还停在 11 月，用户会看到「选中日在屏外」。
+  void _switchView(CalendarView view) {
+    if (view == _view) {
+      return;
+    }
+    setState(() {
+      _view = view;
+      _focusedMonth = DateTime(_selectedDate.year, _selectedDate.month, 1);
     });
   }
 
@@ -130,7 +198,7 @@ class _CalendarPageState extends State<CalendarPage>
       day: day,
       events: _store.onDay(day).where(
             (CalendarEvent e) => _visibleTypes.contains(e.type),
-          ).map(_applyMove).toList(),
+          ).toList(),
       today: now,
       onTapEvent: _showEventDetail,
       onAdd: () => _showNoQuickAddHint(day),
@@ -168,9 +236,22 @@ class _CalendarPageState extends State<CalendarPage>
     });
   }
 
-  /// 拖动时间块后的处理：应用调整并做冲突检查。
+  /// 拖动时间块后的处理：写回数据源，再做冲突检查。
+  ///
+  /// 顺序是先写后查：冲突检查要拿**移动之后**的列表判断，
+  /// 否则自己还停在旧位置，比出来的结果是错的。
+  ///
+  /// 写回失败（例如只到日的任务在日历上是全天条，没有可挪的时刻）时
+  /// 不提交任何东西：块自己弹回原位，提示告诉用户该去哪里改。
   void _moveEvent(CalendarEvent event, int newStartMinutes) {
-    setState(() => _moved[event.id] = newStartMinutes);
+    final bool moved = _store.moveEvent(event.id, newStartMinutes);
+    if (!moved) {
+      AppFeedback.message(
+        context,
+        '这一条没有具体时刻，改不了位置——到任务详情里改时间吧',
+      );
+      return;
+    }
 
     final int newEnd = newStartMinutes + event.durationMinutes;
     final List<CalendarEvent> sameDay = _store
@@ -193,13 +274,14 @@ class _CalendarPageState extends State<CalendarPage>
 
     final String time = ClockLabel.of(newStartMinutes);
     if (conflict != null) {
+      // 不静默覆盖：两块都留着，同时用提示把重叠这件事说清楚。
       AppFeedback.message(
         context,
-        '已移到 $time，但与「${conflict.title}」时间重叠——演示阶段允许重叠，'
-        '真实版本会提示你改期',
+        '已移到 $time，但与「${conflict.title}」时间重叠——两块会并排显示，'
+        '你可以再挪一次或改那条的时间',
       );
     } else {
-      AppFeedback.message(context, '已移到 $time（演示调整，不写回数据）');
+      AppFeedback.message(context, '已移到 $time');
     }
   }
 
@@ -280,14 +362,17 @@ class _CalendarPageState extends State<CalendarPage>
 
   Widget _emptyState(BuildContext context, AppPalette palette) {
     final bool filtered = _visibleTypes.length < EventType.values.length;
+    // 周视图下方列表是整周的，写「这一天」会让人以为只看了其中一天。
+    final String title =
+        _view == CalendarView.week ? '这一周还没有安排' : '这一天还没有安排';
     return AppCard(
       child: EmptyState(
         compact: true,
         icon: Icons.event_available_outlined,
-        title: '这一天还没有安排',
+        title: title,
         message: filtered
             ? '当前隐藏了部分事件类型，点上面的类型胶囊可以重新显示。'
-            : '切换日期或月份，看看别的日子',
+            : '左右滑动换一页，或者切换日期和视图',
       ),
     );
   }
@@ -367,7 +452,7 @@ class _CalendarPageState extends State<CalendarPage>
           alignment: Alignment.centerRight,
           child: ViewSwitcher(
             value: _view,
-            onChanged: (CalendarView view) => setState(() => _view = view),
+            onChanged: _switchView,
           ),
         ),
       ],
@@ -408,30 +493,42 @@ class _CalendarPageState extends State<CalendarPage>
   Widget _buildViewBody(BuildContext context, AppPalette palette) {
     switch (_view) {
       case CalendarView.month:
-        return MonthGrid(
-          month: _focusedMonth,
-          selectedDate: _selectedDate,
-          today: now,
-          events: _events,
-          onSelect: _selectDate,
+        return _withHorizontalSwipe(
+          onPrev: () => _changeMonth(-1),
+          onNext: () => _changeMonth(1),
+          child: MonthGrid(
+            month: _focusedMonth,
+            selectedDate: _selectedDate,
+            today: now,
+            events: _events,
+            onSelect: _selectDate,
+          ),
         );
 
       case CalendarView.week:
-        return TimelineBoard(
-          days: AppDateUtils.weekDays(_selectedDate),
-          events: _events,
-          selectedDay: _selectedDate,
-          onSelectDay: (DateTime day) => setState(() => _selectedDate = day),
-          onTapEvent: _showEventDetail,
-          onMoveEvent: _moveEvent,
+        return _withHorizontalSwipe(
+          onPrev: () => _shiftDays(-7),
+          onNext: () => _shiftDays(7),
+          child: TimelineBoard(
+            days: AppDateUtils.weekDays(_selectedDate),
+            events: _events,
+            selectedDay: _selectedDate,
+            onSelectDay: (DateTime day) => setState(() => _selectedDate = day),
+            onTapEvent: _showEventDetail,
+            onMoveEvent: _moveEvent,
+          ),
         );
 
       case CalendarView.day:
-        return TimelineBoard(
-          days: <DateTime>[_selectedDate],
-          events: _events,
-          onTapEvent: _showEventDetail,
-          onMoveEvent: _moveEvent,
+        return _withHorizontalSwipe(
+          onPrev: () => _shiftDays(-1),
+          onNext: () => _shiftDays(1),
+          child: TimelineBoard(
+            days: <DateTime>[_selectedDate],
+            events: _events,
+            onTapEvent: _showEventDetail,
+            onMoveEvent: _moveEvent,
+          ),
         );
     }
   }

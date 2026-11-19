@@ -8,6 +8,8 @@ import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/design_system/components/message_origin_view.dart';
 import 'package:taskflow/design_system/components/task_card.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
+import 'package:taskflow/features/inbox/presentation/inbox_page.dart';
+import 'package:taskflow/features/tasks/presentation/tasks_page.dart';
 import 'package:taskflow/features/inbox/presentation/widgets/inbox_message_card.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/shared/models/inbox_message.dart';
@@ -224,7 +226,7 @@ void main() {
     await tester.scrollUntilVisible(
       cardOf('辅导员：奖学金材料下周一前交到办公室'),
       200,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(InboxPage),
     );
     await settle(tester);
     expect(
@@ -236,7 +238,7 @@ void main() {
     await tester.scrollUntilVisible(
       cardOf('赵敏：帮我在三教门口带一份实验报告'),
       200,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(InboxPage),
     );
     await settle(tester);
     expect(
@@ -248,7 +250,7 @@ void main() {
     await tester.scrollUntilVisible(
       cardOf('周三前把实验预习报告交到 3 号楼 205'),
       200,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(InboxPage),
     );
     await settle(tester);
     expect(
@@ -266,7 +268,7 @@ void main() {
     await tester.scrollUntilVisible(
       card,
       200,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(InboxPage),
     );
     await settle(tester);
     await tester.tap(card);
@@ -302,7 +304,7 @@ void main() {
     await tester.scrollUntilVisible(
       card,
       200,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(InboxPage),
     );
     await settle(tester);
     await tester.tap(card);
@@ -329,7 +331,7 @@ void main() {
     await tester.scrollUntilVisible(
       card,
       200,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(InboxPage),
     );
     await settle(tester);
     await tester.ensureVisible(card);
@@ -362,7 +364,7 @@ void main() {
     await tester.scrollUntilVisible(
       taskCard,
       200,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(TasksPage),
     );
     await settle(tester);
     expect(
@@ -406,7 +408,7 @@ void main() {
     await tester.scrollUntilVisible(
       card,
       200,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(TasksPage),
     );
     await settle(tester);
 
@@ -445,7 +447,7 @@ void main() {
     await tester.scrollUntilVisible(
       card,
       200,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(InboxPage),
     );
     await settle(tester);
     expect(tester.takeException(), isNull,

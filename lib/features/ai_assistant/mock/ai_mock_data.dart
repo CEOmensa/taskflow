@@ -188,7 +188,7 @@ class AiMockData {
       card: AiConfirmPayload(
         operation: '重新排期 $pending 项未完成任务',
         impact: '将修改 $pending 条任务的截止时间，逾期状态会随之变化；此操作不可一键还原。',
-        description: '按任务优先级与预计耗时，把它们分散排到未来 7 天的空闲时段。',
+        description: '按截止时间与预计耗时，把它们分散排到未来 7 天的空闲时段。',
       ),
     );
   }

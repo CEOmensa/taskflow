@@ -160,7 +160,10 @@ class InboxMockData {
         // 来源完全未知：典型的「转发文本」「历史数据」「通知里没带来源」。
         // 不写 origin 就走 MessageOrigin.unknown，卡片显示「来源未知」。
         summary: '周三前把实验预习报告交到 3 号楼 205',
-        detail: '（原文只有这句话，没有携带任何来源信息）周三前把实验预习报告交到 3 号楼 205。',
+        // 详情只显示原文。这里以前夹了一句「（原文只有这句话，没有携带任何
+        // 来源信息）」——那是给开发者看的注解，放在原文位置会被用户当成
+        // 消息正文的一部分。V2.5 起清理掉，原文就是原文。
+        detail: '周三前把实验预习报告交到 3 号楼 205。',
         receivedAt: base.subtract(const Duration(days: 1, hours: 9)),
         status: MessageStatus.review,
       ),

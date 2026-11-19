@@ -311,7 +311,6 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       id: 'ai-plan-${DateTime.now().microsecondsSinceEpoch}',
       title: plan.content,
       dueAt: due,
-      priority: TaskPriority.medium,
       category: TaskCategory.personal,
       note: '由 AI 演示计划生成（固定规则，不是模型推理）',
     );

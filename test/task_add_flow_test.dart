@@ -12,13 +12,15 @@ import 'package:taskflow/features/quick_add/presentation/quick_add_sheet.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/features/tasks/presentation/tasks_page.dart';
 import 'package:taskflow/shared/models/calendar_event.dart';
+import 'package:taskflow/shared/models/focus_entry.dart';
 import 'package:taskflow/shared/models/task_item.dart';
 import 'support/workbench_nav.dart';
 
 /// 任务页的「完整添加流程」（第十七轮）。
 ///
 /// 这一轮要解决的问题很具体：任务页原来只有一行「输入名称 → 直接加」，
-/// 加完的任务没有截止时间、优先级固定为「中」、分类跟着筛选走、备注是系统文案。
+/// 加完的任务没有截止时间、优先级固定为「中」（V2.5 起不再展示）、
+/// 分类跟着筛选走（V2.5 起筛选已删）、备注是系统文案。
 /// 用户想设截止时间只能去概览页的 FAB 或者日历页找一个「快速添加」。
 ///
 /// 现在任务页有一个明确的「添加任务 · 设置截止时间等」入口，打开的是
@@ -27,7 +29,7 @@ import 'support/workbench_nav.dart';
 ///
 /// 覆盖的验收点：
 /// 1. 只填名称 → 截止时间为空，显示「未设置截止时间」，不算逾期；
-/// 2. 日期 + 时间 + 优先级 + 分类 + 耗时 + 备注 → 保存值与选择一致；
+/// 2. 日期 + 时间 + 耗时 + 备注 → 保存值与选择一致；
 /// 3. 只选日期 → 不补具体时刻，当天零点不误判逾期；
 /// 4. 清空截止时间 / 取消创建 / 空名称提交；
 /// 5. 从输入栏打开详细设置时名称保留；
@@ -93,8 +95,9 @@ void main() {
 
   /// 面板里的某个文案。
   ///
-  /// 必须限定在 [QuickAddSheet] 内：种子任务卡的分类标签里也有「考试复习」，
-  /// 直接 `find.text` 会同时命中面板背后的列表，`tap` 直接抛 Too many elements。
+  /// 必须限定在 [QuickAddSheet] 内：面板背后的任务列表也可能出现同样的文字
+  /// （例如任务标题、种子任务的时间行），直接 `find.text` 会同时命中两处，
+  /// `tap` 直接抛 Too many elements。
   Finder sheetText(String text) => find.descendant(
         of: find.byType(QuickAddSheet),
         matching: find.text(text),
@@ -253,7 +256,7 @@ void main() {
     expect(added.isOverdue(DateTime(2026, 11, 17, 0, 0)), isTrue);
   });
 
-  testWidgets('日期 + 时间 + 优先级 + 分类 + 耗时 + 备注：保存值与选择一致，列表/详情/日历一致',
+  testWidgets('日期 + 时间 + 耗时 + 备注：保存值与选择一致，列表/详情/日历一致',
       (WidgetTester tester) async {
     await openTasksTab(tester);
     await typeName(tester, '完成电路实验报告');
@@ -261,11 +264,35 @@ void main() {
 
     await pickDay(tester, '15');
     await pickTime(tester, 21, 30);
-    expect(find.text('今天 21:30'), findsOneWidget);
+    // 限定在面板内：任务列表里 seed 的「英语四级词汇 List 5」也是今天 21:30，
+    // 优先级文字删掉之后，那张卡片的时间行与面板胶囊的文本完全相同了。
+    expect(
+      find.descendant(
+        of: find.byType(QuickAddSheet),
+        matching: find.text('今天 21:30'),
+      ),
+      findsOneWidget,
+    );
 
-    await tapInSheet(tester, sheetText('高优先级'));
-    await tapInSheet(tester, sheetText('考试复习'));
-    await tapInSheet(tester, sheetText('1 小时 30 分'));
+    // 分类与优先级已从面板移除（V2.5），这里只设耗时与备注。
+    // 耗时改成「小时 + 分钟」自定义：先展开，再填 1 小时 30 分。
+    await tapInSheet(tester, sheetText('设置'));
+    final Finder sheetFields = find.descendant(
+      of: find.byType(QuickAddSheet),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(sheetFields.at(1), '1');
+    await tester.enterText(sheetFields.at(2), '30');
+    await tester.pump();
+    await tapInSheet(tester, sheetText('确定'));
+    expect(
+      find.descendant(
+        of: find.byType(QuickAddSheet),
+        matching: find.textContaining('1 小时 30 分'),
+      ),
+      findsWidgets,
+      reason: '确定后折叠态应显示刚填的耗时',
+    );
     await tester.enterText(
       find
           .descendant(
@@ -283,16 +310,18 @@ void main() {
     expect(added.title, '完成电路实验报告');
     expect(added.dueAt, DateTime(2026, 11, 15, 21, 30));
     expect(added.dueHasTime, isTrue);
-    expect(added.priority, TaskPriority.high);
-    expect(added.category, TaskCategory.examReview);
+    // 不再要求用户选分类与优先级：保存下来的是内部默认值，界面上看不到。
+    expect(added.category, TaskCategory.personal);
     expect(added.durationMinutes, 90);
     expect(added.note, '带计算器和学生证');
 
-    // ① 任务列表：卡片把「什么时候、多急、要花多久」三件事都写在同一行。
+    // ① 任务列表：卡片只写「什么时候、要花多久」，不再有优先级。
     expect(
-      find.textContaining('今天 21:30 · 高优先级 · 预计 1 小时 30 分'),
+      find.textContaining('今天 21:30 · 预计 1 小时 30 分'),
       findsWidgets,
     );
+    expect(find.textContaining('优先级'), findsNothing,
+        reason: '任务列表不应再出现优先级字样');
 
     // ② 详情页：完整信息，含备注与预计耗时。
     final Finder createdCard = find.text('完成电路实验报告').first;
@@ -302,11 +331,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('任务详情'), findsOneWidget);
     expect(find.text('今天 21:30'), findsOneWidget);
-    expect(find.text('高优先级'), findsOneWidget);
-    expect(find.text('考试复习'), findsOneWidget);
     expect(find.text('预计耗时'), findsOneWidget);
     expect(find.text('1 小时 30 分'), findsOneWidget);
     expect(find.text('带计算器和学生证'), findsOneWidget);
+    // 分类与优先级标签都从详情页移除。
+    expect(find.text('个人计划'), findsNothing);
+    expect(find.text('考试复习'), findsNothing);
 
     // ③ 日历：任务派生事件读的是同一份数据，开始时刻按「截止 - 耗时」反推。
     final List<CalendarEvent> matches = DemoCalendarStore.instance.events
@@ -326,11 +356,13 @@ void main() {
     expect(
       snapshot.todayTasks.any((TaskItem t) => t.id == added.id),
       isTrue,
-      reason: '今天截止的任务要进概览的今日待办',
+      reason: '今天截止的任务要进概览的今日安排',
     );
     expect(
-      snapshot.highlights.any((h) => h.title == '完成电路实验报告'),
+      snapshot.focusEntries
+          .any((FocusEntry e) => e.taskId == added.id && e.title == '完成电路实验报告'),
       isTrue,
+      reason: '新加的任务要出现在「重点与今日安排」里',
     );
   });
 

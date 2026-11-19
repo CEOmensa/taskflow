@@ -102,6 +102,64 @@ class DemoTaskStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 把一条任务的**时间**挪到当天第 [newStartMinutes] 分钟，返回是否成功。
+  ///
+  /// 为什么要有这个方法：日历里长按拖动时间块，改的是「这条任务什么时候」，
+  /// 如果只在日历页面里存一份覆盖值，任务页、概览、详情看到的还是旧时间——
+  /// 用户会以为「日历上改的没生效」。
+  ///
+  /// 两条口径：
+  /// - 任务有明确的**计划开始时刻**（`startAt`）：块就是 `startAt..startAt+耗时`，
+  ///   改 `startAt`，截止时间不动。「提前开始」不等于「提前截止」。
+  /// - 任务只有**截止时刻**：日历上的块是「截止 − 预计耗时」反推的，
+  ///   所以改的是截止时刻（新的截止 = 新的开始 + 耗时），否则块的位置和
+  ///   截止时间会互相矛盾。
+  /// - 没有耗时（单点事件）：截止时刻就是块的位置，直接改它，不凭空加时长。
+  ///
+  /// 只到日（`dueHasTime == false`）的任务返回 false：它在日历上是一条
+  /// 「全天」条，没有可拖的时间轴位置。
+  bool reschedule(String id, int newStartMinutes) {
+    _ensureSeeded();
+    final int index = _items!.indexWhere((TaskItem t) => t.id == id);
+    if (index < 0) {
+      return false;
+    }
+    final TaskItem task = _items![index];
+    if (task.isCompleted) {
+      return false;
+    }
+    final DateTime? anchor = task.startAt ?? task.dueAt;
+    if (anchor == null) {
+      return false;
+    }
+    if (task.startAt == null && !task.dueHasTime) {
+      return false;
+    }
+
+    // 23:59 是最后可用的时刻：24:00 在 `ClockLabel` 里会回绕成 00:00，
+    // 日历会把块画到凌晨去（时间轴从 06:00 起，等于跑到屏幕外）。
+    final int start = newStartMinutes.clamp(0, 1439);
+    DateTime at(int minutes) => DateTime(
+          anchor.year,
+          anchor.month,
+          anchor.day,
+          minutes ~/ 60,
+          minutes % 60,
+        );
+
+    final int? duration = task.durationMinutes;
+    if (task.startAt != null) {
+      _items![index] = task.copyWith(startAt: at(start));
+    } else if (duration == null || duration <= 0) {
+      _items![index] = task.copyWith(dueAt: at(start));
+    } else {
+      _items![index] =
+          task.copyWith(dueAt: at((start + duration).clamp(0, 1439)));
+    }
+    notifyListeners();
+    return true;
+  }
+
   /// 按 id 查当前快照，找不到返回 null。
   ///
   /// 详情页拿到的路由参数是**打开那一刻**的对象副本，

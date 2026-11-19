@@ -168,7 +168,10 @@ Future<bool> openEditTask(BuildContext context, TaskItem task) async {
     title: result.title,
     dueAt: result.dueAt,
     dueHasTime: result.dueAt == null ? true : result.dueHasTime,
-    priority: result.priority,
+    // 优先级不在表单里（V2.5 已从界面移除），必须原样带回：
+    // 不传就会落到 TaskItem 的默认值 medium，等于「编辑一次标题就把
+    // 旧数据的优先级改掉」——界面看不见，但数据不该被悄悄改。
+    priority: current.priority,
     category: result.category,
     isCompleted: current.isCompleted,
     note: result.note,
@@ -216,7 +219,6 @@ void _addTask(String id, QuickAddResult result) {
       title: result.title,
       dueAt: result.dueAt,
       dueHasTime: result.dueHasTime,
-      priority: result.priority,
       category: result.category,
       // 预计耗时现在是真字段：日历的时间块高度就用它，不再只写进备注。
       durationMinutes: result.durationMinutes,

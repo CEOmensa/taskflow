@@ -55,6 +55,13 @@ class TimelineBoard extends StatefulWidget {
 }
 
 class _TimelineBoardState extends State<TimelineBoard> {
+  /// 正在被长按拖动的块所属事件 id。
+  ///
+  /// 只用来决定绘制顺序：这块要排到当天所有块的最后（= 最上层）。
+  /// 同一天里时间靠后的块默认后画，会盖住靠前的块——拖动中被压住，
+  /// 用户会以为它没跟上手指。
+  String? _draggingId;
+
   late final ScrollController _scroll = ScrollController(
     initialScrollOffset: (widget.scrollToHour - TimelineMetrics.startHour)
             .clamp(0, 18) *
@@ -90,6 +97,22 @@ class _TimelineBoardState extends State<TimelineBoard> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
+        // 日视图没有星期头（那是周视图 7 列才有的东西），而页面顶部只有
+        // 「2026年11月」——滑到别的日子之后，用户根本看不出这是哪天。
+        // 单独给一行完整日期；周视图不用管，它自己的表头已经写了 7 个日子。
+        if (!_dense && widget.days.isNotEmpty) ...<Widget>[
+          Padding(
+            padding: const EdgeInsets.only(
+              left: TimelineMetrics.gutterWidth,
+              bottom: 2,
+            ),
+            child: Text(
+              AppDateUtils.dayLabel(widget.days.single),
+              style: AppTypography.bodyStrong(context).copyWith(fontSize: 13),
+            ),
+          ),
+          const SizedBox(height: 2),
+        ],
         if (_allDayEvents.isNotEmpty) ...<Widget>[
           _allDayStrip(context, palette),
           const SizedBox(height: AppSpacing.s),
@@ -142,7 +165,7 @@ class _TimelineBoardState extends State<TimelineBoard> {
             const SizedBox(width: 4),
             Expanded(
               child: Text(
-                '拖动时间块可调整时间（演示，仅本次会话生效）；虚线块是 AI 建议、待确认',
+                '长按时间块可拖动改时间（演示，退出应用后恢复）；虚线块是 AI 建议、待确认',
                 style: AppTypography.caption(context).copyWith(
                   color: palette.textHint,
                   fontSize: 10.5,
@@ -280,11 +303,24 @@ class _TimelineBoardState extends State<TimelineBoard> {
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
           final double columnWidth = constraints.maxWidth;
+          // 拖动中的那块最后画。事件列表本身顺序不变，只是绘制顺序换一下，
+          // 所以不存在「拖动一件东西，别的块跳位置」的观感。
+          CalendarEvent? lifted;
+          final List<CalendarEvent> behind = <CalendarEvent>[];
+          for (final CalendarEvent event in dayEvents) {
+            if (event.id == _draggingId) {
+              lifted = event;
+            } else {
+              behind.add(event);
+            }
+          }
           return Stack(
             children: <Widget>[
               const Positioned.fill(child: TimeGridBackdrop()),
-              for (final CalendarEvent event in dayEvents)
+              for (final CalendarEvent event in behind)
                 _lanedBlock(context, event, layout[event.id], columnWidth),
+              if (lifted != null)
+                _lanedBlock(context, lifted, layout[lifted.id], columnWidth),
             ],
           );
         },
@@ -319,6 +355,10 @@ class _TimelineBoardState extends State<TimelineBoard> {
             : (laneWidth >= 40 ? event.compactStartLabel : null));
 
     return TimeBlock(
+      // 拖动开始时这块会被排到最后（换绘制顺序）。没有 key 的话，
+      // 重排会让 Flutter 按位置匹配 Element，正在拖的那块的 State
+      // （_armed / _dragPx）会串到别的块上——表现为「拖着 A，B 在动」。
+      key: ValueKey<String>(event.id),
       event: event,
       color: MonthGrid.dotColorOf(event.type, palette),
       dense: _dense,
@@ -327,6 +367,12 @@ class _TimelineBoardState extends State<TimelineBoard> {
       width: laneCount <= 1 ? null : laneWidth,
       onTap: () => widget.onTapEvent(event),
       onMoved: (int newStart) => widget.onMoveEvent(event, newStart),
+      onDragActiveChanged: (bool active) {
+        if (!mounted) {
+          return;
+        }
+        setState(() => _draggingId = active ? event.id : null);
+      },
     );
   }
 }

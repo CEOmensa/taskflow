@@ -13,7 +13,6 @@ import 'swipe_confirm_card.dart';
 /// 任务卡片。
 ///
 /// 依据《设计规范》第 12/14/19 节与 WCAG 触控目标要求：
-/// - 左边缘 3px 竖色条标优先级（红=高 / 黄=中 / 蓝=低），跟随卡片高度拉伸。
 /// - 复选框视觉 24dp，但**触控区 48×48dp**（规范第 21 节 / WCAG 2.5.5），
 ///   点圆环不会误触整张卡片，也不会因为太小点不中。
 /// - 勾选状态变化触发 200ms easeOutBack 弹跳；系统开启「减少动画」时跳过动画，
@@ -21,6 +20,11 @@ import 'swipe_confirm_card.dart';
 /// - 左滑删除**必须二次确认**：滑到触发位停住、弹确认、确认后才移除，
 ///   与收集箱消息卡的删除体验保持一致（共用 [SwipeConfirmCard]）。
 /// - 只负责展示与把动作交给页面，不读写数据库。
+///
+/// **V2.5 起卡片上不再有优先级与分类**：左侧 3px 竖色条（红/黄/蓝）和
+/// 时间行里的「高优先级」都已删除，分类标签同样不再显示。用户明确要求
+/// 「全应用移除优先级展示与操作」，分类则是「不再显示」。
+/// 现在卡片只回答三件事：这条任务叫什么、什么时候到期、做没做完。
 class TaskCard extends StatelessWidget {
   const TaskCard({
     super.key,
@@ -44,17 +48,6 @@ class TaskCard extends StatelessWidget {
   /// 确认删除、滑出动画播完后调用，由页面从数据源里移除。
   final VoidCallback? onDismissed;
 
-  Color _priorityColor(AppPalette palette) {
-    switch (task.priority) {
-      case TaskPriority.high:
-        return palette.dangerInk; // 红
-      case TaskPriority.medium:
-        return palette.warningInk; // 黄
-      case TaskPriority.low:
-        return palette.infoInk; // 蓝
-    }
-  }
-
   (StatusTone, String) _statusStyle(TaskStatus status) {
     switch (status) {
       case TaskStatus.pending:
@@ -77,15 +70,6 @@ class TaskCard extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          // 优先级竖色条（3px），高度跟随内容，长标题也不会断开
-          Container(
-            width: 3,
-            margin: const EdgeInsets.only(right: AppSpacing.m),
-            decoration: BoxDecoration(
-              color: _priorityColor(palette),
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
           // 勾选：48dp 触控区包住 24dp 圆环
           SizedBox(
             width: 48,
@@ -136,7 +120,6 @@ class TaskCard extends StatelessWidget {
                     spacing: AppSpacing.s,
                     runSpacing: AppSpacing.xs,
                     children: <Widget>[
-                      StatusTag(label: task.categoryLabel, tone: StatusTone.brand),
                       StatusTag(label: statusLabel, tone: statusTone),
                     ],
                   ),
@@ -155,13 +138,12 @@ class TaskCard extends StatelessWidget {
                       const SizedBox(width: 5),
                       Expanded(
                         child: Text(
-                          // 优先级不只靠左侧色条表达：文字里再过一遍，
-                          // 色盲用户与截图/灰度场景下也能读到优先级。
+                          // 只回答「什么时候交、要花多久」。优先级与分类
+                          // 在 V2.5 已从卡片上移除，这里也不再拼进文案。
                           // 预计耗时排在最后：放不下时先省略它，
-                          // 「什么时候交、多急」比「要花多久」更不能丢。
+                          // 「什么时候交」比「要花多久」更不能丢。
                           <String>[
                             task.dueLabelAt(now),
-                            task.priorityLabel,
                             if (task.durationLabel != null)
                               '预计 ${task.durationLabel}',
                           ].join(' · '),

@@ -98,7 +98,8 @@ void main() {
     await tester.tap(find.byIcon(Icons.search_rounded).first);
     await tester.pumpAndSettle();
 
-    expect(find.text('搜索任务名称、分类或备注'), findsOneWidget);
+    // 分类已从界面退役，搜索范围只剩名称与备注。
+    expect(find.text('搜索任务名称或备注'), findsOneWidget);
 
     // 输入一个不存在的关键词：任务总数不变，列表进入空态
     await tester.enterText(find.byType(TextFormField).first, '不存在的任务xyz');

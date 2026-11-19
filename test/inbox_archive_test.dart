@@ -66,7 +66,7 @@ void main() {
   /// 把列表拉回顶部：`ensureVisible` 会把页面列表滚下去，顶部的筛选标签
   /// 会被回收，紧接着读 `count` 就会拿到空。
   Future<void> scrollListToTop(WidgetTester tester) async {
-    await tester.drag(find.byType(Scrollable).first, const Offset(0, 2400));
+    await tester.drag(pageScrollableOf(InboxPage), const Offset(0, 2400));
     await settle(tester);
   }
 
@@ -86,7 +86,7 @@ void main() {
     await tester.scrollUntilVisible(
       cardOf(summary),
       200,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: pageScrollableOf(InboxPage),
     );
     await settle(tester);
     await tester.ensureVisible(cardOf(summary));

@@ -3,6 +3,11 @@ import '../../core/utils/date_utils.dart';
 import 'message_origin.dart';
 
 /// 任务优先级。
+///
+/// **V2.5 起界面不再展示，也不再让用户选择**（用户要求「全应用移除优先级
+/// 展示与操作」）。枚举与字段保留只为兼容旧数据：`TaskItem.priority` 仍然
+/// 有值、仍然会跟着 `copyWith` 走，但没有任何页面读它来决定颜色、文字或
+/// 排序。将来若恢复「优先级」，数据是齐的，不用迁移。
 enum TaskPriority {
   high('高', 3),
   medium('中', 2),
@@ -14,7 +19,7 @@ enum TaskPriority {
   final int weight;
 }
 
-/// 任务分类（与任务页筛选栏一致）。
+/// 任务分类。
 ///
 /// 这些是**任务的细分标签**，不是日历上的展示分类——日历只有「考试 / 任务」
 /// 两类（见 [EventType]）。第十一轮删掉了 `course('课程任务')`：课程不是
@@ -23,6 +28,11 @@ enum TaskPriority {
 ///
 /// `personal('个人计划')` 保留：用户管理个人事务的能力不能因为日历少了一类
 /// 就跟着消失，个人事务在这里当作普通任务的一个标签继续存在。
+///
+/// **V2.5 起分类同样从界面退役**：筛选栏、添加面板里的选择、任务卡与详情页
+/// 的标签全部删除。枚举与字段继续存在，是为了让旧数据不丢、让
+/// `ConvertToTaskSheet.guessCategory()` 这类自动归类逻辑仍有地方写值；
+/// 界面上不会再出现「作业 / 考试复习 / 实验报告 / 个人计划」这些字样。
 enum TaskCategory {
   homework('作业'),
   examReview('考试复习'),
@@ -44,8 +54,8 @@ class TaskItem {
     required this.title,
     this.dueAt,
     this.dueHasTime = true,
-    required this.priority,
-    required this.category,
+    this.priority = TaskPriority.medium,
+    this.category = TaskCategory.personal,
     this.isCompleted = false,
     this.note = '',
     this.startAt,
@@ -72,7 +82,16 @@ class TaskItem {
   /// - 逾期按**日期**判断，当天零点不会被误判成逾期。
   final bool dueHasTime;
 
+  /// 优先级。**只存数据，界面不再展示、不再让用户选择**（V2.5 起）。
+  ///
+  /// 所有界面都不再读它：卡片没有色条、详情没有标签、没有筛选和排序。
+  /// 保留字段是为了旧数据与 `copyWith` 不丢值，不做迁移。
   final TaskPriority priority;
+
+  /// 分类。**只存数据，界面不再展示**（V2.5 起）。
+  ///
+  /// 保留它的唯一理由是「旧数据不丢」：种子数据、消息转任务时的自动归类
+  /// 仍会写入，将来若要恢复分类视图，不需要做数据迁移。
   final TaskCategory category;
   final bool isCompleted;
   final String note;
@@ -128,7 +147,7 @@ class TaskItem {
 
   /// 演示阶段用：修改内存中的完成状态而不落库。
   ///
-  /// 所有字段都用 `?? this.x` 兜底，所以勾选完成、改标题、改优先级之后
+  /// 所有字段都用 `?? this.x` 兜底，所以勾选完成、改标题之后
   /// `origin` 会被原样带过去——不会出现「标记完成后来源就没了」。
   TaskItem copyWith({
     String? id,
@@ -205,10 +224,6 @@ class TaskItem {
     }
     return AppDateUtils.relativeLabel(due, now);
   }
-
-  String get categoryLabel => category.label;
-
-  String get priorityLabel => '${priority.label}优先级';
 
   /// 预计耗时的中文文案；没设置（或不是正数）时返回 `null`。
   ///

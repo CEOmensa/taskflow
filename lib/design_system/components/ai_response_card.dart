@@ -203,7 +203,6 @@ class _TaskRow extends StatelessWidget {
                 runSpacing: AppSpacing.xs,
                 children: <Widget>[
                   StatusTag(label: _statusLabel(status), tone: _tone(status)),
-                  StatusTag(label: task.priorityLabel, tone: StatusTone.neutral),
                   if (task.hasDue)
                     StatusTag(label: task.dueLabel, tone: StatusTone.neutral),
                 ],

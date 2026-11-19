@@ -9,14 +9,12 @@ import '../../../design_system/components/app_feedback.dart';
 import '../../../design_system/components/app_scaffold.dart';
 import '../../../design_system/components/section_header.dart';
 import '../../../design_system/components/status_tag.dart';
-import '../../../design_system/components/state_views.dart';
-import '../../../design_system/components/task_card.dart';
 import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
 import '../../../navigation/app_shell.dart';
 import '../../../navigation/navigation_config.dart';
 import '../../../shared/models/calendar_event.dart';
-import '../../../shared/models/dashboard_highlight.dart';
+import '../../../shared/models/focus_entry.dart';
 import '../../../shared/models/inbox_filter.dart';
 import '../../../shared/models/task_item.dart';
 import '../../calendar/data/demo_calendar_store.dart';
@@ -26,27 +24,30 @@ import '../../quick_add/presentation/quick_add_fab.dart';
 import '../../quick_add/presentation/quick_add_sheet.dart';
 import '../../tasks/data/demo_task_store.dart';
 import '../mock/dashboard_mock_data.dart';
-import 'widgets/highlight_rail.dart';
+import 'widgets/focus_section.dart';
 import 'widgets/inbox_stat_card.dart';
 import 'widgets/overview_grid.dart';
 import 'widgets/quick_actions_panel.dart';
 import 'widgets/today_progress_card.dart';
-import 'widgets/today_timeline.dart';
 
 /// 工作台的第一屏：**概览**（策划案 2.1 / 三）。
 ///
-/// 信息层次（严格按策划案六部分，从上到下）：
+/// 信息层次（从上到下）：
 /// 1. 问候区
 /// 2. 今日任务进度环
-/// 3. 重要事项横向卡片
+/// 3. 今日概览统计条
 /// 4. 待处理消息统计
-/// 5. 今日学习安排
+/// 5. **重点与今日安排**（V2.5 起由「重要事项 + 今日学习安排 + 今日待办」
+///    三块合并而成）
 /// 6. 快捷操作
 ///
-/// 六部分之外额外保留了「今日概览」横向统计条与「今日待办」列表：
-/// - 统计条给出的是**原始计数**（几项待办、几天后考试），进度环给的是比例，
-///   两者不可互相替代；
-/// - 待办列表是概览页唯一能勾选完成任务的地方，删掉就得让用户多跳一次页面。
+/// V2.5 合并的理由：那三块回答的是同一个问题——「我现在该干什么」，
+/// 却各占一屏、各有一套筛选。同一条任务会在「重要事项」和「今日待办」里
+/// 各出现一次，任务和它派生出的日历事件也会各出现一次。合并后一条只出现
+/// 一次，内部按「已逾期 → 今日 → 即将到来」分段。
+///
+/// 保留「今日概览」统计条：它给的是**原始计数**（几项待办、几天后考试），
+/// 进度环给的是比例，两者不可互相替代。
 class DashboardPage extends StatefulWidget {
   const DashboardPage({super.key});
 
@@ -113,12 +114,12 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  /// 点「重要事项」卡片。
+  /// 点「重点与今日安排」的一行。
   ///
-  /// 卡片可能指向一条任务（逾期 / 今日截止），也可能指向一场考试或个人
-  /// 安排。任务进详情页，事件打开事件详情面板（与日历页点事件一致）。
-  void _openHighlight(DashboardHighlight item) {
-    final String? taskId = item.taskId;
+  /// 任务进详情页；考试 / 个人安排 / 学习计划打开事件详情面板（与日历页
+  /// 点事件是同一个面板）。
+  void _openFocusEntry(FocusEntry entry) {
+    final String? taskId = entry.taskId;
     if (taskId != null) {
       final TaskItem? task = _store.byId(taskId);
       if (task != null) {
@@ -126,7 +127,7 @@ class _DashboardPageState extends State<DashboardPage>
         return;
       }
     }
-    final String? eventId = item.eventId;
+    final String? eventId = entry.eventId;
     if (eventId != null) {
       final CalendarEvent? event = _calendar.eventById(eventId);
       if (event != null) {
@@ -134,21 +135,23 @@ class _DashboardPageState extends State<DashboardPage>
         return;
       }
     }
-    // 兜底：卡片指向的东西在点之前被删掉了。退回任务列表，
+    // 兜底：这一条在点之前被删掉了。退回任务列表，
     // 至少给个反馈，而不是「点了没反应」。
     _openWorkbench(WorkbenchTab.tasks);
   }
 
-  /// 概览页也能勾选：勾选圆环已经画在卡片上了，点了没反应比没有更糟。
-  void _toggleTask(TaskItem task) {
-    _store.toggle(task.id);
-    final bool completed = _store.items
-        .firstWhere(
-          (TaskItem t) => t.id == task.id,
-          orElse: () => task,
-        )
-        .isCompleted;
-    AppFeedback.message(context, completed ? '已标记完成 · 演示数据不保存' : '已恢复为待完成');
+  /// 概览页也能勾选：勾选圆环已经画在行上了，点了没反应比没有更糟。
+  ///
+  /// 完成后这一行会**立刻从板块消失**（已完成的任务不进「重点与今日安排」），
+  /// 所以下方必须同时给一条带「撤销」的提示——行没了却什么都不说，
+  /// 用户会怀疑自己点掉了什么。
+  void _toggleTask(String taskId) {
+    _store.toggle(taskId);
+    final TaskItem? latest = _store.byId(taskId);
+    AppFeedback.message(
+      context,
+      latest != null && latest.isCompleted ? '已标记完成 · 演示数据不保存' : '已恢复为待完成',
+    );
   }
 
   @override
@@ -158,17 +161,8 @@ class _DashboardPageState extends State<DashboardPage>
     final DashboardSnapshot snapshot =
         DashboardMockData.snapshot(currentTime, _store.items);
 
-    // 今日安排只保留「还没结束」的事件，并按开始时间排序。
-    final List<CalendarEvent> upcomingEvents = snapshot.todayEvents
-        .where((CalendarEvent e) => e.hasNotEndedAt(currentTime))
-        .toList()
-      ..sort((CalendarEvent a, CalendarEvent b) =>
-          (a.startMinutes ?? 0).compareTo(b.startMinutes ?? 0));
-    final List<TaskItem> pendingTasks = snapshot.todayTasks
-        .where((TaskItem t) => !t.isCompleted)
-        .toList();
-
-    // 逾期条数：从今天这批任务里数，与任务页的「逾期」口径一致。
+    // 逾期条数：与任务页的「逾期」口径一致。只数今天这批任务里的过期项
+    // （进度环说的是「今天的任务里有几项已经过了截止时间」）。
     final int overdueCount = snapshot.todayTasks
         .where((TaskItem t) => t.status(currentTime) == TaskStatus.overdue)
         .length;
@@ -208,19 +202,25 @@ class _DashboardPageState extends State<DashboardPage>
           ),
           const SizedBox(height: AppSpacing.sectionGap),
 
-          // ③ 重要事项（横向卡片）
+          // ③ 重点与今日安排（V2.5：三块合并成一块）
           SectionHeader(
-            title: '重要事项',
-            subtitle: snapshot.highlights.isEmpty
-                ? '今天没有需要特别关注的事'
-                : '${snapshot.highlights.length} 件值得留意',
+            title: '重点与今日安排',
+            subtitle: snapshot.focusEntries.isEmpty
+                ? '现在没有要赶的安排'
+                : '先处理逾期，再看今天',
             actionLabel: '全部任务',
             onAction: () => _openWorkbench(WorkbenchTab.tasks),
           ),
           const SizedBox(height: AppSpacing.m),
-          HighlightRail(
-            highlights: snapshot.highlights,
-            onTap: _openHighlight,
+          FocusSection(
+            entries: snapshot.focusEntries,
+            onTap: _openFocusEntry,
+            onToggle: (FocusEntry entry) {
+              final String? taskId = entry.taskId;
+              if (taskId != null) {
+                _toggleTask(taskId);
+              }
+            },
           ),
           const SizedBox(height: AppSpacing.sectionGap),
 
@@ -238,48 +238,7 @@ class _DashboardPageState extends State<DashboardPage>
           ),
           const SizedBox(height: AppSpacing.sectionGap),
 
-          // ⑤ 今日学习安排
-          SectionHeader(
-            title: '今日学习安排',
-            subtitle: upcomingEvents.isEmpty ? '今天的安排都结束了' : '接下来要做的事',
-            actionLabel: '日历',
-            onAction: () => _switchTab(AppTab.calendar),
-          ),
-          const SizedBox(height: AppSpacing.m),
-          TodayTimeline(
-            events: upcomingEvents,
-            now: currentTime,
-            // 与日历点事件打开的是同一个面板：能看详情、进关联任务、
-            // 标记完成、启动专注（后者标注为后续版本）。
-            onTap: (CalendarEvent event) =>
-                showEventDetailSheet(context, event),
-          ),
-          const SizedBox(height: AppSpacing.sectionGap),
-
-          // 今日待办：概览页唯一能直接勾完成的地方。
-          SectionHeader(
-            title: '今日待办',
-            subtitle: '${pendingTasks.length} 项待完成',
-            actionLabel: '查看全部',
-            onAction: () => _openWorkbench(WorkbenchTab.tasks),
-          ),
-          const SizedBox(height: AppSpacing.m),
-          if (pendingTasks.isEmpty)
-            _buildEmptyTasks(context, snapshot.todayCompleted)
-          else
-            for (int i = 0; i < pendingTasks.length; i++) ...<Widget>[
-              if (i > 0) const SizedBox(height: AppSpacing.itemGap),
-              TaskCard(
-                task: pendingTasks[i],
-                now: currentTime,
-                // 直接进这一条的详情，而不是切到任务 Tab 让他自己找。
-                onTap: () => _openTaskDetail(pendingTasks[i]),
-                onToggle: () => _toggleTask(pendingTasks[i]),
-              ),
-            ],
-          const SizedBox(height: AppSpacing.sectionGap),
-
-          // ⑥ 快捷操作
+          // ⑤ 快捷操作
           const SectionHeader(title: '快捷操作', subtitle: '常用动作一步到位'),
           const SizedBox(height: AppSpacing.m),
           // 四项对齐策划案 2.1：添加任务 / 添加考试 / 个人安排 / 导入消息。
@@ -330,23 +289,6 @@ class _DashboardPageState extends State<DashboardPage>
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildEmptyTasks(BuildContext context, int completedToday) {
-    if (completedToday > 0) {
-      // 今天确实有事、但都做完了 —— 给正反馈，而不是假装「没有安排」。
-      return EmptyState(
-        icon: Icons.verified_outlined,
-        title: '今天的待办都完成了',
-        message: '已完成 $completedToday 项。休息一下，或者提前看看明天的安排。',
-      );
-    }
-    // 空态：极简线稿图标 + 指定文案。
-    return const EmptyState(
-      icon: Icons.local_cafe_outlined,
-      title: '今天没有既定安排',
-      message: '去读本书吧，或者让 AI 帮你生成学习计划',
     );
   }
 
