@@ -257,7 +257,7 @@ void main() {
     await settle();
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('已删除该消息（演示数据）'), findsOneWidget);
+    expect(find.text('已移入回收站，7 天后自动清除（演示数据）'), findsOneWidget);
     expect(
       tester.widgetList(find.byType(InboxMessageCard)).length,
       before - 1,

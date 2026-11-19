@@ -541,15 +541,57 @@ class ArrangementStore extends ChangeNotifier {
   }
 
   /// 删除消息 → 进回收站。**不动已有安排**（安排仍然 active）。
+  ///
+  /// 两条门禁（V2.7 B2）：
+  /// - **只收消息**。手动创建的安排没有原文、没有来源，进回收站既没有可恢复的
+  ///   内容也没有「恢复到清单」的意义，直接返回 `false`。
+  /// - 已经在回收站里的再删一次是幂等无操作，不刷新 [deletedAt]——
+  ///   否则重复点删除会偷偷把 7 天倒计时续上。
   bool moveToRecycle(String messageId, {DateTime? now}) {
     _ensureSeeded();
     final int index = _indexOfMessage(messageId);
     if (index < 0) {
       return false;
     }
-    _items![index] = _items![index].copyWith(
+    final Arrangement a = _items![index];
+    if (!a.hasMessage) {
+      return false;
+    }
+    if (a.messageState == MessageState.recycle) {
+      return true;
+    }
+    _items![index] = a.copyWith(
       messageState: MessageState.recycle,
       deletedAt: now ?? AppClock.now(),
+    );
+    notifyListeners();
+    return true;
+  }
+
+  /// 撤销「删除」：把消息从回收站拿回来，回到删除前的样子。
+  ///
+  /// 用于删除后那条 3 秒提示条上的「撤销」。恢复的秘密在于
+  /// [arrangementState] 从来没被回收站改动过：
+  /// - 原来没安排 → 回到 `pending · none`（继续待处理）；
+  /// - 原来有安排 → 回到 `processed · active`（已处理 + 安排还在）。
+  ///
+  /// 这条路径**不建任何安排**，与 [restoreFromRecycle] 是两件事：
+  /// 一个是「我刚才误删了，退回去」，一个是「把这条消息重新做成清单安排」。
+  bool undoRecycle(String messageId) {
+    _ensureSeeded();
+    final int index = _indexOfMessage(messageId);
+    if (index < 0) {
+      return false;
+    }
+    final Arrangement a = _items![index];
+    if (a.messageState != MessageState.recycle) {
+      return false;
+    }
+    _items![index] = a.copyWith(
+      messageState: a.arrangementState == ArrangementState.none
+          ? MessageState.pending
+          : MessageState.processed,
+      clearDeletedAt: true,
     );
     notifyListeners();
     return true;

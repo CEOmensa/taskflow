@@ -80,7 +80,7 @@ void main() {
     await swipeToTrigger(tester);
 
     expect(find.text('删除这条消息？'), findsOneWidget);
-    expect(find.text('删除后将从收集箱移除。'), findsOneWidget);
+    expect(find.text('删除后将移入回收站，保留 7 天，期间可以恢复到清单。'), findsOneWidget);
     expect(find.widgetWithText(SecondaryButton, '取消'), findsOneWidget);
 
     final Finder deleteBtn = find.widgetWithText(PrimaryButton, '删除');
@@ -88,8 +88,8 @@ void main() {
     expect(tester.widget<PrimaryButton>(deleteBtn).dangerous, isTrue,
         reason: '删除是破坏性操作，必须用危险样式');
 
-    // 要求 6：让用户知道这次操作不会写真实数据库。
-    expect(find.textContaining('不会写入真实数据库'), findsOneWidget);
+    // 要求 6：让用户知道这次操作不会写真实数据库（V2.7 B2 改成「本地演示数据」）。
+    expect(find.textContaining('本地演示数据'), findsOneWidget);
   });
 
   testWidgets('点「删除」才真的移除，并给出可撤销的底部提示',
@@ -104,7 +104,7 @@ void main() {
 
     expect(find.text('删除这条消息？'), findsNothing);
     expect(cardCount(tester), before - 1);
-    expect(find.text('已删除该消息（演示数据）'), findsOneWidget);
+    expect(find.text('已移入回收站，7 天后自动清除（演示数据）'), findsOneWidget);
 
     // 撤销沿用原有能力
     await tester.ensureVisible(find.byType(SnackBarAction));

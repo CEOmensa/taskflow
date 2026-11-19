@@ -543,15 +543,14 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
   /// 返回 false 的三种情况都算取消：点「取消」、系统返回键、点弹窗外部。
   /// 卡片由 [SwipeConfirmCard] 负责平滑滑回原位，这里只回答"删不删"。
   ///
-  /// 文案严格按验收要求：标题「删除这条消息？」，说明「删除后将从收集箱移除。」，
-  /// 按钮「取消」/「删除」，删除按钮走危险样式。
-  /// 「不会写数据库」这层意思放在脚注而不是主说明里——主说明只讲这次操作做什么。
+  /// 文案（V2.7 B2）：删除**不再**是彻底移除，所以主说明必须写明去向——
+  /// 「删除后将移入回收站」比「将从收集箱移除」准确，后者会让用户以为没救了。
   Future<bool> _confirmDelete() async {
     final bool? confirmed = await ConfirmDialog.show(
       context,
       title: '删除这条消息？',
-      message: '删除后将从收集箱移除。',
-      footnote: '演示数据：只从当前列表移除，不会写入真实数据库。',
+      message: '删除后将移入回收站，保留 7 天，期间可以恢复到清单。',
+      footnote: '本地演示数据：只在当前运行会话里保留，退出应用后恢复初始状态。',
       confirmLabel: '删除',
       cancelLabel: '取消',
       dangerous: true,
@@ -560,13 +559,17 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
     return confirmed ?? false;
   }
 
-  /// 确认之后的真正删除：可撤销，避免演示时误删找不回来。
+  /// 确认之后的删除：进回收站，可撤销。
+  ///
+  /// 「撤销」走 [DemoInboxStore.undoRecycle]——把记录从回收站拿回删除前的状态，
+  /// **不是**重新插一条新记录。重新插一条会在库里留下同 id 的两行，
+  /// 那是 B1 那条「同一 messageId 只有一条记录」的底线。
   void _delete(InboxMessage message) {
-    final int index = _messages.indexWhere((InboxMessage m) => m.id == message.id);
-    if (index < 0) {
+    final bool moved = _store.moveToRecycle(message.id);
+    if (!moved) {
+      AppFeedback.message(context, '删除失败，消息未改变');
       return;
     }
-    _store.removeAt(index);
     final ScaffoldMessengerState? messenger =
         ScaffoldMessenger.maybeOf(context);
     if (messenger == null) {
@@ -575,7 +578,7 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
-        content: const Text('已删除该消息（演示数据）'),
+        content: const Text('已移入回收站，7 天后自动清除（演示数据）'),
         duration: const Duration(seconds: 4),
         // `SnackBar.persist` 默认等于 `action != null`：带「撤销」的提示条
         // 默认永不自动消失，duration 会被忽略。这里显式关掉。
@@ -586,7 +589,7 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
             if (!mounted) {
               return;
             }
-            _store.insert(index, message);
+            _store.undoRecycle(message.id);
           },
         ),
       ),

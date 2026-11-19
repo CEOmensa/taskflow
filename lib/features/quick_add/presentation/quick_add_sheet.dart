@@ -90,7 +90,8 @@ class QuickAddSheet extends StatefulWidget {
     this.initialKind = QuickAddKind.task,
     this.initialTitle = '',
     this.title = '快速添加',
-    this.showKindSelector = true,
+    this.showKindSelector,
+    this.submitLabel,
     this.editingTask,
   });
 
@@ -113,7 +114,17 @@ class QuickAddSheet extends StatefulWidget {
   /// 从任务页「添加任务」进来时关掉：用户点的就是「添加任务」，
   /// 再让他确认一遍「这是任务吗」纯属浪费一屏高度——关掉这一行后，
   /// 主按钮才回得到首屏（否则内容超长，要滚一下才能点到「加入任务列表」）。
-  final bool showKindSelector;
+  ///
+  /// `null`（默认）= 按模式自动决定：新建显示、编辑不显示。
+  /// 回收站的「恢复到清单」是唯一显式传 `true` 的编辑场景——
+  /// 那条消息原来的安排可能已经删了，用户要能趁恢复的机会改类型。
+  final bool? showKindSelector;
+
+  /// 主按钮文案；`null` 时按模式与类型自动决定。
+  ///
+  /// 「恢复到清单」需要写「恢复」而不是「保存修改」：这不是在改一条
+  /// 已经存在的安排，而是在把它重新做出来。
+  final String? submitLabel;
 
   /// 非空表示**编辑这条任务**，而不是新建。
   ///
@@ -139,21 +150,25 @@ class QuickAddSheet extends StatefulWidget {
     QuickAddKind initialKind = QuickAddKind.task,
     String initialTitle = '',
     String title = '快速添加',
-    bool showKindSelector = true,
+    bool? showKindSelector,
+    String? submitLabel,
+    String? subtitle,
     TaskItem? editingTask,
   }) {
     final bool editing = editingTask != null;
     return AppBottomSheet.show<QuickAddResult>(
       context,
       title: title,
-      subtitle: editing
-          ? '改完点保存，任务列表、详情和日历会一起更新'
-          : '一句话说清楚就行，识别不了的部分你还能手动改',
+      subtitle: subtitle ??
+          (editing
+              ? '改完点保存，任务列表、详情和日历会一起更新'
+              : '一句话说清楚就行，识别不了的部分你还能手动改'),
       child: QuickAddSheet(
         initialKind: initialKind,
         initialTitle: initialTitle,
         title: title,
         showKindSelector: showKindSelector,
+        submitLabel: submitLabel,
         editingTask: editingTask,
       ),
     );
@@ -166,6 +181,9 @@ class QuickAddSheet extends StatefulWidget {
 class _QuickAddSheetState extends State<QuickAddSheet> {
   /// 编辑模式下要改的那条任务；空表示新建。
   TaskItem? get _editing => widget.editingTask;
+
+  /// 类型三选一到底显不显示：显式传值优先，没传就按新建 / 编辑自动决定。
+  bool get _showKinds => widget.showKindSelector ?? !widget.isEditing;
 
   late final TextEditingController _text = TextEditingController(
     text: _editing?.title ?? widget.initialTitle,
@@ -521,7 +539,7 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
         ],
         const SizedBox(height: AppSpacing.l),
 
-        if (widget.showKindSelector && !widget.isEditing) ...<Widget>[
+        if (_showKinds) ...<Widget>[
           _label(context, '类型'),
           const SizedBox(height: AppSpacing.s),
           Wrap(
@@ -725,9 +743,10 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
         const SizedBox(height: AppSpacing.l),
 
         PrimaryButton(
-          label: widget.isEditing
-              ? '保存修改'
-              : (_kind == QuickAddKind.task ? '加入任务列表' : '加入日历'),
+          label: widget.submitLabel ??
+              (widget.isEditing
+                  ? '保存修改'
+                  : (_kind == QuickAddKind.task ? '加入任务列表' : '加入日历')),
           icon: widget.isEditing ? Icons.check_rounded : Icons.add_rounded,
           onPressed: _submit,
         ),

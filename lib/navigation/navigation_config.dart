@@ -83,6 +83,7 @@ class AppRoutes {
   static const String themeSettings = '/settings/theme';
   static const String about = '/settings/about';
   static const String aiModel = '/ai/model';
+  static const String recycleBin = '/profile/recycle';
 }
 
 /// 全局 Navigator key。放在配置层，避免 AppShell 与路由表互相 import。

@@ -14,6 +14,7 @@ import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
 import '../../../navigation/app_shell.dart';
 import '../../../navigation/navigation_config.dart';
+import '../../../shared/data/arrangement_store.dart';
 import '../../../shared/models/inbox_filter.dart';
 import '../../ai_assistant/data/ai_chat_stats.dart';
 import '../../calendar/data/demo_calendar_store.dart';
@@ -43,6 +44,8 @@ class _ProfilePageState extends State<ProfilePage> {
   final DemoInboxStore _inbox = DemoInboxStore.instance;
   final DemoCalendarStore _calendar = DemoCalendarStore.instance;
   final AiChatStats _aiChat = AiChatStats.instance;
+  /// 回收站条数直接读中央 Store：适配器里没有这一项（它不是清单也不是消息）。
+  final ArrangementStore _arrangements = ArrangementStore.instance;
 
   @override
   void initState() {
@@ -53,6 +56,10 @@ class _ProfilePageState extends State<ProfilePage> {
     // 四个数据源都要监听：任何一处条数变了，宫格上的数字必须立刻跟着变,
     // 否则用户刚在消息页处理完一条，回到这里还显示旧数字。
     _aiChat.addListener(_onChanged);
+    // 前三个适配器的通知本来就会转发给中央 Store，这里多监听一次是**刻意的**：
+    // 回收站条数不受适配器投影影响（回收站里的记录不进消息、不进清单），
+    // 只靠中央 Store 自己那条通知才准。重复回调只是多一次 setState，无副作用。
+    _arrangements.addListener(_onChanged);
   }
 
   @override
@@ -61,6 +68,7 @@ class _ProfilePageState extends State<ProfilePage> {
     _inbox.removeListener(_onChanged);
     _calendar.removeListener(_onChanged);
     _aiChat.removeListener(_onChanged);
+    _arrangements.removeListener(_onChanged);
     super.dispose();
   }
 
@@ -238,16 +246,11 @@ class _ProfilePageState extends State<ProfilePage> {
               DataManageCell(
                 icon: Icons.delete_outline_rounded,
                 label: '回收站',
-                value: '0 条',
-                // 删除走的是「撤销 SnackBar」，没有回收站。这里如实写 0，
-                // 并在点开时说明「删除靠即时撤销，没有二次回收」。
-                onTap: () => _placeholder(
-                  context,
-                  '回收站',
-                  '项目一没有回收站：删除任务或消息后，请在底部提示条里点「撤销」，'
-                  '过时即彻底移除。真实回收站随数据库一起交付。',
-                  Icons.delete_outline_rounded,
-                ),
+                // 真实条数（V2.7 B2）。以前这里写死 0 并弹「没有回收站」，
+                // 现在删除的消息真的会进回收站，数字必须是真的。
+                value: '${_arrangements.recycledCount} 条',
+                onTap: () =>
+                    Navigator.of(context).pushNamed(AppRoutes.recycleBin),
               ),
               DataManageCell(
                 icon: Icons.data_usage_rounded,

@@ -188,8 +188,9 @@ arrangementState ∈ { none, active, deleted }
 2. **消息卡片仍按旧六态显示标签与筛选**。三态 `messageState` 已经生效，但界面读的是
    `legacyMessageStatus`。B3 删掉旧标签与七个筛选后才真正切换。
 3. **「转化为已处理」还叫「归档」**。语义已经是 `processed + none`，文案 B3 改。
-4. **回收站只有数据层**。`moveToRecycle` / `restoreFromRecycle` / `purgeMessage` /
-   `purgeExpired` 都能用，但没有界面；「我的 → 回收站」格子仍写「0 / 项目一没有回收站」。
+4. ~~**回收站只有数据层**~~ —— **B2 已补**：界面、7 天清理、永久删除、
+   恢复到清单都在 `features/recycle/`，删除消息也改成进回收站。
+   详见 `docs/b2_recycle_notes.md`。
 5. **页面转化的展示标记仍是两段式**：`addTask(messageId:)` 一次性写入
    `processed + active`（数据层已经原子），只有 `legacyMessageStatus` 滞后 260ms，
    为的是保住「卡片先滑回原位、再移出列表」的动画。

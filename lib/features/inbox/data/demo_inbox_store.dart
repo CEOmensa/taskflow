@@ -27,8 +27,13 @@ class DemoInboxStore implements Listenable {
   /// 过滤条件是 `messageId != null`——**不是** `messageState`：
   /// 手动创建的安排 `messageState` 也是 `processed`，
   /// 按状态过滤会让它们混进消息列表。
+  ///
+  /// 回收站里的记录也在这条规则之外（V2.7 B2）：它们只属于回收站，
+  /// 一旦出现在待处理或已处理列表里，「删除」就等于没删。
+  /// 需要看回收站请用 [ArrangementStore.recycled]。
   List<InboxMessage> get items {
     return _store.messages
+        .where((Arrangement a) => !a.isRecycled)
         .map((Arrangement a) => a.toInboxMessage())
         .whereType<InboxMessage>()
         .toList(growable: false);
@@ -69,6 +74,15 @@ class DemoInboxStore implements Listenable {
   void insert(int index, InboxMessage message) {
     _store.insertMessage(index, message);
   }
+
+  /// 删除 → 进回收站（V2.7 B2）。
+  ///
+  /// 不再物理删除：删掉的消息要在回收站里留 7 天，期间能恢复到清单。
+  /// 返回 `false` 表示这条不是消息（手动安排）或找不到，调用方不该动界面。
+  bool moveToRecycle(String messageId) => _store.moveToRecycle(messageId);
+
+  /// 撤销「删除」：把消息从回收站拿回删除前的状态（不建安排）。
+  bool undoRecycle(String messageId) => _store.undoRecycle(messageId);
 
   /// 把演示消息恢复成初始状态（「清理演示数据」用）。
   void resetToSeed() => _store.resetToSeed();

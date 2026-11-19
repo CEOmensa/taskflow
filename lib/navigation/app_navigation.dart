@@ -4,6 +4,7 @@ import '../app/app_config.dart';
 import '../design_system/components/placeholder_page.dart';
 import '../features/inbox/presentation/import_message_page.dart';
 import '../features/profile/presentation/settings_pages.dart';
+import '../features/recycle/presentation/recycle_bin_page.dart';
 import '../features/tasks/presentation/task_detail_page.dart';
 import 'app_shell.dart';
 import 'navigation_config.dart';
@@ -44,6 +45,9 @@ class AppNavigation {
 
       case AppRoutes.importMessage:
         return _page<Object?>(const ImportMessagePage(), settings);
+
+      case AppRoutes.recycleBin:
+        return _page<Object?>(const RecycleBinPage(), settings);
 
       case AppRoutes.themeSettings:
         return _page<Object?>(const ThemeSettingsPage(), settings);
