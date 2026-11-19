@@ -421,7 +421,7 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
       if (name.isEmpty) {
         return;
       }
-      final TaskItem task = TaskItem(
+      final TaskItem draftTask = TaskItem(
         id: 'msg-task-${message.id}-${AppClock.now().microsecondsSinceEpoch}',
         title: name,
         dueAt: draft.dueAt,
@@ -434,14 +434,18 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
         origin: message.origin,
         note: '由收集箱消息生成的演示任务',
       );
+      final TaskItem task;
       try {
-        DemoTaskStore.instance.add(task);
+        // 传 messageId：中央 Store 会**复用这条消息的 id** 作为安排主键，
+        // 于是「消息与安排同一个主键」，重复点转也不会建出第二条。
+        // 返回的是最终落库的那条（id 可能与 draftTask 不同）。
+        task = DemoTaskStore.instance.add(draftTask, messageId: message.id);
       } catch (_) {
         if (!mounted) {
           return;
         }
         // 状态一个字不动：消息仍在「未处理」里，也不会留下半个任务。
-        DemoTaskStore.instance.removeById(task.id);
+        DemoTaskStore.instance.removeById(draftTask.id);
         AppFeedback.message(context, '创建失败，消息仍标记为未处理');
         return;
       }

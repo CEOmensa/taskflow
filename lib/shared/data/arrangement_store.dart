@@ -1,0 +1,846 @@
+import 'package:flutter/foundation.dart';
+
+import '../../core/utils/app_clock.dart';
+import '../../features/calendar/data/demo_calendar_seed.dart';
+import '../../features/inbox/mock/inbox_mock_data.dart';
+import '../../features/tasks/mock/tasks_mock_data.dart';
+import '../models/arrangement.dart';
+import '../models/calendar_event.dart';
+import '../models/inbox_message.dart';
+import '../models/task_item.dart';
+
+/// **全应用唯一的可写数据源**（V2.7，决策 56 / 用户 B1 指令第 2 条）。
+///
+/// ## 为什么要有它
+///
+/// V2.1–V2.6 有四个地方各存一份"安排"：`DemoTaskStore`（清单）、
+/// `DemoCalendarStore`（日历独立事件 + 任务投影）、`DemoInboxStore`（消息）、
+/// 以及页面里的临时覆盖表。于是每一版都在修同一类 bug：
+/// 「日历上挪到 9:00，清单里还写着 10:00」。
+///
+/// 现在只有一份 `List<Arrangement>`。清单、概览、日历、消息
+/// **全都从它读、全都写回它**，没有第二份列表，也没有第二套通知。
+///
+/// ## 三条约定
+///
+/// 1. 消息派生的记录 `messageId != null`；手动安排 `messageId == null`。
+///    消息域查询一律以 `messageId != null` 为准，**不能只看 `messageState`**。
+/// 2. 同一 `messageId` 同时最多一条 `active` 安排（[convert] 是幂等的）。
+/// 3. 所有写入都会 `notifyListeners()`；页面与适配器只能读，不能改字段。
+class ArrangementStore extends ChangeNotifier {
+  ArrangementStore._();
+
+  static final ArrangementStore instance = ArrangementStore._();
+
+  List<Arrangement>? _items;
+
+  void _ensureSeeded() {
+    _items ??= _seed(AppClock.now());
+  }
+
+  // ---------------------------------------------------------------------------
+  // 读
+  // ---------------------------------------------------------------------------
+
+  /// 全量记录（只读快照）。
+  List<Arrangement> get all {
+    _ensureSeeded();
+    return List<Arrangement>.unmodifiable(_items!);
+  }
+
+  /// 清单 / 概览 / 日历要显示的安排（不含已删除、不含待处理消息）。
+  List<Arrangement> get arrangements {
+    _ensureSeeded();
+    return List<Arrangement>.unmodifiable(
+      _items!.where((Arrangement a) => a.isActive),
+    );
+  }
+
+  /// 消息域的全部记录。
+  ///
+  /// 过滤条件是 `messageId != null`，**不是** `messageState`——
+  /// 手动创建的安排 `messageState` 也是 `processed`，按状态过滤会让它们
+  /// 混进已处理列表。
+  List<Arrangement> get messages {
+    _ensureSeeded();
+    return List<Arrangement>.unmodifiable(
+      _items!.where((Arrangement a) => a.hasMessage),
+    );
+  }
+
+  List<Arrangement> get pendingMessages {
+    _ensureSeeded();
+    return List<Arrangement>.unmodifiable(
+      _items!.where(
+        (Arrangement a) =>
+            a.hasMessage && a.messageState == MessageState.pending,
+      ),
+    );
+  }
+
+  List<Arrangement> get processedMessages {
+    _ensureSeeded();
+    return List<Arrangement>.unmodifiable(
+      _items!.where(
+        (Arrangement a) =>
+            a.hasMessage && a.messageState == MessageState.processed,
+      ),
+    );
+  }
+
+  /// 回收站：按删除时间**从晚到早**（最新的在最上面）。
+  List<Arrangement> get recycled {
+    _ensureSeeded();
+    final List<Arrangement> list = _items!
+        .where((Arrangement a) => a.isRecycled)
+        .toList();
+    list.sort((Arrangement a, Arrangement b) {
+      final DateTime ad = a.deletedAt ?? DateTime(1970);
+      final DateTime bd = b.deletedAt ?? DateTime(1970);
+      return bd.compareTo(ad);
+    });
+    return List<Arrangement>.unmodifiable(list);
+  }
+
+  Arrangement? byId(String id) {
+    _ensureSeeded();
+    for (final Arrangement a in _items!) {
+      if (a.id == id) {
+        return a;
+      }
+    }
+    return null;
+  }
+
+  Arrangement? byMessageId(String messageId) {
+    _ensureSeeded();
+    for (final Arrangement a in _items!) {
+      if (a.messageId == messageId) {
+        return a;
+      }
+    }
+    return null;
+  }
+
+  /// 某个消息当前挂着的有效安排（没有则 null）。
+  Arrangement? activeOfMessage(String messageId) {
+    final Arrangement? a = byMessageId(messageId);
+    return (a != null && a.isActive) ? a : null;
+  }
+
+  int get activeCount => arrangements.length;
+
+  int get pendingMessageCount => pendingMessages.length;
+
+  int get processedMessageCount => processedMessages.length;
+
+  int get recycledCount => recycled.length;
+
+  // ---------------------------------------------------------------------------
+  // 写：通用
+  // ---------------------------------------------------------------------------
+
+  /// 插入一条记录（手动安排插到最前，用户刚加的应该第一眼看到）。
+  void add(Arrangement arrangement) {
+    _ensureSeeded();
+    if (_indexOf(arrangement.id) >= 0) {
+      // 主键冲突：不制造第二条，改为覆盖——同一 id 只能是同一条记录。
+      _items![_indexOf(arrangement.id)] = arrangement;
+    } else {
+      _items!.insert(0, arrangement);
+    }
+    notifyListeners();
+  }
+
+  /// 就地替换整条记录（适配器用）。
+  bool replace(Arrangement arrangement) {
+    _ensureSeeded();
+    final int index = _indexOf(arrangement.id);
+    if (index < 0) {
+      return false;
+    }
+    _items![index] = arrangement;
+    notifyListeners();
+    return true;
+  }
+
+  /// 切换完成状态。**改时间与改完成态是两件事**，互不影响。
+  bool toggle(String id) {
+    _ensureSeeded();
+    final int index = _indexOf(id);
+    if (index < 0 || !_items![index].isActive) {
+      return false;
+    }
+    _items![index] = _items![index].copyWith(
+      isCompleted: !_items![index].isCompleted,
+    );
+    notifyListeners();
+    return true;
+  }
+
+  /// 按 id 移除整条记录（取消撤销转化的场景）。
+  ///
+  /// 如果这条记录挂着有效安排，不物理删除——那是用户建的安排，
+  /// 删消息不该连带删计划。此时只剥离消息字段（见 [purgeMessage]）。
+  bool removeRecord(String id) {
+    _ensureSeeded();
+    final int index = _indexOf(id);
+    if (index < 0) {
+      return false;
+    }
+    final Arrangement a = _items![index];
+    if (a.isActive) {
+      _items![index] = a.copyWith(
+        clearMessage: true,
+        messageState: MessageState.processed,
+        clearDeletedAt: true,
+      );
+    } else {
+      _items!.removeAt(index);
+    }
+    notifyListeners();
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 写：清单 / 日历（适配器入口）
+  // ---------------------------------------------------------------------------
+
+  /// 新增一条任务型安排（快速添加、清单页输入框）。
+  ///
+  /// [messageId] 非空表示这条安排来自某条消息：此时**复用消息记录的 id**
+  /// （安排与消息同一个主键），只把安排侧字段激活，不新建第二条记录。
+  /// 返回最终落库的 [TaskItem]（它的 id 可能与传入的不同）。
+  TaskItem addTask(TaskItem task, {String? messageId}) {
+    _ensureSeeded();
+
+    if (messageId != null) {
+      final int index = _indexOfMessage(messageId);
+      if (index >= 0) {
+        final Arrangement base = _items![index];
+        final Arrangement updated = base.copyWith(
+          messageState: MessageState.processed,
+          arrangementType: ArrangementType.task,
+          arrangementTitle: task.title,
+          dueAt: task.dueAt,
+          clearDueAt: task.dueAt == null,
+          dueHasTime: task.dueHasTime,
+          startAt: task.startAt,
+          clearStartAt: task.startAt == null,
+          durationMinutes: task.durationMinutes,
+          clearDuration: task.durationMinutes == null,
+          isCompleted: task.isCompleted,
+          arrangementState: ArrangementState.active,
+          note: task.note,
+          origin: task.origin ?? base.origin,
+          legacyPriority: task.priority,
+          legacyCategory: task.category,
+          clearDeletedAt: true,
+        );
+        _items![index] = updated;
+        notifyListeners();
+        return updated.toTask()!;
+      }
+    }
+
+    final Arrangement arrangement = Arrangement(
+      id: task.id,
+      messageId: null,
+      // 手动安排：没有消息，所以 messageState 只能是「已处理」，
+      // 但它不会出现在任何消息查询里（那些查询以 messageId != null 为准）。
+      messageState: MessageState.processed,
+      arrangementType: ArrangementType.task,
+      arrangementTitle: task.title,
+      dueAt: task.dueAt,
+      dueHasTime: task.dueHasTime,
+      startAt: task.startAt,
+      durationMinutes: task.durationMinutes,
+      isCompleted: task.isCompleted,
+      arrangementState: ArrangementState.active,
+      note: task.note,
+      origin: task.origin,
+      legacyPriority: task.priority,
+      legacyCategory: task.category,
+    );
+    add(arrangement);
+    return arrangement.toTask()!;
+  }
+
+  /// 编辑一条安排（清单详情页保存）。
+  bool updateTask(TaskItem task) {
+    _ensureSeeded();
+    final int index = _indexOf(task.id);
+    if (index < 0) {
+      return false;
+    }
+    final Arrangement a = _items![index];
+    _items![index] = a.copyWith(
+      arrangementTitle: task.title,
+      dueAt: task.dueAt,
+      clearDueAt: task.dueAt == null,
+      dueHasTime: task.dueHasTime,
+      startAt: task.startAt,
+      clearStartAt: task.startAt == null,
+      durationMinutes: task.durationMinutes,
+      clearDuration: task.durationMinutes == null,
+      isCompleted: task.isCompleted,
+      note: task.note,
+      origin: task.origin,
+      legacyPriority: task.priority,
+      legacyCategory: task.category,
+    );
+    notifyListeners();
+    return true;
+  }
+
+  /// 删除安排。
+  ///
+  /// 有消息来源的安排**不物理删除**，改成 `arrangementState = deleted`：
+  /// 原消息要留在已处理列表里，并显示「关联安排已删除」——
+  /// 这是用户指令第二节第 5 条的硬要求。
+  bool removeArrangement(String id) {
+    _ensureSeeded();
+    final int index = _indexOf(id);
+    if (index < 0) {
+      return false;
+    }
+    final Arrangement a = _items![index];
+    if (a.hasMessage) {
+      _items![index] = a.copyWith(
+        arrangementState: ArrangementState.deleted,
+        messageState: MessageState.processed,
+      );
+    } else {
+      _items!.removeAt(index);
+    }
+    notifyListeners();
+    return true;
+  }
+
+  /// 撤销删除：按原下标插回（手动安排）或把软删除的重新激活（有消息的）。
+  void restoreArrangement(TaskItem task, int taskIndex) {
+    _ensureSeeded();
+    final int existing = _indexOf(task.id);
+    if (existing >= 0) {
+      _items![existing] = _items![existing].copyWith(
+        arrangementState: ArrangementState.active,
+        isCompleted: task.isCompleted,
+      );
+      notifyListeners();
+      return;
+    }
+    final Arrangement restored = Arrangement(
+      id: task.id,
+      messageId: null,
+      messageState: MessageState.processed,
+      arrangementType: ArrangementType.task,
+      arrangementTitle: task.title,
+      dueAt: task.dueAt,
+      dueHasTime: task.dueHasTime,
+      startAt: task.startAt,
+      durationMinutes: task.durationMinutes,
+      isCompleted: task.isCompleted,
+      arrangementState: ArrangementState.active,
+      note: task.note,
+      origin: task.origin,
+      legacyPriority: task.priority,
+      legacyCategory: task.category,
+    );
+    final int central = _centralIndexOfTaskSlot(taskIndex);
+    _items!.insert(central, restored);
+    notifyListeners();
+  }
+
+  /// 把一条安排挪到当天第 [newStartMinutes] 分钟。
+  ///
+  /// **已完成的安排照样能挪，且不会因此变回未完成**（V2.7 用户定）：
+  /// 「改时间」和「完成没完成」是两条轴，挪一下不撤销已经做完的结果。
+  bool move(String id, int newStartMinutes) {
+    _ensureSeeded();
+    final int index = _indexOf(id);
+    if (index < 0) {
+      return false;
+    }
+    final Arrangement a = _items![index];
+    if (!a.isActive) {
+      return false;
+    }
+
+    final int start = newStartMinutes.clamp(0, 1439);
+
+    if (a.arrangementType == ArrangementType.task) {
+      final DateTime? anchor = a.startAt ?? a.dueAt;
+      if (anchor == null) {
+        return false;
+      }
+      if (a.startAt == null && !a.dueHasTime) {
+        // 只到日的任务在日历上是一条「全天」条，没有可拖的时刻。
+        return false;
+      }
+      DateTime at(int minutes) => DateTime(
+            anchor.year,
+            anchor.month,
+            anchor.day,
+            minutes ~/ 60,
+            minutes % 60,
+          );
+      final int? duration = a.durationMinutes;
+      if (a.startAt != null) {
+        _items![index] = a.copyWith(startAt: at(start));
+      } else if (duration == null || duration <= 0) {
+        _items![index] = a.copyWith(dueAt: at(start));
+      } else {
+        _items![index] = a.copyWith(dueAt: at((start + duration).clamp(0, 1439)));
+      }
+      notifyListeners();
+      return true;
+    }
+
+    // 考试 / 个人安排：dueAt 就是块的起点，整体平移，时长不变。
+    final DateTime due = a.dueAt!;
+    _items![index] = a.copyWith(
+      dueAt: DateTime(due.year, due.month, due.day, start ~/ 60, start % 60),
+    );
+    notifyListeners();
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 写：消息域
+  // ---------------------------------------------------------------------------
+
+  /// 转为清单安排（幂等）。
+  ///
+  /// 先查三件事：记录在不在、有没有 `active` 安排、有没有已删除的旧安排。
+  /// 已有有效安排时**不新建**，直接返回原安排——同一条消息无论从消息页、
+  /// AI、回收站还是别的入口点多少次，都只会有一条安排。
+  Arrangement? convert(
+    String messageId, {
+    required ArrangementType type,
+    required String title,
+    DateTime? dueAt,
+    bool dueHasTime = true,
+    int? durationMinutes,
+    String? note,
+  }) {
+    _ensureSeeded();
+    final int index = _indexOfMessage(messageId);
+    if (index < 0) {
+      return null;
+    }
+    final Arrangement a = _items![index];
+    if (a.isActive) {
+      return a;
+    }
+    final Arrangement updated = a.copyWith(
+      messageState: MessageState.processed,
+      arrangementType: type,
+      arrangementTitle: title,
+      dueAt: dueAt,
+      clearDueAt: dueAt == null,
+      dueHasTime: dueHasTime,
+      durationMinutes: durationMinutes,
+      clearDuration: durationMinutes == null,
+      arrangementState: ArrangementState.active,
+      clearDeletedAt: true,
+      note: note ?? a.note,
+      legacyCalendarType: null,
+      // 消息侧的「已转化」标记要同步打上：这条 API 是一次完整操作
+      // （建安排 + 消息进已处理），不像页面那条「先建、延迟改状态」的流程。
+      legacyMessageStatus: MessageStatus.converted,
+      legacyConvertedToTask: true,
+      legacyCategory: type == ArrangementType.task
+          ? a.legacyCategory
+          : TaskCategory.personal,
+    );
+    _items![index] = updated;
+    notifyListeners();
+    return updated;
+  }
+
+  /// 转化为已处理：**不创建安排**，只把消息挪进已处理。
+  bool markProcessed(String messageId) {
+    _ensureSeeded();
+    final int index = _indexOfMessage(messageId);
+    if (index < 0) {
+      return false;
+    }
+    _items![index] = _items![index].copyWith(
+      messageState: MessageState.processed,
+      legacyMessageStatus: MessageStatus.archived,
+      legacyConvertedToTask: false,
+    );
+    notifyListeners();
+    return true;
+  }
+
+  /// 删除消息 → 进回收站。**不动已有安排**（安排仍然 active）。
+  bool moveToRecycle(String messageId, {DateTime? now}) {
+    _ensureSeeded();
+    final int index = _indexOfMessage(messageId);
+    if (index < 0) {
+      return false;
+    }
+    _items![index] = _items![index].copyWith(
+      messageState: MessageState.recycle,
+      deletedAt: now ?? AppClock.now(),
+    );
+    notifyListeners();
+    return true;
+  }
+
+  /// 从回收站恢复到清单。
+  ///
+  /// - 原安排只是软删除 → 复用原 id 重新激活；
+  /// - 原安排从未生成或已被永久删除 → 用同一条记录（id 不变）新建安排；
+  /// - 已有 `active` 安排 → 不重复创建，直接返回它。
+  Arrangement? restoreFromRecycle(
+    String messageId, {
+    required ArrangementType type,
+    required String title,
+    DateTime? dueAt,
+    bool dueHasTime = true,
+    int? durationMinutes,
+    String? note,
+  }) {
+    _ensureSeeded();
+    final int index = _indexOfMessage(messageId);
+    if (index < 0) {
+      return null;
+    }
+    final Arrangement a = _items![index];
+    if (a.isActive) {
+      _items![index] = a.copyWith(
+        messageState: MessageState.processed,
+        clearDeletedAt: true,
+      );
+      notifyListeners();
+      return _items![index];
+    }
+    final Arrangement updated = a.copyWith(
+      messageState: MessageState.processed,
+      arrangementType: type,
+      arrangementTitle: title,
+      dueAt: dueAt,
+      clearDueAt: dueAt == null,
+      dueHasTime: dueHasTime,
+      durationMinutes: durationMinutes,
+      clearDuration: durationMinutes == null,
+      arrangementState: ArrangementState.active,
+      clearDeletedAt: true,
+      note: note ?? a.note,
+      legacyCalendarType: null,
+      // 恢复出来的安排同样算「已转化」：消息回到了已处理列表，
+      // 并且重新挂上了有效安排。
+      legacyMessageStatus: MessageStatus.converted,
+      legacyConvertedToTask: true,
+    );
+    _items![index] = updated;
+    notifyListeners();
+    return updated;
+  }
+
+  /// 永久删除回收站里的记录。
+  ///
+  /// 如果它还挂着有效安排，只剥离消息字段——**删消息不该连带删计划**。
+  bool purgeMessage(String messageId) {
+    _ensureSeeded();
+    final int index = _indexOfMessage(messageId);
+    if (index < 0) {
+      return false;
+    }
+    final Arrangement a = _items![index];
+    if (a.isActive) {
+      _items![index] = a.copyWith(
+        clearMessage: true,
+        messageState: MessageState.processed,
+        clearDeletedAt: true,
+      );
+    } else {
+      _items!.removeAt(index);
+    }
+    notifyListeners();
+    return true;
+  }
+
+  /// 清理回收站里超过 [retentionDays] 天的记录，返回清理条数。
+  ///
+  /// 应用启动时和进入回收站时各调一次（V2.7 用户指令第三节第 3 条）。
+  int purgeExpired({DateTime? now, int retentionDays = 7}) {
+    _ensureSeeded();
+    final DateTime at = now ?? AppClock.now();
+    final List<String> expired = _items!
+        .where((Arrangement a) => a.isRecycled && a.isExpired(at, retentionDays: retentionDays))
+        .map((Arrangement a) => a.messageId ?? a.id)
+        .toList();
+    for (final String id in expired) {
+      purgeMessage(id);
+    }
+    return expired.length;
+  }
+
+  /// 适配器用：按消息对象整体覆写消息侧字段。
+  ///
+  /// 这是兼容层的唯一入口——旧 API 是 `setAt(index, message)`，
+  /// 语义是"把这条消息换成新版本"，安排侧不能被顺手抹掉。
+  bool applyMessage(InboxMessage message) {
+    _ensureSeeded();
+    final int index = _indexOfMessage(message.id);
+    if (index < 0) {
+      return false;
+    }
+    final Arrangement a = _items![index];
+    Arrangement updated = a.copyWith(
+      originalText: message.detail,
+      messageSummary: message.summary,
+      origin: message.origin,
+      receivedAt: message.receivedAt,
+      legacyMessageStatus: message.status,
+      legacyConvertedToTask: message.convertedToTask,
+    );
+
+    if (message.isConverted) {
+      updated = updated.copyWith(messageState: MessageState.processed);
+    } else if (message.isArchived) {
+      updated = updated.copyWith(messageState: MessageState.processed);
+    } else {
+      // 退回「待处理」：撤销转化 / 撤销删除都走这条。
+      updated = updated.copyWith(
+        messageState: MessageState.pending,
+        arrangementState: ArrangementState.none,
+        clearDeletedAt: true,
+      );
+    }
+    _items![index] = updated;
+    notifyListeners();
+    return true;
+  }
+
+  /// 适配器用：按原下标插回一条消息（撤销删除）。
+  void insertMessage(int index, InboxMessage message) {
+    _ensureSeeded();
+    final Arrangement arrangement = _fromMessage(message);
+    final int central = _centralIndexOfMessageSlot(index);
+    _items!.insert(central, arrangement);
+    notifyListeners();
+  }
+
+  /// 适配器用：删除一条消息记录。
+  bool removeMessage(String messageId) => purgeMessage(messageId);
+
+  // ---------------------------------------------------------------------------
+  // 写：日历独立事件
+  // ---------------------------------------------------------------------------
+
+  /// 新增一条日历独立事件（考试 / 个人安排；AI 建议的学习计划也走这里）。
+  void addEvent(CalendarEvent event) {
+    _ensureSeeded();
+    final int? start = event.startMinutes;
+    final int? end = event.endLabel.isEmpty ? null : event.endMinutes;
+    final DateTime base = event.date;
+    final int startMinutes = start ?? 0;
+    add(
+      Arrangement(
+        id: event.id,
+        messageId: null,
+        messageState: MessageState.processed,
+        arrangementType: ArrangementType.fromEventType(event.type),
+        legacyCalendarType:
+            event.type == EventType.study ? EventType.study : null,
+        arrangementTitle: event.title,
+        dueAt: DateTime(
+          base.year,
+          base.month,
+          base.day,
+          startMinutes ~/ 60,
+          startMinutes % 60,
+        ),
+        dueHasTime: !event.isAllDay,
+        durationMinutes:
+            (end != null && start != null && end > start) ? end - start : null,
+        arrangementState: ArrangementState.active,
+        note: event.note,
+        location: event.location,
+        isAiSuggested: event.isAiSuggested,
+      ),
+    );
+  }
+
+  /// 确认 AI 建议的学习计划（虚线变实线）。
+  bool confirmStudyPlan(String id) {
+    _ensureSeeded();
+    final int index = _indexOf(id);
+    if (index < 0) {
+      return false;
+    }
+    _items![index] = _items![index].copyWith(isAiSuggested: false);
+    notifyListeners();
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 重置
+  // ---------------------------------------------------------------------------
+
+  /// 恢复初始种子（「我的 → 数据管理 → 清理演示数据」）。
+  void resetToSeed() {
+    _items = null;
+    notifyListeners();
+  }
+
+  /// 丢弃状态，下次读取重新播种。
+  ///
+  /// 调用方有两个：三个兼容适配器的 `resetForTest()`，以及单元测试。
+  /// 不加 `@visibleForTesting`：适配器在 lib 里调用它，加了反而会报
+  /// 「只能在测试里用」的警告，而这条警告会掩盖真正的问题。
+  void resetForTest() {
+    _items = null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 内部：索引与播种
+  // ---------------------------------------------------------------------------
+
+  int _indexOf(String id) {
+    _ensureSeeded();
+    for (int i = 0; i < _items!.length; i++) {
+      if (_items![i].id == id) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  int _indexOfMessage(String messageId) {
+    _ensureSeeded();
+    for (int i = 0; i < _items!.length; i++) {
+      if (_items![i].messageId == messageId) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /// 消息投影里的第 [messageIndex] 个位置，对应中央列表的哪个下标。
+  int _centralIndexOfMessageSlot(int messageIndex) {
+    final List<int> indices = <int>[];
+    for (int i = 0; i < _items!.length; i++) {
+      if (_items![i].hasMessage) {
+        indices.add(i);
+      }
+    }
+    if (messageIndex < indices.length) {
+      return indices[messageIndex];
+    }
+    return indices.isEmpty ? 0 : indices.last + 1;
+  }
+
+  /// 任务投影里的第 [taskIndex] 个位置，对应中央列表的哪个下标。
+  int _centralIndexOfTaskSlot(int taskIndex) {
+    final List<int> indices = <int>[];
+    for (int i = 0; i < _items!.length; i++) {
+      final Arrangement a = _items![i];
+      if (a.isActive && a.arrangementType == ArrangementType.task) {
+        indices.add(i);
+      }
+    }
+    if (taskIndex < indices.length) {
+      return indices[taskIndex];
+    }
+    return indices.isEmpty ? 0 : indices.last + 1;
+  }
+
+  Arrangement _fromMessage(InboxMessage message) {
+    return Arrangement(
+      id: message.id,
+      messageId: message.id,
+      originalText: message.detail,
+      messageSummary: message.summary,
+      origin: message.origin,
+      receivedAt: message.receivedAt,
+      messageState: message.isPending
+          ? MessageState.pending
+          : MessageState.processed,
+      // 种子数据里那条「标了已转化但任务不存在」的消息（msg-003），
+      // 只能落成「安排已删除」——这正是要求里「关联安排已删除」的那一档。
+      arrangementState:
+          message.isConverted ? ArrangementState.deleted : ArrangementState.none,
+      legacyMessageStatus: message.status,
+      legacyConvertedToTask: message.convertedToTask,
+    );
+  }
+
+  /// 三份旧演示数据 → 一份中央列表。
+  ///
+  /// 顺序：消息 → 任务 → 日历独立事件。顺序不是随手定的：
+  /// - 消息在前，`DemoInboxStore.items` 投影出来的顺序与旧种子一致；
+  /// - 任务按种子顺序，清单页分组前的外观不变；
+  /// - 日历独立事件最后，反正日历视图会重新排序。
+  ///
+  /// **不做的事**：不按 `origin` 反查消息去建立关联（消息 002 和任务 001
+  /// 来源相同，但那只是"同一件事被两边演示到"，不是真的转化过——
+  /// 硬连起来等于伪造用户操作）。
+  static List<Arrangement> _seed(DateTime now) {
+    final List<Arrangement> items = <Arrangement>[];
+
+    for (final InboxMessage message in InboxMockData.items(now)) {
+      items.add(ArrangementStore.instance._fromMessage(message));
+    }
+
+    for (final TaskItem task in TasksMockData.items(now)) {
+      items.add(
+        Arrangement(
+          id: task.id,
+          messageId: null,
+          messageState: MessageState.processed,
+          arrangementType: ArrangementType.task,
+          arrangementTitle: task.title,
+          dueAt: task.dueAt,
+          dueHasTime: task.dueHasTime,
+          startAt: task.startAt,
+          durationMinutes: task.durationMinutes,
+          isCompleted: task.isCompleted,
+          arrangementState: ArrangementState.active,
+          note: task.note,
+          origin: task.origin,
+          legacyPriority: task.priority,
+          legacyCategory: task.category,
+        ),
+      );
+    }
+
+    for (final CalendarEvent event in CalendarSeedData.items(now)) {
+      final int? start = event.startMinutes;
+      final int? end = event.endLabel.isEmpty ? null : event.endMinutes;
+      final DateTime base = event.date;
+      final int startMinutes = start ?? 0;
+      items.add(
+        Arrangement(
+          id: event.id,
+          messageId: null,
+          messageState: MessageState.processed,
+          arrangementType: ArrangementType.fromEventType(event.type),
+          legacyCalendarType:
+              event.type == EventType.study ? EventType.study : null,
+          arrangementTitle: event.title,
+          dueAt: DateTime(
+            base.year,
+            base.month,
+            base.day,
+            startMinutes ~/ 60,
+            startMinutes % 60,
+          ),
+          dueHasTime: !event.isAllDay,
+          durationMinutes:
+              (end != null && start != null && end > start) ? end - start : null,
+          arrangementState: ArrangementState.active,
+          note: event.note,
+          location: event.location,
+          isAiSuggested: event.isAiSuggested,
+        ),
+      );
+    }
+
+    return items;
+  }
+}
