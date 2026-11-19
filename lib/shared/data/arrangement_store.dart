@@ -210,37 +210,58 @@ class ArrangementStore extends ChangeNotifier {
   ///
   /// [messageId] 非空表示这条安排来自某条消息：此时**复用消息记录的 id**
   /// （安排与消息同一个主键），只把安排侧字段激活，不新建第二条记录。
-  /// 返回最终落库的 [TaskItem]（它的 id 可能与传入的不同）。
-  TaskItem addTask(TaskItem task, {String? messageId}) {
+  ///
+  /// 这条兼容入口与 [convert] 受同一套门禁约束（B1 验收要求），
+  /// 否则旧页面能绕过 `convert` 直接把已删除/回收站的消息重新激活：
+  ///
+  /// - `pending · none` → 激活，返回落库结果；
+  /// - `* · active` → **原样返回已有安排**，不覆盖标题、类型、日期、时长；
+  /// - `recycle` / `* · deleted` / `processed · none` → 返回 `null`，一个字不改；
+  /// - `messageId` 找不到对应消息 → 返回 `null`（不伪造一条带 messageId 的记录）。
+  ///
+  /// 返回 `null` 时调用方必须提示失败并保持原状态，不能自己再补一条。
+  /// 手动新增（`messageId == null`）不受影响。
+  TaskItem? addTask(TaskItem task, {String? messageId}) {
     _ensureSeeded();
 
     if (messageId != null) {
       final int index = _indexOfMessage(messageId);
-      if (index >= 0) {
-        final Arrangement base = _items![index];
-        final Arrangement updated = base.copyWith(
-          messageState: MessageState.processed,
-          arrangementType: ArrangementType.task,
-          arrangementTitle: task.title,
-          dueAt: task.dueAt,
-          clearDueAt: task.dueAt == null,
-          dueHasTime: task.dueHasTime,
-          startAt: task.startAt,
-          clearStartAt: task.startAt == null,
-          durationMinutes: task.durationMinutes,
-          clearDuration: task.durationMinutes == null,
-          isCompleted: task.isCompleted,
-          arrangementState: ArrangementState.active,
-          note: task.note,
-          origin: task.origin ?? base.origin,
-          legacyPriority: task.priority,
-          legacyCategory: task.category,
-          clearDeletedAt: true,
-        );
-        _items![index] = updated;
-        notifyListeners();
-        return updated.toTask()!;
+      if (index < 0) {
+        return null;
       }
+      final Arrangement base = _items![index];
+      // 已有有效安排：直接返回它，绝不拿新草稿覆盖用户已经确认过的字段。
+      if (base.arrangementState == ArrangementState.active) {
+        return base.toTask();
+      }
+      // 只有「待处理、且从未生成过安排」才允许激活。
+      final bool convertible = base.messageState == MessageState.pending &&
+          base.arrangementState == ArrangementState.none;
+      if (!convertible) {
+        return null;
+      }
+      final Arrangement updated = base.copyWith(
+        messageState: MessageState.processed,
+        arrangementType: ArrangementType.task,
+        arrangementTitle: task.title,
+        dueAt: task.dueAt,
+        clearDueAt: task.dueAt == null,
+        dueHasTime: task.dueHasTime,
+        startAt: task.startAt,
+        clearStartAt: task.startAt == null,
+        durationMinutes: task.durationMinutes,
+        clearDuration: task.durationMinutes == null,
+        isCompleted: task.isCompleted,
+        arrangementState: ArrangementState.active,
+        note: task.note,
+        origin: task.origin ?? base.origin,
+        legacyPriority: task.priority,
+        legacyCategory: task.category,
+        clearDeletedAt: true,
+      );
+      _items![index] = updated;
+      notifyListeners();
+      return updated.toTask()!;
     }
 
     final Arrangement arrangement = Arrangement(
@@ -409,11 +430,23 @@ class ArrangementStore extends ChangeNotifier {
   // 写：消息域
   // ---------------------------------------------------------------------------
 
-  /// 转为清单安排（幂等）。
+  /// 转为清单安排（幂等 + 严格门禁）。
   ///
-  /// 先查三件事：记录在不在、有没有 `active` 安排、有没有已删除的旧安排。
-  /// 已有有效安排时**不新建**，直接返回原安排——同一条消息无论从消息页、
-  /// AI、回收站还是别的入口点多少次，都只会有一条安排。
+  /// **只有 `pending + none` 允许创建正式安排。**判断顺序是硬约束，
+  /// 每条都对应用户定下的一条规则，不要为了少写一行而合并：
+  ///
+  /// | 当前状态 | 返回 | 理由 |
+  /// |---|---|---|
+  /// | 找不到该 messageId | `null` | 不是消息记录 |
+  /// | `recycle · *` | `null` | 回收站只能走 [restoreFromRecycle] |
+  /// | `* · active` | 原安排 | 幂等，绝不建第二条、绝不覆盖字段 |
+  /// | `* · deleted` | `null` | 安排已删除，只能先进回收站再恢复 |
+  /// | `processed · none` | `null` | 已「转化为已处理」，不允许再转 |
+  /// | `pending · none` | 新安排 | 唯一合法入口 |
+  ///
+  /// 早先这里只判断了 `if (a.isActive) return a;`，等于把「安排已删除」
+  /// 与「从未生成过」混为一谈——删掉安排后再点一次转化就能复活，
+  /// 直接击穿「同一消息不重复生成」这条底线。B1 验收时补上。
   Arrangement? convert(
     String messageId, {
     required ArrangementType type,
@@ -429,9 +462,23 @@ class ArrangementStore extends ChangeNotifier {
       return null;
     }
     final Arrangement a = _items![index];
-    if (a.isActive) {
+    // ① 回收站里的消息不能直接转：必须先「恢复到清单」。
+    if (a.messageState == MessageState.recycle) {
+      return null;
+    }
+    // ② 已有有效安排：幂等返回原记录，一个字段都不改。
+    if (a.arrangementState == ArrangementState.active) {
       return a;
     }
+    // ③ 安排已删除：不允许直接重新转换（原消息只能显示「关联安排已删除」）。
+    if (a.arrangementState == ArrangementState.deleted) {
+      return null;
+    }
+    // ④ 已经「转化为已处理」但没有安排：这条路径不可逆，避免语义反复。
+    if (a.messageState == MessageState.processed) {
+      return null;
+    }
+    // ⑤ 走到这里只剩 `pending + none`。
     final Arrangement updated = a.copyWith(
       messageState: MessageState.processed,
       arrangementType: type,
@@ -459,13 +506,32 @@ class ArrangementStore extends ChangeNotifier {
   }
 
   /// 转化为已处理：**不创建安排**，只把消息挪进已处理。
+  ///
+  /// 合法输入只有两种（B1 验收要求）：
+  /// - `pending · none` → `processed · none`，返回 `true`；
+  /// - `processed · none` → 幂等，不改任何字段，返回 `true`。
+  ///
+  /// 其余状态一律 `false` 且不落任何修改：
+  /// `processed · active`（已转为清单）、`processed · deleted`（安排已删除）、
+  /// `recycle · *`（在回收站，只能先恢复）。放行它们会把「已转成清单的消息」
+  /// 悄悄降级成「普通已处理」，消息状态与安排状态就对不上了。
   bool markProcessed(String messageId) {
     _ensureSeeded();
     final int index = _indexOfMessage(messageId);
     if (index < 0) {
       return false;
     }
-    _items![index] = _items![index].copyWith(
+    final Arrangement a = _items![index];
+    final bool bareProcessed = a.messageState == MessageState.processed &&
+        a.arrangementState == ArrangementState.none;
+    if (bareProcessed) {
+      return true;
+    }
+    if (a.messageState != MessageState.pending ||
+        a.arrangementState != ArrangementState.none) {
+      return false;
+    }
+    _items![index] = a.copyWith(
       messageState: MessageState.processed,
       legacyMessageStatus: MessageStatus.archived,
       legacyConvertedToTask: false,
@@ -599,12 +665,22 @@ class ArrangementStore extends ChangeNotifier {
       legacyConvertedToTask: message.convertedToTask,
     );
 
-    if (message.isConverted) {
-      updated = updated.copyWith(messageState: MessageState.processed);
-    } else if (message.isArchived) {
+    if (message.isConverted || message.isArchived) {
       updated = updated.copyWith(messageState: MessageState.processed);
     } else {
-      // 退回「待处理」：撤销转化 / 撤销删除都走这条。
+      // 退回「待处理」：撤销转化 / 撤销删除走这条。
+      //
+      // 但这不能是无条件的——否则页面只要塞一个「待处理」的旧快照，
+      // 就能把已删除的安排复活、把回收站里的消息拽回待处理。
+      // 两条硬约束：
+      //   1. 回收站记录只能经 [restoreFromRecycle] 或 [purgeMessage] 离开；
+      //   2. 还有 `active` 安排时不能退回「没有安排」，那会凭空丢一条清单记录。
+      if (a.messageState == MessageState.recycle) {
+        return false;
+      }
+      if (a.arrangementState == ArrangementState.active) {
+        return false;
+      }
       updated = updated.copyWith(
         messageState: MessageState.pending,
         arrangementState: ArrangementState.none,

@@ -88,9 +88,9 @@ arrangementState ∈ { none, active, deleted }
 
 | 动作 | API | messageState | arrangementState | 备注 |
 |---|---|---|---|---|
-| 转为清单 | `convert(messageId, …)` | pending → processed | none/deleted → active | **幂等**：已有 active 直接返回原记录 |
-| 页面转化（兼容路径） | `addTask(task, messageId:)` | 不动（延迟 260ms 由页面置为 processed） | → active | 保留旧「先回弹再移出」的过渡动画 |
-| 转化为已处理 | `markProcessed(messageId)` | → processed | 不动（必为 none） | 不建安排 |
+| 转为清单 | `convert(messageId, …)` | pending → processed | none → active | **只接受 `pending · none`**，见 3.4 |
+| 页面转化（兼容路径） | `addTask(task, messageId:)` | pending → processed（**同一次写入完成**） | none → active | 与 `convert` 同一套门禁；滞后 260ms 的只有展示标记 |
+| 转化为已处理 | `markProcessed(messageId)` | pending → processed | 不动（必为 none） | 只接受 `pending · none`；`processed · none` 幂等 |
 | 删除消息 | `moveToRecycle(messageId, now:)` | → recycle | **不动** | 安排仍 active |
 | 恢复到清单 | `restoreFromRecycle(…)` | → processed | → active | 复用原 id |
 | 永久删除 | `purgeMessage(messageId)` | 记录消失 | — | **若挂着 active 安排 → 只剥离消息字段**，安排转成手动安排 |
@@ -98,6 +98,25 @@ arrangementState ∈ { none, active, deleted }
 | 勾选完成 | `toggle(id)` | 不动 | 不动 | 只改 `isCompleted` |
 | 拖时间 | `move(id, minutes)` | 不动 | 不动 | **已完成的也允许，且不改完成态** |
 | 7 天清理 | `purgeExpired(now:, retentionDays: 7)` | 记录消失 | — | 启动时 + 进回收站时各一次（B2 接线） |
+
+### 3.4 三个写入口的状态门禁（B1 验收补丁）
+
+第一版只写了 `if (a.isActive) return a;`，把「安排已删除」当成了「从未生成过」——
+删掉安排后再点一次转化就能复活，直接击穿「同一消息不重复生成」。
+现有实现是下表，**顺序即优先级**，改代码时不要合并条件：
+
+| 当前状态 | `convert` | `addTask(messageId:)` | `markProcessed` |
+|---|---|---|---|
+| 找不到该 messageId | `null` | `null` | `false` |
+| `recycle · *` | `null`（只能先恢复） | `null` | `false` |
+| `* · active` | 返回原记录，**字段一个不改** | 返回原安排，**字段一个不改** | `false` |
+| `* · deleted` | `null`（先回回收站再恢复） | `null` | `false` |
+| `processed · none` | `null` | `null` | `true`（幂等，不改字段） |
+| `pending · none` | 建安排 → `processed · active` | 建安排 → `processed · active` | → `processed · none` |
+
+第四条同类绕过路径也一起堵了：`applyMessage`（旧 `setAt`）不再无条件把记录
+退回 `pending · none`。现在只要记录在回收站、或还挂着 `active` 安排，就返回
+`false` 且不落任何修改——否则页面塞一个「待处理」的旧快照就能把删掉的安排复活。
 
 ---
 
@@ -142,6 +161,24 @@ arrangementState ∈ { none, active, deleted }
 - **copyWith 能清空**：截止 / 耗时 / 安排 / 回收站时间四种清空各断言一次。
 - **回收站 7 天**：注入 8 天前的删除时间 → 清理 1 条，今天删的不动。
 
+### 验收补丁新增的十三条（状态门禁）
+
+| # | 要求 | 用例 |
+|---|---|---|
+| 12 | `processed + deleted` 不能重新激活 | 「processed + deleted 调用 convert 不会重新激活安排」 |
+| 13 | `recycle + deleted` 不能重新激活 | 「recycle + deleted 调用 convert 不会重新激活安排」 |
+| 14 | `recycle + active` 不生成第二条 | 「recycle + active 调用 convert 不会生成第二条安排」 |
+| 15 | `addTask` 不能绕过门禁 | 「addTask(messageId:) 不能绕开 convert 的门禁」 |
+| 16 | 已有 active 时 `addTask` 不覆盖字段 | 「addTask(messageId:) 遇到已有 active 安排：返回原安排，不覆盖任何字段」 |
+| 17 | 已有 active 时 `convert` 只返回原安排 | 「已有 active 安排再次 convert：只返回原安排，字段原样」 |
+| 18 | `markProcessed` 不改 active 语义 | 「markProcessed 不能改变 active 安排的消息状态语义」 |
+| 19 | `markProcessed` 不碰回收站 | 「markProcessed 不能处理回收站消息，也不能碰已删除安排」 |
+| 20 | `markProcessed` 只放行 `pending · none` 且幂等 | 「markProcessed 只放行 pending + none，且幂等」 |
+| 21 | 只有 `restoreFromRecycle` 能恢复 | 「只有 restoreFromRecycle 能把回收站消息恢复成有效安排」 |
+| 22 | 恢复后仍只有一条 active | 「恢复已删除的安排：复用同一条记录，恢复后仍只有一条 active」 |
+| 23 | 任何状态下都不产生第二条记录 | 「同一个 messageId 在任何状态下都不会产生第二条记录」（十一步逐一数记录数） |
+| 24 | 两段式中间态不会漏成僵尸 | 「页面两段式转化的中间态：进库即 processed + active，不是 pending + active」 |
+
 ---
 
 ## 六、当前仍存在的兼容限制（B1 结束时）
@@ -153,10 +190,14 @@ arrangementState ∈ { none, active, deleted }
 3. **「转化为已处理」还叫「归档」**。语义已经是 `processed + none`，文案 B3 改。
 4. **回收站只有数据层**。`moveToRecycle` / `restoreFromRecycle` / `purgeMessage` /
    `purgeExpired` 都能用，但没有界面；「我的 → 回收站」格子仍写「0 / 项目一没有回收站」。
-5. **页面转化是两段式**：先建安排（消息仍 pending 260ms），再改消息状态。
-   目的是保住「卡片先滑回原位、再移出列表」的动画。中间有 260ms 的
-   `messageState = pending` + `active 安排` 的瞬时组合——**这是刻意保留的兼容行为**，
-   B3 重做消息页时可以改成一次原子操作。
+5. **页面转化的展示标记仍是两段式**：`addTask(messageId:)` 一次性写入
+   `processed + active`（数据层已经原子），只有 `legacyMessageStatus` 滞后 260ms，
+   为的是保住「卡片先滑回原位、再移出列表」的动画。
+   **不存在 `pending + active` 的中间态**——这一点在 B1 验收补丁里用测试钉住
+   （`页面两段式转化的中间态`），因为一旦允许那个组合存在，动画被打断就会
+   留下「有安排却仍算待处理」的僵尸记录。那 260ms 里的落库也不再看 widget
+   是否存活（`inbox_page` 里先写数据、再判 `mounted`），切页/退后台都不会漏。
+   B3 重做消息页时把展示标记并进同一次写入，这条限制随之消失。
 6. **学习计划仍以紫色渲染**。`ArrangementType` 里已经没有它（归入 personal），
    但种子那三条靠 `legacyCalendarType` 保住原样。B6 删除。
 7. **`DemoTaskStore.items` 不包含考试 / 个人安排**，所以概览的「近期安排」
@@ -166,11 +207,31 @@ arrangementState ∈ { none, active, deleted }
 
 ---
 
+## 六之二、B1 验收补丁（状态门禁）
+
+验收时发现 `convert()` 只判断 `isActive`，导致 `processed · deleted` 与
+`recycle · deleted` 的消息再次转化会被重新激活。修复范围：
+
+| 位置 | 改动 |
+|---|---|
+| `convert()` | 五段顺序门禁（见 3.4），只有 `pending · none` 能建安排 |
+| `addTask(messageId:)` | 同一套门禁；已有 active 时返回原安排**且不覆盖任何字段**；返回类型改 `TaskItem?` |
+| `markProcessed()` | 只放行 `pending · none`，`processed · none` 幂等，其余 `false` |
+| `applyMessage()` | 回收站记录、或还挂着 active 安排时，拒绝退回 `pending · none` |
+| `inbox_page` | 处理 `addTask` 返回 `null`：提示「已有安排（或安排已删除），不能重复生成」，不写任何数据 |
+
+新增 13 条用例（`test/arrangement_store_test.dart` 第八组），并用「临时退回旧逻辑」
+验证过它们是**真红**而不是复述实现：旧代码下 4 条立刻失败
+（`processed + deleted`、`recycle + deleted`、`recycle + active`、只有恢复才能建安排）。
+
+---
+
 ## 七、验证记录
 
 | 项 | 结果 |
 |---|---|
 | `flutter analyze lib test` | No issues found |
-| `./tools/test.sh` | **351 条全绿**（335 旧 + 16 新） |
+| `./tools/test.sh` | **364 条全绿**（335 旧 + 16 B1 + 13 门禁补丁） |
 | 旧测试改动 | **0 条断言被修改**（只改 3 行页面代码 + 4 个适配器实现） |
+| 门禁用例红绿验证 | 退回旧逻辑 → 4 条红；恢复后全绿 |
 | APK / 构建产物 | 未进入本次提交 |

@@ -434,12 +434,14 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
         origin: message.origin,
         note: '由收集箱消息生成的演示任务',
       );
-      final TaskItem task;
+      final TaskItem? created;
       try {
         // 传 messageId：中央 Store 会**复用这条消息的 id** 作为安排主键，
         // 于是「消息与安排同一个主键」，重复点转也不会建出第二条。
-        // 返回的是最终落库的那条（id 可能与 draftTask 不同）。
-        task = DemoTaskStore.instance.add(draftTask, messageId: message.id);
+        // 返回的是最终落库的那条（id 可能与 draftTask 不同）；
+        // 返回 null 表示状态门禁拒绝（安排已删除 / 已在回收站 / 已是普通已处理），
+        // 此时一条数据都没写，消息原样留在列表里。
+        created = DemoTaskStore.instance.add(draftTask, messageId: message.id);
       } catch (_) {
         if (!mounted) {
           return;
@@ -449,6 +451,17 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
         AppFeedback.message(context, '创建失败，消息仍标记为未处理');
         return;
       }
+      if (created == null) {
+        if (!mounted) {
+          return;
+        }
+        AppFeedback.message(
+          context,
+          '这条消息已经有安排（或安排已删除），不能重复生成——请到已处理里查看',
+        );
+        return;
+      }
+      final TaskItem task = created;
       if (!mounted) {
         return;
       }
@@ -461,23 +474,31 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
       // 卡片滑回原位、然后再移出列表——不然面板一关卡片就凭空消失。
       if (_filter.value == InboxFilter.pending) {
         await Future<void>.delayed(_leaveBeat);
-        if (!mounted) {
-          return;
-        }
       }
 
-      if (index >= 0) {
-        // 保留原始消息，只改状态并记下它变成了哪条任务。
+      // 落库**不依赖 widget 是否还活着**：这 260ms 里用户可能切页、退后台、
+      // 或者整个页面被 dispose。早先这里先 `if (!mounted) return;`，
+      // 结果安排已经建好、消息却还挂着「待处理」标记——下次进来会看到
+      // 一张「待处理但已有安排」的僵尸卡片。数据操作在前，界面提示在后。
+      final int at = _store.indexOfId(message.id);
+      if (at >= 0) {
         _store.setAt(
-          index,
-          _messages[index].copyWith(
+          at,
+          _store.items[at].copyWith(
             status: MessageStatus.converted,
             convertedToTask: true,
             convertedTaskId: task.id,
           ),
         );
       }
-      _showConvertedSnackBar(task: task, index: index, original: original);
+      if (!mounted) {
+        return;
+      }
+      _showConvertedSnackBar(
+        task: task,
+        index: at,
+        original: original ?? message,
+      );
     } finally {
       _converting = false;
     }

@@ -55,7 +55,11 @@ class DemoTaskStore implements Listenable {
   /// [messageId] 非空表示来自某条消息：此时复用消息记录的 id，
   /// 保证「消息和安排同一个主键」。返回值是**最终落库**的那条，
   /// 调用方应该用它（传入的 id 可能被替换成消息 id）。
-  TaskItem add(TaskItem task, {String? messageId}) {
+  ///
+  /// 返回 `null` 表示被门禁拒绝（消息已在回收站、安排已删除、
+  /// 或已经「转化为已处理」）。此时**没有任何数据被写入**，
+  /// 调用方必须提示失败，不能自己再补一条。
+  TaskItem? add(TaskItem task, {String? messageId}) {
     return _store.addTask(task, messageId: messageId);
   }
 

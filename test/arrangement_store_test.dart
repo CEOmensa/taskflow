@@ -14,8 +14,10 @@ import 'package:taskflow/shared/models/task_item.dart';
 /// V2.7 B1：唯一数据源的**行为契约**。
 ///
 /// 这一组不看界面，只看数据：如果这里错了，上面四个页面怎么改都是错的。
-/// 覆盖的是用户 B1 指令第 9 条列的十一条，外加两条守门用例
-/// （已完成可挪不改完成态、copyWith 能清空）。
+/// 覆盖：
+/// - 用户 B1 指令第 9 条列的十一条；
+/// - 两条守门（已完成可挪不改完成态、copyWith 能清空）；
+/// - 第八组十三条状态门禁（B1 验收时发现 `convert` 会复活已删除安排的补丁）。
 ///
 /// 注意：这个 getter 必须写在文件顶层。写在 `main()` 里 Dart 会当成
 /// 局部函数声明，`store.xxx` 变成「对函数调用成员」，编译期就报错。
@@ -51,7 +53,7 @@ void main() {
         dueAt: DateTime(2026, 11, 15, 15),
         durationMinutes: 60,
       ),
-    );
+    )!;
 
     // 中央 Store
     final Arrangement? inStore = store.byId(created.id);
@@ -365,5 +367,327 @@ void main() {
     expect(removed, 1);
     expect(store.byMessageId('msg-001'), isNull, reason: '超过 7 天要真的删掉');
     expect(store.byMessageId('msg-009'), isNotNull, reason: '今天删的不能动');
+  });
+
+  // ---------------------------------------------------------------------------
+  // ⑧ 状态门禁：B1 验收时发现的漏洞（已删除的安排被 convert 复活）
+  // ---------------------------------------------------------------------------
+  //
+  // 这一组守的是「同一 messageId 永远只有一条正式安排」这条底线。
+  // 每条用例都同时断言「返回值」和「库里一个字节都没变」——
+  // 只看返回值会漏掉「返回 null 但顺手改了状态」这种半吊子实现。
+
+  /// 某个 messageId 在中央库里出现了几次（结构上应该恒为 ≤ 1）。
+  int occurrences(String messageId) =>
+      store.all.where((Arrangement a) => a.messageId == messageId).length;
+
+  /// 已转化的种子消息（种子落成 `processed · deleted`：标了已转化但任务已不存在）。
+  const String deletedMsg = 'msg-003';
+  /// 待处理的种子消息。
+  const String pendingMsg = 'msg-001';
+
+  Arrangement? rec(String id) => store.byMessageId(id);
+
+  test('processed + deleted 调用 convert 不会重新激活安排', () {
+    expect(rec(deletedMsg)!.messageState, MessageState.processed);
+    expect(rec(deletedMsg)!.arrangementState, ArrangementState.deleted);
+
+    final Arrangement? revived = store.convert(
+      deletedMsg,
+      type: ArrangementType.task,
+      title: '趁虚而入',
+    );
+
+    expect(revived, isNull, reason: '安排已删除只能走回收站恢复，不能直接转');
+    expect(rec(deletedMsg)!.arrangementState, ArrangementState.deleted,
+        reason: '被拒绝时状态一个字节都不该改');
+    expect(rec(deletedMsg)!.arrangementTitle, isNull);
+    expect(store.arrangements.where((Arrangement a) => a.messageId == deletedMsg),
+        isEmpty,
+        reason: '不能凭空多出一条有效安排');
+    expect(occurrences(deletedMsg), 1);
+  });
+
+  test('recycle + deleted 调用 convert 不会重新激活安排', () {
+    store.moveToRecycle(deletedMsg, now: fixedNow);
+    expect(rec(deletedMsg)!.messageState, MessageState.recycle);
+    expect(rec(deletedMsg)!.arrangementState, ArrangementState.deleted);
+
+    expect(
+      store.convert(deletedMsg, type: ArrangementType.task, title: '回收站里复活'),
+      isNull,
+    );
+    expect(rec(deletedMsg)!.messageState, MessageState.recycle);
+    expect(rec(deletedMsg)!.arrangementState, ArrangementState.deleted);
+    expect(occurrences(deletedMsg), 1);
+  });
+
+  test('recycle + active 调用 convert 不会生成第二条安排', () {
+    // 先正常转一条
+    final Arrangement first =
+        store.convert(pendingMsg, type: ArrangementType.exam, title: '转过的安排')!;
+    // 再删消息（安排保持 active）
+    store.moveToRecycle(pendingMsg, now: fixedNow);
+    expect(rec(pendingMsg)!.messageState, MessageState.recycle);
+    expect(rec(pendingMsg)!.arrangementState, ArrangementState.active);
+
+    final Arrangement? again = store.convert(
+      pendingMsg,
+      type: ArrangementType.task,
+      title: '第二条？',
+    );
+
+    expect(again, isNull, reason: '回收站消息只能先恢复到清单');
+    expect(store.arrangements.where((Arrangement a) => a.messageId == pendingMsg),
+        hasLength(1));
+    expect(store.arrangements.first.id, first.id);
+    expect(rec(pendingMsg)!.arrangementTitle, '转过的安排',
+        reason: '已有安排不能被覆盖');
+    expect(occurrences(pendingMsg), 1);
+  });
+
+  test('addTask(messageId:) 不能绕开 convert 的门禁', () {
+    TaskItem draft(String title) => TaskItem(
+          id: 'draft-${title.hashCode}',
+          title: title,
+          dueAt: DateTime(2026, 11, 16, 10),
+        );
+
+    // ① processed + deleted
+    expect(
+      DemoTaskStore.instance.add(draft('绕过已删除'), messageId: deletedMsg),
+      isNull,
+    );
+    expect(rec(deletedMsg)!.arrangementState, ArrangementState.deleted);
+    expect(rec(deletedMsg)!.arrangementTitle, isNull);
+
+    // ② recycle + none（消息在回收站、从未生成安排）
+    store.moveToRecycle('msg-009', now: fixedNow);
+    expect(
+      DemoTaskStore.instance.add(draft('绕过回收站'), messageId: 'msg-009'),
+      isNull,
+    );
+    expect(rec('msg-009')!.arrangementState, ArrangementState.none);
+    expect(rec('msg-009')!.arrangementTitle, isNull);
+
+    // ③ processed + none（「转化为已处理」之后不许再转）
+    expect(store.markProcessed('msg-002'), isTrue);
+    expect(
+      DemoTaskStore.instance.add(draft('绕过已处理'), messageId: 'msg-002'),
+      isNull,
+    );
+    expect(rec('msg-002')!.arrangementState, ArrangementState.none);
+    expect(rec('msg-002')!.arrangementTitle, isNull);
+
+    // 一条都不许落进清单
+    expect(store.arrangements.where((Arrangement a) => a.arrangementType == ArrangementType.task && a.messageId != null), isEmpty);
+  });
+
+  test('addTask(messageId:) 遇到已有 active 安排：返回原安排，不覆盖任何字段', () {
+    final Arrangement created = store.convert(
+      pendingMsg,
+      type: ArrangementType.exam,
+      title: '原本的考试',
+      dueAt: DateTime(2026, 11, 20, 9),
+      durationMinutes: 60,
+    )!;
+    final DateTime originalDue = created.dueAt!;
+
+    final TaskItem? returned = DemoTaskStore.instance.add(
+      TaskItem(
+        id: 'draft-dup',
+        title: '后来的标题',
+        dueAt: DateTime(2026, 12, 31, 8),
+        durationMinutes: 120,
+      ),
+      messageId: pendingMsg,
+    );
+
+    expect(returned, isNotNull);
+    expect(returned!.id, created.id, reason: '返回的必须是原安排');
+    expect(returned.title, '原本的考试', reason: '标题不能被覆盖');
+
+    final Arrangement after = rec(pendingMsg)!;
+    expect(after.arrangementType, ArrangementType.exam, reason: '类型不能被覆盖');
+    expect(after.dueAt, originalDue, reason: '日期不能被覆盖');
+    expect(after.durationMinutes, 60, reason: '时长不能被覆盖');
+    expect(occurrences(pendingMsg), 1);
+  });
+
+  test('已有 active 安排再次 convert：只返回原安排，字段原样', () {
+    final Arrangement first =
+        store.convert(pendingMsg, type: ArrangementType.personal, title: '第一次')!;
+
+    final Arrangement? second = store.convert(
+      pendingMsg,
+      type: ArrangementType.task,
+      title: '第二次',
+      durationMinutes: 90,
+    );
+
+    expect(second, isNotNull);
+    expect(second!.id, first.id);
+    expect(second.arrangementType, ArrangementType.personal);
+    expect(second.arrangementTitle, '第一次');
+    expect(second.durationMinutes, isNull);
+    expect(store.arrangements.where((Arrangement a) => a.messageId == pendingMsg),
+        hasLength(1));
+  });
+
+  test('markProcessed 不能改变 active 安排的消息状态语义', () {
+    store.convert(pendingMsg, type: ArrangementType.task, title: '已转清单');
+    final Arrangement before = rec(pendingMsg)!;
+
+    expect(store.markProcessed(pendingMsg), isFalse, reason: '已转为清单的消息不该被降级');
+
+    final Arrangement after = rec(pendingMsg)!;
+    expect(after.messageState, MessageState.processed);
+    expect(after.arrangementState, ArrangementState.active);
+    expect(after.arrangementTitle, before.arrangementTitle);
+    expect(after.legacyConvertedToTask, isTrue, reason: '「已转化」标记不能被抹掉');
+    expect(occurrences(pendingMsg), 1);
+  });
+
+  test('markProcessed 不能处理回收站消息，也不能碰已删除安排', () {
+    // 回收站 + 无安排
+    store.moveToRecycle('msg-009', now: fixedNow);
+    expect(store.markProcessed('msg-009'), isFalse);
+    expect(rec('msg-009')!.messageState, MessageState.recycle);
+    expect(rec('msg-009')!.deletedAt, isNotNull);
+
+    // 已处理 + 安排已删除
+    expect(store.markProcessed(deletedMsg), isFalse);
+    expect(rec(deletedMsg)!.arrangementState, ArrangementState.deleted);
+
+    // 找不到的 id
+    expect(store.markProcessed('msg-not-exist'), isFalse);
+  });
+
+  test('markProcessed 只放行 pending + none，且幂等', () {
+    expect(store.markProcessed(pendingMsg), isTrue);
+    expect(rec(pendingMsg)!.messageState, MessageState.processed);
+    expect(rec(pendingMsg)!.arrangementState, ArrangementState.none,
+        reason: '转化为已处理绝不建安排');
+    expect(store.arrangements.where((Arrangement a) => a.messageId == pendingMsg),
+        isEmpty);
+
+    // 幂等：再来一次成功，状态不变
+    expect(store.markProcessed(pendingMsg), isTrue);
+    expect(rec(pendingMsg)!.messageState, MessageState.processed);
+    expect(rec(pendingMsg)!.arrangementState, ArrangementState.none);
+    expect(occurrences(pendingMsg), 1);
+  });
+
+  test('只有 restoreFromRecycle 能把回收站消息恢复成有效安排', () {
+    // 从未生成过的消息 → 进回收站（recycle + none）
+    store.moveToRecycle(pendingMsg, now: fixedNow);
+    expect(rec(pendingMsg)!.arrangementState, ArrangementState.none);
+
+    // 直接 convert 被拒
+    expect(
+      store.convert(pendingMsg, type: ArrangementType.task, title: '偷跑'),
+      isNull,
+    );
+    expect(rec(pendingMsg)!.messageState, MessageState.recycle);
+
+    // 走恢复流程：成功，且回到 processed + active
+    final Arrangement? restored = store.restoreFromRecycle(
+      pendingMsg,
+      type: ArrangementType.task,
+      title: '恢复出来的安排',
+    );
+    expect(restored, isNotNull);
+    expect(rec(pendingMsg)!.messageState, MessageState.processed);
+    expect(rec(pendingMsg)!.arrangementState, ArrangementState.active);
+    expect(rec(pendingMsg)!.deletedAt, isNull, reason: '恢复后不该还留着删除时间');
+    expect(rec(pendingMsg)!.arrangementTitle, '恢复出来的安排');
+  });
+
+  test('恢复已删除的安排：复用同一条记录，恢复后仍只有一条 active', () {
+    store.moveToRecycle(deletedMsg, now: fixedNow);
+    final int before = store.all.length;
+
+    final Arrangement? restored = store.restoreFromRecycle(
+      deletedMsg,
+      type: ArrangementType.exam,
+      title: '恢复的考试',
+    );
+
+    expect(restored, isNotNull);
+    expect(restored!.id, deletedMsg, reason: '软删除的安排复用原 id');
+    expect(store.all.length, before, reason: '恢复不是新建，总记录数不变');
+    expect(store.arrangements.where((Arrangement a) => a.messageId == deletedMsg),
+        hasLength(1));
+    expect(rec(deletedMsg)!.deletedAt, isNull);
+  });
+
+  test('同一个 messageId 在任何状态下都不会产生第二条记录', () {
+    // 把所有状态都走一遍，每一步都数一次
+    void expectSingle(String why) {
+      expect(occurrences(pendingMsg), 1, reason: why);
+    }
+
+    expectSingle('初始待处理');
+    store.convert(pendingMsg, type: ArrangementType.task, title: '转');
+    expectSingle('转为清单后');
+    store.convert(pendingMsg, type: ArrangementType.exam, title: '重复转');
+    expectSingle('重复转换后');
+    DemoTaskStore.instance.add(
+      TaskItem(id: 'again', title: '再绕一次'),
+      messageId: pendingMsg,
+    );
+    expectSingle('addTask 绕过之后');
+    store.markProcessed(pendingMsg);
+    expectSingle('markProcessed 被拒之后');
+    store.moveToRecycle(pendingMsg, now: fixedNow);
+    expectSingle('进回收站之后');
+    store.convert(pendingMsg, type: ArrangementType.task, title: '回收站里转');
+    expectSingle('回收站里 convert 被拒之后');
+    store.restoreFromRecycle(
+      pendingMsg,
+      type: ArrangementType.task,
+      title: '恢复',
+    );
+    expectSingle('恢复之后');
+    store.removeArrangement(pendingMsg);
+    expectSingle('删除安排之后');
+    store.convert(pendingMsg, type: ArrangementType.task, title: '删后再转');
+    expectSingle('删掉安排后 convert 被拒之后');
+  });
+
+  test('页面两段式转化的中间态：进库即 processed + active，不是 pending + active', () {
+    // 旧页面顺序：addTask(messageId) → 260ms 后把消息标成「已转化」。
+    // 数据层这一步就必须是完整转化，否则动画被打断时会留下
+    // 「有 active 安排却仍算待处理」的僵尸记录。
+    final TaskItem? created = DemoTaskStore.instance.add(
+      TaskItem(id: 'draft-beat', title: '两段式', dueAt: DateTime(2026, 11, 17, 9)),
+      messageId: pendingMsg,
+    );
+    expect(created, isNotNull);
+
+    final Arrangement mid = rec(pendingMsg)!;
+    expect(mid.messageState, MessageState.processed,
+        reason: '中间态不允许停在 pending，否则动画取消就漏成僵尸');
+    expect(mid.arrangementState, ArrangementState.active);
+
+    // 中间态再被 convert / addTask 碰一次，都不能生成第二条
+    expect(
+      store.convert(pendingMsg, type: ArrangementType.task, title: '撞中间态'),
+      isNotNull,
+    );
+    expect(
+      DemoTaskStore.instance.add(
+        TaskItem(id: 'draft-beat-2', title: '再撞一次'),
+        messageId: pendingMsg,
+      )?.id,
+      created!.id,
+    );
+    expect(occurrences(pendingMsg), 1);
+    expect(store.arrangements.where((Arrangement a) => a.messageId == pendingMsg),
+        hasLength(1));
+
+    // 滞后 260ms 的只有「展示层标记」：legacy 状态仍是待处理，卡片才留得住
+    expect(mid.legacyConvertedToTask, isFalse,
+        reason: 'B3 改成原子操作后，这条断言可以删');
   });
 }
