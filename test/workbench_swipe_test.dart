@@ -63,15 +63,19 @@ void main() {
   double pageLeft(WidgetTester tester, Type page) =>
       tester.getTopLeft(find.byType(page)).dx;
 
-  /// 从页面上方的非横向滚动区起手：避开卡片与横向列表，
-  /// 否则手势会被 [SwipeConfirmCard] / 横滑轨道抢走，测的就不是翻页了。
+  /// 从页面上方的非横向滚动区起手：避开卡片、搜索框与横向列表，
+  /// 否则手势会被 [SwipeConfirmCard] / 输入框 / 横滑轨道抢走，
+  /// 测的就不是翻页了。
+  ///
+  /// y=170 落在三个页面都存在的「页头与第一张卡片之间」那条空白带上
+  /// （V2.7 B3 起消息页的搜索框在最上面，y=100 会正好压在输入框上）。
   Future<void> swipeLeft(WidgetTester tester) async {
-    await tester.flingFrom(const Offset(400, 100), const Offset(-420, 0), 1200);
+    await tester.flingFrom(const Offset(400, 170), const Offset(-420, 0), 1200);
     await settle(tester);
   }
 
   Future<void> swipeRight(WidgetTester tester) async {
-    await tester.flingFrom(const Offset(400, 100), const Offset(420, 0), 1200);
+    await tester.flingFrom(const Offset(400, 170), const Offset(420, 0), 1200);
     await settle(tester);
   }
 

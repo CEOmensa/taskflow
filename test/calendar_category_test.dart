@@ -13,9 +13,10 @@ import 'package:taskflow/features/calendar/presentation/calendar_page.dart';
 import 'package:taskflow/features/calendar/presentation/widgets/day_detail_sheet.dart';
 import 'package:taskflow/features/calendar/presentation/widgets/month_grid.dart';
 import 'package:taskflow/features/dashboard/mock/dashboard_mock_data.dart';
-import 'package:taskflow/features/inbox/presentation/widgets/convert_to_task_sheet.dart';
+import 'package:taskflow/features/inbox/presentation/widgets/convert_to_arrangement_sheet.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/shared/models/calendar_event.dart';
+import 'package:taskflow/shared/models/arrangement.dart';
 import 'package:taskflow/shared/models/inbox_message.dart';
 import 'package:taskflow/shared/models/task_item.dart';
 import 'package:taskflow/features/inbox/mock/inbox_mock_data.dart';
@@ -123,14 +124,28 @@ void main() {
       expect(labels.length, 4);
     });
 
-    test('收集箱转任务不再猜出「课程任务」', () {
-      // 这条消息提到「课程」，但既不是作业也不是复习、实验 → 归个人计划
+    test('收集箱转安排：课程调整按「任务」预选，不凭空猜成考试', () {
+      // V2.7 B3：转清单面板按消息里的说法预选类型，只认「考试」这一类词。
       final InboxMessage message = InboxMockData.items(fixedNow).firstWhere(
         (InboxMessage m) => m.detail.contains('课程调整'),
       );
       expect(
-        ConvertToTaskSheet.guessCategory(message),
-        TaskCategory.personal,
+        ConvertToArrangementSheet.guessType(message),
+        ArrangementType.task,
+      );
+    });
+
+    test('收集箱转安排：写了「考试」的消息预选为考试', () {
+      final InboxMessage message = InboxMessage(
+        id: 'msg-exam',
+        summary: '高数期末考试安排',
+        detail: '高数期末考试定在 12 月 20 日上午，考场另行通知。',
+        receivedAt: fixedNow,
+        status: MessageStatus.review,
+      );
+      expect(
+        ConvertToArrangementSheet.guessType(message),
+        ArrangementType.exam,
       );
     });
 

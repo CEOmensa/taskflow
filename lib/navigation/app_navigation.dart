@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../app/app_config.dart';
 import '../design_system/components/placeholder_page.dart';
 import '../features/inbox/presentation/import_message_page.dart';
+import '../features/inbox/presentation/processed_messages_page.dart';
 import '../features/profile/presentation/settings_pages.dart';
 import '../features/recycle/presentation/recycle_bin_page.dart';
 import '../features/tasks/presentation/task_detail_page.dart';
@@ -45,6 +46,9 @@ class AppNavigation {
 
       case AppRoutes.importMessage:
         return _page<Object?>(const ImportMessagePage(), settings);
+
+      case AppRoutes.processedMessages:
+        return _page<Object?>(const ProcessedMessagesPage(), settings);
 
       case AppRoutes.recycleBin:
         return _page<Object?>(const RecycleBinPage(), settings);

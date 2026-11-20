@@ -172,7 +172,7 @@ void main() {
     }
   });
 
-  testWidgets('点待处理消息卡：跳到消息 Tab 并自动应用「未处理」筛选',
+  testWidgets('点待处理消息卡：跳到消息 Tab 并直接落在待处理列表',
       (WidgetTester tester) async {
     await openDashboard(tester);
 
@@ -180,12 +180,11 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
 
-    // 已经在消息 Tab（列表页的固定文案）。
-    expect(find.text('消息列表'), findsOneWidget);
-
-    // 筛选已切到「未处理」：标题行显示的是未处理条数。
+    // 已经在消息 Tab：V2.7 B3 起一级页面就是「待处理 + 已处理汇总卡」，
+    // 进来第一眼看到的就是待处理，不需要再切筛选。
+    expect(find.text('待处理'), findsOneWidget);
     final int pending = DemoInboxStore.instance.pendingCount;
-    expect(find.textContaining('$pending 条'), findsWidgets);
+    expect(find.text('共 $pending 条'), findsOneWidget);
   });
 
   testWidgets('快捷操作四项齐全：任务 / 考试 / 个人安排 / 导入消息',
@@ -279,7 +278,7 @@ void main() {
     expect(find.text('类型：个人安排'), findsOneWidget);
   });
 
-  testWidgets('快捷操作「导入消息」进入消息 Tab 并停在未处理筛选',
+  testWidgets('快捷操作「导入消息」进入消息 Tab 的待处理列表',
       (WidgetTester tester) async {
     await openDashboard(tester);
 
@@ -294,9 +293,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
 
-    expect(find.text('消息列表'), findsOneWidget);
+    expect(find.text('待处理'), findsOneWidget);
     final int pending = DemoInboxStore.instance.pendingCount;
-    expect(find.textContaining('$pending 条'), findsWidgets);
+    expect(find.text('共 $pending 条'), findsOneWidget);
   });
 
   testWidgets('重点与今日安排为空时给一句说明，不留空白',

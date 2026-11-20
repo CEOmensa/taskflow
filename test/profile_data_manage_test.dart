@@ -178,7 +178,7 @@ void main() {
     expect(find.textContaining('项 · 演示数据'), findsWidgets);
   });
 
-  testWidgets('点「消息」格：跳到消息 Tab 并只看未处理', (WidgetTester tester) async {
+  testWidgets('点「消息」格：跳到消息 Tab 的待处理列表', (WidgetTester tester) async {
     await openProfile(tester);
 
     await tester.tap(
@@ -190,7 +190,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
 
-    expect(find.text('消息列表'), findsOneWidget);
+    expect(find.text('待处理'), findsOneWidget);
   });
 
   testWidgets('小屏 + 1.35 倍字体：宫格与面板都不溢出', (WidgetTester tester) async {

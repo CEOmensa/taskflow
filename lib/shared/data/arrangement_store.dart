@@ -68,16 +68,29 @@ class ArrangementStore extends ChangeNotifier {
     );
   }
 
+  /// 待处理消息（B3 一级列表的数据源）。
+  ///
+  /// 三个条件缺一不可：是消息、还没处理、也还没有安排。
+  /// 第三个条件是防御性的——`pending + active` 在门禁下不可能出现，
+  /// 但真出现了也绝不能把它当成「待处理」摆在一级页面上：那等于给用户
+  /// 一条「已经进了清单却还在等你处理」的僵尸卡片。
   List<Arrangement> get pendingMessages {
     _ensureSeeded();
     return List<Arrangement>.unmodifiable(
       _items!.where(
         (Arrangement a) =>
-            a.hasMessage && a.messageState == MessageState.pending,
+            a.hasMessage &&
+            a.messageState == MessageState.pending &&
+            a.arrangementState == ArrangementState.none,
       ),
     );
   }
 
+  /// 已处理消息（B3 二级列表的数据源）。
+  ///
+  /// 三种形态都算已处理：`processed · active`（转为清单）、
+  /// `processed · none`（转化为已处理）、`processed · deleted`（安排已删除）。
+  /// 回收站里的记录不在此列——它们的 `messageState` 是 `recycle`。
   List<Arrangement> get processedMessages {
     _ensureSeeded();
     return List<Arrangement>.unmodifiable(

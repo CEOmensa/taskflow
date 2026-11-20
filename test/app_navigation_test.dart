@@ -87,12 +87,10 @@ void main() {
 
     // 回工作台：不应该被重置成「概览」
     await tester.tap(find.byIcon(Icons.dashboard_outlined));
-    // 消息页有一颗刻意做成无限循环的「AI 提取中」闪烁圆点，
-    // pumpAndSettle 在这里等不到静止，按固定时长推进即可。
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('今日概览'), findsNothing);
-    expect(find.text('消息列表'), findsOneWidget);
+    expect(find.text('待处理'), findsOneWidget, reason: '仍然停在消息 Tab');
   });
 
   testWidgets('底部导航可以切到 AI 助手与我的', (WidgetTester tester) async {

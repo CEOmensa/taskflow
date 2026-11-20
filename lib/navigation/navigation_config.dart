@@ -80,6 +80,7 @@ class AppRoutes {
   static const String placeholder = '/placeholder';
   static const String taskDetail = '/tasks/detail';
   static const String importMessage = '/inbox/import';
+  static const String processedMessages = '/inbox/processed';
   static const String themeSettings = '/settings/theme';
   static const String about = '/settings/about';
   static const String aiModel = '/ai/model';

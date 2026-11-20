@@ -4,7 +4,7 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/features/inbox/mock/inbox_mock_data.dart';
-import 'package:taskflow/features/inbox/presentation/widgets/convert_to_task_sheet.dart';
+import 'package:taskflow/features/inbox/presentation/widgets/convert_to_arrangement_sheet.dart';
 import 'package:taskflow/shared/models/inbox_message.dart';
 import 'package:taskflow/app/app.dart';
 import 'package:taskflow/app/app_theme.dart';
@@ -129,7 +129,7 @@ void main() {
             child: Scaffold(
               body: SingleChildScrollView(
                 padding: const EdgeInsets.all(AppSpacing.xl),
-                child: ConvertToTaskSheet(message: message),
+                child: ConvertToArrangementSheet(message: message),
               ),
             ),
           ),

@@ -50,34 +50,23 @@ class WorkbenchPageState extends State<WorkbenchPage> {
 
   final PageController _pageController = PageController();
 
-  /// 消息 Tab 的筛选条件。
-  ///
-  /// 提到这一层是因为「概览 → 待处理消息 → 消息 Tab」需要**带着筛选条件**
-  /// 跳过去（策划案 2.1-B-4）。筛选本身仍然由消息页读写，这里只是持有它，
-  /// 保证跨 Tab 传参不需要重建页面、也不会丢状态。
-  final ValueNotifier<InboxFilter> _messageFilter =
-      ValueNotifier<InboxFilter>(InboxFilter.all);
-
   WorkbenchTab get currentTab => WorkbenchTab.values[_index];
 
   @override
   void dispose() {
     _pageController.dispose();
-    _messageFilter.dispose();
     super.dispose();
   }
 
-  /// 切到指定 Tab；[messageFilter] 非空时同时改消息筛选条件。
+  /// 切到指定 Tab。
+  ///
+  /// [messageFilter] 是 V2.6 及以前「带着筛选条件跳进消息页」的遗留参数。
+  /// V2.7 B3 起消息页只有「待处理 + 已处理汇总卡」两层，没有筛选 Chip 了，
+  /// 这个参数**不再影响界面**；保留签名是为了不动概览、我的、外壳三处的
+  /// 调用点（它们的入口语义在 B5 / B8 一起收口）。
   void openTab(WorkbenchTab tab, {InboxFilter? messageFilter}) {
-    if (messageFilter != null) {
-      _messageFilter.value = messageFilter;
-    }
     final int target = tab.index;
     if (_index == target) {
-      // 已经在这个 Tab：筛选条件可能变了，也要重建一次。
-      if (messageFilter != null) {
-        setState(() {});
-      }
       return;
     }
     setState(() => _index = target);
@@ -174,10 +163,7 @@ class WorkbenchPageState extends State<WorkbenchPage> {
                       KeepAlivePage(
                         child: TickerMode(
                           enabled: _index == 2,
-                          child: InboxPage(
-                            embedded: true,
-                            filterNotifier: _messageFilter,
-                          ),
+                          child: const InboxPage(embedded: true),
                         ),
                       ),
                     ],

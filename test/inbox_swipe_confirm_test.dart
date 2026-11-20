@@ -5,7 +5,7 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/design_system/components/app_card.dart';
-import 'package:taskflow/features/inbox/presentation/widgets/convert_to_task_sheet.dart';
+import 'package:taskflow/features/inbox/presentation/widgets/convert_to_arrangement_sheet.dart';
 import 'package:taskflow/features/inbox/presentation/widgets/inbox_message_card.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
@@ -213,7 +213,7 @@ void main() {
     expect(find.text('删除这条消息？'), findsNothing,
         reason: '右滑不该触发删除确认');
     expect(cardCount(tester), before, reason: '右滑不删除任何消息');
-    expect(find.byType(ConvertToTaskSheet), findsOneWidget,
+    expect(find.byType(ConvertToArrangementSheet), findsOneWidget,
         reason: '右滑应打开真正的转化面板');
     // 第九轮起右滑和左滑共用同一套位移：面板弹起时卡片停在触发位（+88）可见，
     // 而不是提前归位或提前滑走。
@@ -251,6 +251,6 @@ void main() {
     expect(tester.getTopLeft(cardSurface()).dx, closeTo(restX, 0.5),
         reason: '取消后必须精确回到原位');
     expect(cardCount(tester), before);
-    expect(find.byType(ConvertToTaskSheet), findsNothing);
+    expect(find.byType(ConvertToArrangementSheet), findsNothing);
   });
 }

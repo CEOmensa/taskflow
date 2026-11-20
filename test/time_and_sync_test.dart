@@ -8,13 +8,14 @@ import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/design_system/components/task_card.dart';
 import 'package:taskflow/features/dashboard/presentation/dashboard_page.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
+import 'package:taskflow/features/inbox/presentation/inbox_page.dart';
 import 'support/workbench_nav.dart';
 
 /// 第三轮验收整改的回归测试：
 /// - 首页与任务页共用一份演示数据（增删勾选后另一页同步变）；
 /// - 快速添加不编造截止时间；
 /// - 应用一直开着时，跨分钟 / 跨天会自动刷新；
-/// - 收集箱的 AI 状态明确标了「（演示）」。
+/// - 消息页不再显示任何 AI 过程态（V2.7 B3 起「待识别 / 待确认 / 疑似重复」下线）。
 ///
 /// 时间用 [AppClock] 注入，否则 `pump(Duration)` 只推进 fake async 的计时器，
 /// `DateTime.now()` 根本不动，跨分钟刷新永远测不到。
@@ -226,19 +227,27 @@ void main() {
     expect(find.textContaining('晚上好'), findsOneWidget);
   });
 
-  testWidgets('收集箱的 AI 状态明确标注「演示」，不会让人以为真在跑',
+  testWidgets('消息页不再显示任何 AI 过程态，不会让人以为真在跑',
       (WidgetTester tester) async {
     AppClock.use(() => DateTime(2026, 11, 15, 9, 30));
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
     await openTab(tester, Icons.inbox_outlined);
-
-    // 收集箱有无限闪烁动画，不能 pumpAndSettle
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.textContaining('（演示）'), findsWidgets);
-    expect(find.text('AI 提取中…'), findsNothing);
+    // V2.7 B3：待识别 / 待确认 / 疑似重复 / 已生成任务 全部下线，
+    // 界面上不该再出现任何「AI 在跑」的说法。
+    // 只看消息页自己的子树：工作台还保活着概览页，那里的文案不属于这一页。
+    expect(
+      find.descendant(
+        of: find.byType(InboxPage),
+        matching: find.textContaining('AI'),
+      ),
+      findsNothing,
+    );
     expect(find.text('已生成任务'), findsNothing);
+    expect(find.text('待确认'), findsNothing);
+    expect(find.text('疑似重复'), findsNothing);
   });
 
   testWidgets('1.35 倍字体 + 多条今日事件时，首页时间轴不溢出',

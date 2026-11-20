@@ -5,10 +5,12 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/features/inbox/presentation/inbox_page.dart';
-import 'package:taskflow/features/inbox/presentation/widgets/convert_to_task_sheet.dart';
+import 'package:taskflow/features/inbox/presentation/widgets/convert_to_arrangement_sheet.dart';
 import 'package:taskflow/features/inbox/presentation/widgets/inbox_message_card.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
+import 'package:taskflow/shared/data/arrangement_store.dart';
+import 'package:taskflow/shared/models/arrangement.dart';
 import 'package:taskflow/shared/models/task_item.dart';
 import 'support/workbench_nav.dart';
 
@@ -17,7 +19,7 @@ import 'support/workbench_nav.dart';
 /// 覆盖用户提出的六条要求：
 /// 1. 打开面板时按消息原文 + 接收时间识别截止时间；
 /// 2. 识别结果可改可清除，并注明「根据消息识别，请核对」；
-/// 3. 认不出来就显示「未设置截止时间」并给手动入口；
+/// 3. 认不出来就显示「未设置时间」并给手动入口；
 /// 4. 只识别到日期时不补具体时刻；
 /// 5. 创建成功才写入共享演示数据源，消息保留并标记「已转化」；
 /// 6. 全程离线本地规则，界面不声称 AI 已接入。
@@ -94,7 +96,7 @@ void main() {
     await openInbox(tester);
     await swipeToConvert(tester, datedSummary);
 
-    expect(find.byType(ConvertToTaskSheet), findsOneWidget);
+    expect(find.byType(ConvertToArrangementSheet), findsOneWidget);
     // 识别结果直接填进「截止时间」
     expect(find.text('明天 17:00'), findsOneWidget);
     // 必须让用户知道这是识别出来的，不是他自己设过的
@@ -102,7 +104,7 @@ void main() {
     // 还能看到依据哪一句
     expect(find.textContaining('识别依据：「明天下午五点'), findsOneWidget);
     // 没有显示「未设置」，因为这次确实认出来了
-    expect(find.text('未设置截止时间'), findsNothing);
+    expect(find.text('未设置时间'), findsNothing);
     // 继续声明没有接 AI
     expect(find.textContaining('没有接入本地 AI'), findsOneWidget);
   });
@@ -113,7 +115,7 @@ void main() {
     await swipeToConvert(tester, datedSummary);
 
     await tapButton(
-        tester, find.widgetWithText(PrimaryButton, '创建演示任务'));
+        tester, find.widgetWithText(PrimaryButton, '创建安排'));
 
     final TaskItem task = DemoTaskStore.instance.items.first;
     // 任务名去掉了「社团部长：」这个说话人前缀
@@ -121,9 +123,11 @@ void main() {
     expect(task.dueAt, DateTime(2026, 11, 16, 17));
     expect(task.dueHasTime, isTrue);
     expect(task.dueLabel, '明天 17:00');
-    // 消息不再被删掉：留在收集箱里标成「已转化」
-    expect(find.text(datedSummary), findsOneWidget);
-    expect(find.text('已转化（演示）'), findsNWidgets(2));
+    // 消息不再被删掉：它离开待处理，进了已处理；原文与来源都保留。
+    expect(find.text(datedSummary), findsNothing, reason: '转化后不再出现在待处理列表');
+    expect(ArrangementStore.instance.processedMessageCount, 3);
+    final Arrangement saved = ArrangementStore.instance.byMessageId('msg-007')!;
+    expect(saved.originalText, contains('记得带上预算表'));
   });
 
   testWidgets('原文只写「明天上课前」：只填日期，绝不补 23:59',
@@ -137,7 +141,7 @@ void main() {
     expect(find.textContaining('原文没有写具体几点'), findsOneWidget);
 
     await tapButton(
-        tester, find.widgetWithText(PrimaryButton, '创建演示任务'));
+        tester, find.widgetWithText(PrimaryButton, '创建安排'));
     final TaskItem task = DemoTaskStore.instance.items.first;
     expect(task.dueAt, tomorrow);
     expect(task.dueHasTime, isFalse, reason: '只知道哪一天，不知道几点');
@@ -149,14 +153,14 @@ void main() {
     await openInbox(tester);
     await swipeToConvert(tester, vagueSummary);
 
-    expect(find.text('未设置截止时间'), findsOneWidget);
+    expect(find.text('未设置时间'), findsOneWidget);
     expect(find.textContaining('多个不同的日期'), findsOneWidget);
     // 手动入口在
     expect(find.text('选择日期'), findsOneWidget);
     // 没有日期时不允许只选时间：点了不会弹时间选择器
     await tapButton(tester, find.text('添加时间'));
     expect(find.byType(TimePickerDialog), findsNothing);
-    expect(find.text('未设置截止时间'), findsOneWidget);
+    expect(find.text('未设置时间'), findsOneWidget);
   });
 
   testWidgets('清除识别结果：回到未设置，创建的任务不带截止时间',
@@ -166,12 +170,12 @@ void main() {
 
     await tapButton(tester, find.text('清除'));
 
-    expect(find.text('未设置截止时间'), findsOneWidget);
+    expect(find.text('未设置时间'), findsOneWidget);
     expect(find.text('根据消息识别，请核对'), findsNothing);
-    expect(find.textContaining('已清除截止时间'), findsOneWidget);
+    expect(find.textContaining('已清除时间'), findsOneWidget);
 
     await tapButton(
-        tester, find.widgetWithText(PrimaryButton, '创建演示任务'));
+        tester, find.widgetWithText(PrimaryButton, '创建安排'));
     expect(DemoTaskStore.instance.items.first.hasDue, isFalse);
   });
 
@@ -193,7 +197,7 @@ void main() {
     expect(find.textContaining('已按你的修改保存'), findsOneWidget);
 
     await tapButton(
-        tester, find.widgetWithText(PrimaryButton, '创建演示任务'));
+        tester, find.widgetWithText(PrimaryButton, '创建安排'));
     expect(DemoTaskStore.instance.items.first.dueAt, DateTime(2026, 11, 20, 17));
   });
 

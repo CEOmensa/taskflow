@@ -55,3 +55,4 @@ app.*.map.json
 # Gradle 生成的构建报告（不是源码）
 /android/build/
 /android/.gradle/
+/android/.kotlin/

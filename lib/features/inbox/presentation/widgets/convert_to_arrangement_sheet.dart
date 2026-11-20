@@ -6,68 +6,80 @@ import '../../../../design_system/colors.dart';
 import '../../../../design_system/components/app_bottom_sheet.dart';
 import '../../../../design_system/components/app_buttons.dart';
 import '../../../../design_system/components/app_text_field.dart';
+import '../../../../design_system/components/message_origin_view.dart';
+import '../../../../design_system/components/status_tag.dart';
 import '../../../../design_system/radius.dart';
 import '../../../../design_system/spacing.dart';
 import '../../../../design_system/typography.dart';
+import '../../../../shared/models/arrangement.dart';
 import '../../../../shared/models/inbox_message.dart';
-import '../../../../shared/models/task_item.dart';
 import '../../domain/due_parser.dart';
 
-/// 用户在确认面板里最终定下的内容。
-class TaskDraft {
-  const TaskDraft({
+/// 用户在安排设置面板里最终定下的内容。
+class ArrangementDraft {
+  const ArrangementDraft({
+    required this.type,
     required this.title,
     this.dueAt,
     this.dueHasTime = true,
+    this.durationMinutes,
+    this.note = '',
   });
 
+  final ArrangementType type;
   final String title;
 
-  /// 用户核对过的截止时间；null 表示不设截止时间。
+  /// 用户核对过的时间；null 表示不设时间。
+  ///
+  /// 对「任务」它是截止时刻，对考试 / 个人安排它是开始时刻（同一条数据
+  /// 字段，界面按类型换文案）。
   final DateTime? dueAt;
 
   /// [dueAt] 是否精确到分钟（false = 只知道哪一天）。
   final bool dueHasTime;
+
+  /// 预计耗时（分钟）。null = 未设置，**不补默认值**。
+  final int? durationMinutes;
+
+  final String note;
 }
 
-/// 「转为任务」确认面板。
+/// 「转为清单」的安排设置面板（B3 由 ConvertToTaskSheet 扩展而来）。
 ///
-/// 右滑消息不会直接建任务，而是先把这个面板打开：原文照抄，任务名和截止时间
-/// 都预填成**可改**的建议值，确认后才写入共享演示任务数据源。
+/// 为什么没并进 QuickAddSheet：这个面板多出三件快速添加没有的东西——
+/// 原消息全文、完整来源、以及**按这条消息识别出来的时间依据**
+/// （「识别依据：「明天下午五点」」）。并进快速添加要么把这些丢掉，
+/// 要么让快速添加在每次新建时都背上一个「原文」参数。
+/// 两边共用的部分（三类枚举、截止语义、耗时档位）走同一套模型与文案。
 ///
-/// 四条自我约束：
-/// 1. **不编造截止时间**。预填值只来自 [DueParser] 的本地规则识别；
-///    认不出来、说法冲突、已经过去，一律显示「未设置截止时间」并说明原因，
-///    绝不替用户猜一个「今天 23:59」。
+/// 四条自我约束（沿用 V2.0 起的规矩）：
+/// 1. **不编造时间**。预填值只来自 [DueParser] 的本地规则识别；认不出来、
+///    说法冲突、已经过去，一律显示「未设置时间」并说明原因。
 /// 2. **日期和时间分开对待**。原文只说「明天交」就只填日期，不补具体时刻。
-/// 3. **不假装有 AI**。识别是关键词 + 时间写法的本地正则，面板底部如实写明
-///    「不调用在线服务，也没有接入本地 AI」。
+/// 3. **不假装有 AI**。识别是关键词 + 时间写法的本地正则，面板底部如实写明。
 /// 4. 关闭面板（取消 / 返回键 / 点外部）一律返回 null，调用方据此不做任何事。
-class ConvertToTaskSheet extends StatefulWidget {
-  const ConvertToTaskSheet({super.key, required this.message});
+class ConvertToArrangementSheet extends StatefulWidget {
+  const ConvertToArrangementSheet({super.key, required this.message});
 
   final InboxMessage message;
 
   /// 打开面板；返回用户确认的内容，`null` 表示取消。
-  static Future<TaskDraft?> show(
+  static Future<ArrangementDraft?> show(
     BuildContext context, {
     required InboxMessage message,
   }) {
-    return AppBottomSheet.show<TaskDraft>(
+    return AppBottomSheet.show<ArrangementDraft>(
       context,
-      title: '转为任务',
-      // 副标题给完整来源（应用 · 群名 · 发送人）：用户确认建任务时就能看清
-      // 这条任务将来会挂在哪条来源下，而不是建完才在卡片上看到。
+      title: '转为清单',
       subtitle: '${message.origin.compactLabel} · ${message.receivedLabel}',
-      child: ConvertToTaskSheet(message: message),
+      child: ConvertToArrangementSheet(message: message),
     );
   }
 
-  /// 预填任务名：去掉「【教务通知】」「学习委员：」这类来源前缀，剩下的就是
-  /// 任务本身。纯字符串规则，可预测、可测试，也不会凭空生成内容。
+  /// 预填名称：去掉「【教务通知】」「学习委员：」这类来源前缀。
+  /// 纯字符串规则，可预测、可测试，也不会凭空生成内容。
   static String suggestTitle(InboxMessage message) {
     String text = message.summary.trim();
-    // 【来源】前缀
     text = text.replaceFirst(RegExp(r'^【[^】]{0,12}】\s*'), '');
     // 「某某：」前缀，仅当冒号前不超过 8 个字时才当说话人处理，
     // 否则「19:30 到期」这种时间会被误切。
@@ -76,24 +88,16 @@ class ConvertToTaskSheet extends StatefulWidget {
     return text.isEmpty ? message.summary.trim() : text;
   }
 
-  /// 演示用的分类猜测：纯关键词命中，命中不了就归到「个人计划」。
+  /// 预选类型：只认「考试」这一类说法，其余一律先按任务。
   ///
-  /// 第十一轮删掉了原来的「课 / 教室 → 课程任务」分支：课程不再是任务分类，
-  /// 一条不是作业、不是复习、也不是实验的消息，无论提没提到「课」，
-  /// 都按普通个人事务处理。这样「关于第 10 周课程调整的说明」归到个人计划，
-  /// 而不是凭空多出一个「课程任务」标签。
-  static TaskCategory guessCategory(InboxMessage message) {
-    final String text = '${message.summary} ${message.detail}';
-    if (text.contains('作业') || text.contains('习题')) {
-      return TaskCategory.homework;
+  /// 不根据「聚餐 / 生日」猜个人安排：猜错会把一条待办变成不进清单的
+  /// 私事，用户再也找不到它。三类胶囊就在上面，改一下成本很低。
+  static ArrangementType guessType(InboxMessage message) {
+    final String text = sourceText(message);
+    if (RegExp(r'考试|补考|期末|测验|监考|考场').hasMatch(text)) {
+      return ArrangementType.exam;
     }
-    if (text.contains('考试') || text.contains('复习') || text.contains('四级')) {
-      return TaskCategory.examReview;
-    }
-    if (text.contains('实验') || text.contains('报告')) {
-      return TaskCategory.labReport;
-    }
-    return TaskCategory.personal;
+    return ArrangementType.task;
   }
 
   /// 送入 [DueParser] 的原文：优先正文，正文为空时退回标题。
@@ -103,16 +107,22 @@ class ConvertToTaskSheet extends StatefulWidget {
   }
 
   @override
-  State<ConvertToTaskSheet> createState() => _ConvertToTaskSheetState();
+  State<ConvertToArrangementSheet> createState() =>
+      _ConvertToArrangementSheetState();
 }
 
-class _ConvertToTaskSheetState extends State<ConvertToTaskSheet> {
-  late final TextEditingController _title =
-      TextEditingController(text: ConvertToTaskSheet.suggestTitle(widget.message));
+class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
+  late final TextEditingController _title = TextEditingController(
+      text: ConvertToArrangementSheet.suggestTitle(widget.message));
+  late final TextEditingController _note = TextEditingController();
+  final TextEditingController _hours = TextEditingController();
+  final TextEditingController _minutes = TextEditingController();
+
+  late ArrangementType _type = ConvertToArrangementSheet.guessType(widget.message);
 
   /// 打开面板那一刻的识别结果，只在用户没动过时用于说明「根据消息识别」。
   late final DueGuess _guess = DueParser.parse(
-    ConvertToTaskSheet.sourceText(widget.message),
+    ConvertToArrangementSheet.sourceText(widget.message),
     receivedAt: widget.message.receivedAt,
     now: AppClock.now(),
   );
@@ -121,8 +131,10 @@ class _ConvertToTaskSheetState extends State<ConvertToTaskSheet> {
   int? _hour;
   int? _minute;
 
-  /// 用户是否亲手改过截止时间（改过就不再挂「根据消息识别」的标签）。
+  /// 用户是否亲手改过时间（改过就不再挂「根据消息识别」的标签）。
   bool _edited = false;
+
+  String? _durationError;
 
   @override
   void initState() {
@@ -140,6 +152,9 @@ class _ConvertToTaskSheetState extends State<ConvertToTaskSheet> {
   @override
   void dispose() {
     _title.dispose();
+    _note.dispose();
+    _hours.dispose();
+    _minutes.dispose();
     super.dispose();
   }
 
@@ -147,7 +162,7 @@ class _ConvertToTaskSheetState extends State<ConvertToTaskSheet> {
 
   bool get _hasTime => _hour != null;
 
-  /// 只有日期时返回当天 00:00，配合 [TaskDraft.dueHasTime] 交给数据源。
+  /// 只有日期时返回当天 00:00，配合 [ArrangementDraft.dueHasTime] 交给数据源。
   DateTime? get _dueAt {
     final DateTime? date = _date;
     if (date == null) {
@@ -166,7 +181,7 @@ class _ConvertToTaskSheetState extends State<ConvertToTaskSheet> {
       initialDate: _date ?? now,
       firstDate: DateTime(now.year - 1, now.month, now.day),
       lastDate: DateTime(now.year + 3, 12, 31),
-      helpText: '选择截止日期',
+      helpText: '选择日期',
     );
     if (picked == null || !mounted) {
       return;
@@ -184,7 +199,7 @@ class _ConvertToTaskSheetState extends State<ConvertToTaskSheet> {
       initialTime: _hasTime
           ? TimeOfDay(hour: _hour!, minute: _minute ?? 0)
           : TimeOfDay(hour: now.hour, minute: 0),
-      helpText: '选择截止时间',
+      helpText: '选择时间',
     );
     if (picked == null || !mounted) {
       return;
@@ -205,23 +220,61 @@ class _ConvertToTaskSheetState extends State<ConvertToTaskSheet> {
     });
   }
 
+  /// 把「小时 + 分钟」两格读成分钟数。返回 null 表示校验没过。
+  int? _readDuration() {
+    final String rawHours = _hours.text.trim();
+    final String rawMinutes = _minutes.text.trim();
+    if (rawHours.isEmpty && rawMinutes.isEmpty) {
+      _durationError = null;
+      return null;
+    }
+    final int? hours = int.tryParse(rawHours.isEmpty ? '0' : rawHours);
+    final int? minutes = int.tryParse(rawMinutes.isEmpty ? '0' : rawMinutes);
+    String? error;
+    if (hours == null || minutes == null) {
+      error = '小时和分钟都要填整数';
+    } else if (hours < 0 || minutes < 0) {
+      error = '预计耗时不能是负数';
+    } else if (hours > 12) {
+      error = '预计耗时最多 12 小时';
+    } else if (minutes > 59) {
+      error = '分钟请填 0-59';
+    } else if (hours == 0 && minutes == 0) {
+      error = '至少填 1 分钟；两格都留空就是不设耗时';
+    }
+    if (error != null) {
+      _durationError = error;
+      return null;
+    }
+    _durationError = null;
+    return hours! * 60 + minutes!;
+  }
+
   void _submit() {
     final String value = _title.text.trim();
     if (value.isEmpty) {
       return;
     }
-    Navigator.of(context).pop(TaskDraft(
+    final int? duration = _readDuration();
+    if (_durationError != null) {
+      setState(() {});
+      return;
+    }
+    Navigator.of(context).pop(ArrangementDraft(
+      type: _type,
       title: value,
       dueAt: _dueAt,
       dueHasTime: _hasTime,
+      durationMinutes: duration,
+      note: _note.text.trim(),
     ));
   }
 
-  /// 截止时间那一行的主文案。
+  /// 时间那一行的主文案。
   String get _dueValueLabel {
     final DateTime? date = _date;
     if (date == null) {
-      return '未设置截止时间';
+      return '未设置时间';
     }
     final String day = AppDateUtils.dayOnlyLabel(date, AppClock.now());
     if (!_hasTime) {
@@ -240,7 +293,7 @@ class _ConvertToTaskSheetState extends State<ConvertToTaskSheet> {
   String get _dueStatusLabel {
     if (_date == null) {
       if (_edited) {
-        return '已清除截止时间，创建后这条任务不设截止。';
+        return '已清除时间，创建后这条安排不设时间。';
       }
       return _guess.note ?? '原文没有可识别的时间，可以手动选择日期和时间。';
     }
@@ -261,9 +314,9 @@ class _ConvertToTaskSheetState extends State<ConvertToTaskSheet> {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Text('原文', style: AppTypography.overline(context)),
+        Text('原消息', style: AppTypography.overline(context)),
         const SizedBox(height: AppSpacing.s),
-        // 原文照抄，不改写、不摘要：用户要能对照自己改的任务名和截止时间。
+        // 原文照抄，不改写、不摘要：用户要能对照自己填的名称和时间。
         Container(
           width: double.infinity,
           padding: const EdgeInsets.all(AppSpacing.l),
@@ -274,27 +327,65 @@ class _ConvertToTaskSheetState extends State<ConvertToTaskSheet> {
               left: BorderSide(color: palette.brand, width: 3),
             ),
           ),
-          // 接收时间已经写在面板副标题里，这里不再重复一遍。
-          child: Text(
-            widget.message.detail,
-            style: AppTypography.body(context).copyWith(
-              color: palette.textSecondary,
-            ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              if (widget.message.hasRawText)
+                Text(
+                  widget.message.rawText,
+                  style: AppTypography.body(context).copyWith(
+                    color: palette.textSecondary,
+                  ),
+                )
+              else
+                Text(
+                  '暂无原文（这条消息只有摘要）',
+                  style: AppTypography.caption(context)
+                      .copyWith(color: palette.textHint),
+                ),
+              const SizedBox(height: AppSpacing.s),
+              // 完整来源：应用 / 类型 / 群名 / 发送人。建安排时就能看清
+              // 它将来会挂在哪条来源下，而不是建完才在卡片上看到。
+              MessageOriginBlock(
+                origin: widget.message.origin,
+                labelWidth: 56,
+              ),
+            ],
           ),
         ),
         const SizedBox(height: AppSpacing.l),
-        Text('任务名称', style: AppTypography.overline(context)),
+        Text('类型', style: AppTypography.overline(context)),
+        const SizedBox(height: AppSpacing.s),
+        Wrap(
+          spacing: AppSpacing.s,
+          runSpacing: AppSpacing.s,
+          children: <Widget>[
+            for (final ArrangementType type in ArrangementType.values)
+              _TypeChoice(
+                label: type.label,
+                selected: _type == type,
+                onTap: () => setState(() => _type = type),
+              ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        Text(
+          '类型按原消息里的常见说法预选（提到「考试」就先选考试），可以改。',
+          style: AppTypography.caption(context).copyWith(color: palette.textHint),
+        ),
+        const SizedBox(height: AppSpacing.l),
+        Text('安排名称', style: AppTypography.overline(context)),
         const SizedBox(height: AppSpacing.s),
         AppTextField(
           controller: _title,
-          hintText: '任务名称不能为空',
+          hintText: '安排名称不能为空',
           prefixIcon: Icons.edit_outlined,
           textInputAction: TextInputAction.done,
           onChanged: (_) => setState(() {}),
           onSubmitted: (_) => _submit(),
         ),
         const SizedBox(height: AppSpacing.l),
-        Text('截止时间', style: AppTypography.overline(context)),
+        Text('日期与时间', style: AppTypography.overline(context)),
         const SizedBox(height: AppSpacing.s),
         Container(
           width: double.infinity,
@@ -384,6 +475,61 @@ class _ConvertToTaskSheetState extends State<ConvertToTaskSheet> {
           ),
         ),
         const SizedBox(height: AppSpacing.l),
+        Text('预计耗时（可选）', style: AppTypography.overline(context)),
+        const SizedBox(height: AppSpacing.s),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: AppTextField(
+                controller: _hours,
+                hintText: '0',
+                labelText: '小时',
+                keyboardType: const TextInputType.numberWithOptions(signed: true),
+                textInputAction: TextInputAction.next,
+                onChanged: (_) => setState(() => _durationError = null),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.s),
+            Expanded(
+              child: AppTextField(
+                controller: _minutes,
+                hintText: '0',
+                labelText: '分钟',
+                keyboardType: const TextInputType.numberWithOptions(signed: true),
+                textInputAction: TextInputAction.done,
+                onChanged: (_) => setState(() => _durationError = null),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        Text(
+          _durationError ?? '两格都留空就是不设耗时；耗时只影响日历里时间块的长度。',
+          style: AppTypography.caption(context).copyWith(
+            color: _durationError == null ? null : palette.dangerInk,
+          ),
+        ),
+        const SizedBox(height: AppSpacing.l),
+        Text('备注（可选）', style: AppTypography.overline(context)),
+        const SizedBox(height: AppSpacing.s),
+        AppTextField(
+          controller: _note,
+          hintText: '例如：带计算器和学生证',
+          maxLines: 2,
+          textInputAction: TextInputAction.newline,
+        ),
+        const SizedBox(height: AppSpacing.l),
+        Wrap(
+          spacing: AppSpacing.s,
+          runSpacing: AppSpacing.s,
+          children: <Widget>[
+            StatusTag(label: '类型：${_type.label}', tone: StatusTone.brand),
+            const StatusTag(
+                label: '演示数据 · 退出后不保存', tone: StatusTone.neutral),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.l),
         Row(
           children: <Widget>[
             Expanded(
@@ -396,9 +542,9 @@ class _ConvertToTaskSheetState extends State<ConvertToTaskSheet> {
             const SizedBox(width: AppSpacing.m),
             Expanded(
               child: PrimaryButton(
-                label: '创建演示任务',
+                label: '创建安排',
                 height: AppSpacing.smallButtonHeight + 4,
-                icon: Icons.task_alt_rounded,
+                icon: Icons.playlist_add_check_rounded,
                 onPressed: _canSubmit ? _submit : null,
               ),
             ),
@@ -406,9 +552,9 @@ class _ConvertToTaskSheetState extends State<ConvertToTaskSheet> {
         ),
         const SizedBox(height: AppSpacing.m),
         Text(
-          '演示逻辑：任务名由消息文本按固定规则整理，截止时间由本地时间写法规则识别，'
-          '两者都可以改；不调用在线服务，也没有接入本地 AI。创建的任务只存在内存里，'
-          '退出应用后不保存。',
+          '确认后这条消息变成已处理，安排同时出现在清单、概览和日历里；'
+          '原消息与来源不变，随时能在已处理列表里回看。名称和时间由固定规则'
+          '预填，都可以改；不调用在线服务，也没有接入本地 AI。',
           style: AppTypography.caption(context),
         ),
       ],
@@ -416,7 +562,57 @@ class _ConvertToTaskSheetState extends State<ConvertToTaskSheet> {
   }
 }
 
-/// 截止时间那一排小按钮（浅底 + 品牌色文字，退居次要位置）。
+/// 类型三选一的小胶囊。
+///
+/// 不复用快速添加里的那个私有组件（它在另一个文件里），但视觉与语义完全
+/// 一致：选中实心、未选中描边。
+class _TypeChoice extends StatelessWidget {
+  const _TypeChoice({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppPalette palette = context.palette;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.m,
+            vertical: AppSpacing.s,
+          ),
+          decoration: BoxDecoration(
+            color: selected ? palette.brandFill : palette.surface,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(
+              color: selected ? palette.brandFill : palette.divider,
+            ),
+          ),
+          child: Text(
+            label,
+            style: AppTypography.bodyStrong(context).copyWith(
+              fontSize: 12.5,
+              color: selected ? palette.onBrand : palette.textPrimary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 时间那一排小按钮（浅底 + 品牌色文字，退居次要位置）。
 class _DueAction extends StatelessWidget {
   const _DueAction({
     required this.label,

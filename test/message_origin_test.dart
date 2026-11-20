@@ -340,7 +340,7 @@ void main() {
     // 右滑 → 面板 → 直接确认（任务名用预填值）。
     await tester.drag(card, const Offset(150, 0));
     await settle(tester);
-    final Finder create = find.widgetWithText(PrimaryButton, '创建演示任务');
+    final Finder create = find.widgetWithText(PrimaryButton, '创建安排');
     await tester.ensureVisible(create);
     await settle(tester);
     await tester.tap(create);

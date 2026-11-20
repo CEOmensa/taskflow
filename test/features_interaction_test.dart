@@ -4,7 +4,6 @@ import 'package:taskflow/app/app.dart';
 import 'package:taskflow/app/app_config.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/design_system/components/confirm_dialog.dart';
-import 'package:taskflow/design_system/components/filter_chip.dart';
 import 'package:taskflow/design_system/components/status_tag.dart';
 import 'package:taskflow/design_system/components/task_card.dart';
 import 'package:taskflow/features/inbox/presentation/widgets/inbox_message_card.dart';
@@ -208,44 +207,32 @@ void main() {
     await flushSnackBar(tester);
   });
 
-  testWidgets('收集箱删除后可以撤销，清空搜索不会清掉筛选',
-      (WidgetTester tester) async {
+  testWidgets('收集箱删除后可以撤销，清空搜索后列表恢复', (WidgetTester tester) async {
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
     await openTab(tester, Icons.inbox_outlined);
 
-    // 收集箱里的 AI 状态点是无限循环动画，这里统一用 pump 推进，
-    // 不能用 pumpAndSettle（永远等不到静止）。
     Future<void> settle() async {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
     }
 
-    // 切到「未处理」筛选。第九轮起标签上带条数（「未处理 5」），
-    // 所以按 label 字段匹配而不是按文本整串匹配。
-    final Finder pendingChipFinder = find.byWidgetPredicate(
-      (Widget w) => w is AppFilterChip && w.label == '未处理',
-    );
-    await tester.tap(pendingChipFinder);
-    await settle();
-
-    // 输入关键词再清空：筛选应仍然停在「未处理」
+    // V2.7 B3 起消息页没有筛选 Chip，只有「待处理 + 已处理汇总卡」。
+    // 搜索仍然作用于这两个区域，清空后两者都回到全量。
     await tester.enterText(find.byType(TextFormField).first, '高数');
     await settle();
+    expect(find.text('匹配 1 条'), findsOneWidget);
+
     await tester.tap(find.byIcon(Icons.close_rounded).first);
     await settle();
+    expect(find.text('共 8 条'), findsOneWidget, reason: '清空搜索后回到全部待处理');
 
-    final AppFilterChip pendingChip =
-        tester.widget<AppFilterChip>(pendingChipFinder);
-    expect(pendingChip.selected, isTrue);
-
-    // 左滑删除第一条消息：第五轮起需要二次确认
+    // 左滑删除第一条消息：仍然需要二次确认
     final Finder firstCard = find.byType(InboxMessageCard).first;
     final int before = tester.widgetList(find.byType(InboxMessageCard)).length;
     await tester.drag(firstCard, const Offset(-500, 0));
     await settle();
 
-    // 弹确认窗口，且卡片此刻仍在列表里（不能先消失再问）
     expect(find.text('删除这条消息？'), findsOneWidget);
     expect(
       tester.widgetList(find.byType(InboxMessageCard)).length,
