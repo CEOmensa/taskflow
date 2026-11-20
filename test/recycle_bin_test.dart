@@ -403,4 +403,165 @@ void main() {
     expect(visible, greaterThanOrEqualTo(6),
         reason: '单屏至少 6 条，这是密度的验收线');
   });
+
+  // ---------------------------------------------------------------------------
+  // ⑦ 标题与类型：不猜、不虚构（B2 验收补丁）
+  // ---------------------------------------------------------------------------
+
+  testWidgets('未生成安排的回收站消息：卡片显示消息摘要，不显示「（无名称）」',
+      (WidgetTester tester) async {
+    store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
+    await openRecycle(tester);
+
+    final Arrangement item = store.recycled.single;
+    expect(item.arrangementTitle, isNull, reason: '它确实没有安排，所以也没有安排名');
+    expect(item.messageSummary, isNotEmpty);
+
+    expect(find.text(item.messageSummary), findsOneWidget,
+        reason: '没有安排名时用消息摘要顶上，用户才看得出这是哪条消息');
+    expect(find.text('（无名称）'), findsNothing);
+  });
+
+  testWidgets('未设置类型的回收站消息：卡片不虚构「个人安排」',
+      (WidgetTester tester) async {
+    // msg-001 是 pending + none：从未生成过安排，arrangementType 一定是空
+    store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 1)));
+    await openRecycle(tester);
+
+    expect(store.recycled.single.arrangementType, isNull);
+    expect(find.textContaining('个人安排'), findsNothing,
+        reason: '没有类型就不显示类型，不能替用户默认成个人安排');
+    expect(find.text('考试'), findsNothing);
+    expect(find.text('任务'), findsNothing);
+
+    // 但辅助行不能因此塌掉：剩下两段（删除时间、来源）照旧。
+    expect(find.textContaining('删除'), findsWidgets);
+    expect(find.textContaining('还剩'), findsOneWidget);
+  });
+
+  testWidgets('已设置类型的回收站消息：只显示考试 / 任务 / 个人安排三者之一',
+      (WidgetTester tester) async {
+    store.convert('msg-002', type: ArrangementType.exam, title: '高数期末');
+    store.convert('msg-007', type: ArrangementType.task, title: '策划稿');
+    store.convert('msg-004', type: ArrangementType.personal, title: '体检');
+    for (final String id in <String>['msg-002', 'msg-007', 'msg-004']) {
+      store.moveToRecycle(id, now: fixedNow.subtract(const Duration(days: 1)));
+    }
+    await openRecycle(tester);
+
+    expect(find.byType(RecycleCard), findsNWidgets(3));
+    // 标题里刻意不带类型字样（高数期末 / 策划稿 / 体检），
+    // 这样命中「考试」的只可能是辅助行里的类型标签。
+    expect(find.textContaining('考试'), findsOneWidget);
+    expect(find.textContaining('任务'), findsOneWidget);
+    expect(find.textContaining('个人安排'), findsOneWidget);
+  });
+
+  test('标题取值链：安排名 → 摘要 → 原文首行 → （无名称）', () {
+    // ① 有安排名：用安排名，摘要不抢
+    final Arrangement withTitle = store.convert('msg-002',
+        type: ArrangementType.task, title: '安排名优先')!;
+    expect(withTitle.suggestedTitle, '安排名优先');
+    expect(withTitle.displayTitle, '安排名优先');
+
+    // ② 没有安排名：用摘要
+    final Arrangement pending = store.byMessageId('msg-007')!;
+    expect(pending.arrangementTitle, isNull);
+    expect(pending.suggestedTitle, pending.messageSummary);
+
+    // ③ 摘要也空：退到原文首个非空行，超 20 字截断
+    final Arrangement noSummary = Arrangement(
+      id: 'x-1',
+      originalText: '\n\n第一行有字\n第二行不该被用到',
+      messageState: MessageState.pending,
+      arrangementState: ArrangementState.none,
+    );
+    expect(noSummary.suggestedTitle, '第一行有字');
+
+    final Arrangement longLine = Arrangement(
+      id: 'x-2',
+      originalText: '一二三四五六七八九十一二三四五六七八九十一二三四五',
+      messageState: MessageState.pending,
+      arrangementState: ArrangementState.none,
+    );
+    expect(longLine.suggestedTitle, '一二三四五六七八九十一二三四五六七八九十…',
+        reason: '前 20 个字符 + 省略号');
+
+    // ④ 全都空：这时才写「（无名称）」
+    const Arrangement empty = Arrangement(
+      id: 'x-3',
+      messageState: MessageState.pending,
+      arrangementState: ArrangementState.none,
+    );
+    expect(empty.suggestedTitle, isEmpty, reason: '数据层不产出占位文案');
+    expect(empty.displayTitle, '（无名称）');
+  });
+
+  // ---------------------------------------------------------------------------
+  // ⑧ 撤销删除：守住「同一消息不能出现两条记录」
+  // ---------------------------------------------------------------------------
+
+  test('撤销删除：记录数不增、复用原 id、deletedAt 清空、状态完整回滚', () {
+    const String id = 'msg-002';
+    final Arrangement before = store.byMessageId(id)!;
+    final int total = store.all.length;
+    expect(before.messageState, MessageState.pending);
+
+    expect(store.moveToRecycle(id, now: fixedNow), isTrue);
+    final Arrangement recycled = store.byMessageId(id)!;
+    expect(recycled.messageState, MessageState.recycle);
+    expect(recycled.deletedAt, isNotNull);
+    expect(store.all.length, total, reason: '删除只是改状态，不新增也不删除记录');
+
+    expect(store.undoRecycle(id), isTrue);
+    final Arrangement after = store.byMessageId(id)!;
+
+    expect(store.all.length, total, reason: '撤销不能新增记录');
+    expect(after.id, before.id, reason: '撤销用的是原来那条记录');
+    expect(
+      // 用 all（不是 arrangements）：arrangements 只返回 active，
+      // 而我们守的是「库里这一条 messageId 只有一行」，与状态无关。
+      store.all.where((Arrangement a) => a.messageId == id),
+      hasLength(1),
+      reason: '一个 messageId 永远只能有一条记录',
+    );
+    expect(after.deletedAt, isNull, reason: 'deletedAt 必须被清空');
+    expect(after.messageState, before.messageState);
+    expect(after.arrangementState, before.arrangementState);
+  });
+
+  test('撤销删除：挂着有效安排的消息回到「已处理 + 有效安排」', () {
+    const String id = 'msg-002';
+    store.convert(id, type: ArrangementType.task, title: '撤销前就有的安排');
+    final int total = store.all.length;
+
+    store.moveToRecycle(id, now: fixedNow);
+    expect(store.byMessageId(id)!.arrangementState, ArrangementState.active,
+        reason: '删除消息不动安排');
+
+    expect(store.undoRecycle(id), isTrue);
+    final Arrangement after = store.byMessageId(id)!;
+    expect(store.all.length, total);
+    expect(after.messageState, MessageState.processed);
+    expect(after.arrangementState, ArrangementState.active);
+    expect(after.arrangementTitle, '撤销前就有的安排');
+    expect(after.deletedAt, isNull);
+  });
+
+  testWidgets('回收站里点「恢复到清单」不会因为类型为空而写出「个人安排」',
+      (WidgetTester tester) async {
+    // 这条守的是「恢复路径也不许猜类型」：表单默认值可以改，
+    // 但用户什么都没动就点确认时，落库的必须是他看到的那一个。
+    store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 1)));
+    await openRecycle(tester);
+    await openFirstDetail(tester);
+    await tester.tap(find.widgetWithText(PrimaryButton, '恢复到清单'));
+    await tester.pumpAndSettle();
+
+    // 表单里不预选「个人安排」：从未生成过安排的消息默认落到「任务」。
+    final QuickAddSheet sheet = tester.widget<QuickAddSheet>(
+      find.byType(QuickAddSheet),
+    );
+    expect(sheet.initialKind, isNot(QuickAddKind.personal));
+  });
 }

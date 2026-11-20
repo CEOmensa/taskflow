@@ -37,12 +37,22 @@ class RecycleCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
-    final ArrangementType type = arrangement.arrangementType ??
-        ArrangementType.personal;
+    // 类型**不补默认值**：从未生成过安排的回收站消息本来就没有类型，
+    // 强行写成「个人安排」等于替用户做了一次分类判断，而且他还没机会改。
+    // 空就不显示这一段，恢复到清单时让用户在表单里选。
+    final ArrangementType? type = arrangement.arrangementType;
     final DateTime? deletedAt = arrangement.deletedAt;
     // 已经过期但还没被清理掉的那一瞬间，显示「还剩 0 天」比显示负数好。
     final int days = arrangement.remainingDays(now);
     final String source = arrangement.origin?.compactLabel ?? '来源未知';
+    // 辅助行里类型是可选项，所以用列表拼，别留下「 · 删除」这种残句。
+    final String meta = <String>[
+      if (type != null) _typeLabel(type),
+      deletedAt == null
+          ? '删除时间未知'
+          : '${AppDateUtils.shortDayLabel(deletedAt)} 删除',
+      source,
+    ].join(' · ');
 
     return Material(
       color: Colors.transparent,
@@ -70,9 +80,10 @@ class RecycleCard extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     Text(
-                      arrangement.arrangementTitle?.trim().isNotEmpty ?? false
-                          ? arrangement.arrangementTitle!.trim()
-                          : '（无名称）',
+                      // 标题取值链在数据层：安排名 → 消息摘要 → 原文首行 →
+                      // 「（无名称）」。从未生成过安排的消息以前只显示
+                      // 「（无名称）」，等于什么都没说——现在能看见摘要。
+                      arrangement.displayTitle,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: AppTypography.bodyStrong(context).copyWith(
@@ -86,9 +97,7 @@ class RecycleCard extends StatelessWidget {
                       children: <Widget>[
                         Expanded(
                           child: Text(
-                            '${_typeLabel(type)} · '
-                            '${deletedAt == null ? '删除时间未知' : '${AppDateUtils.shortDayLabel(deletedAt)} 删除'} · '
-                            '$source',
+                            meta,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: AppTypography.caption(context).copyWith(

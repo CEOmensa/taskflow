@@ -12,15 +12,16 @@
 |---|---|---|
 | `lib/features/recycle/presentation/recycle_bin_page.dart` | 新增 | 页面：倒序列表、进入即清理、详情面板、二次确认、恢复表单 |
 | `lib/features/recycle/presentation/widgets/recycle_card.dart` | 新增 | 紧凑卡片（64–72dp / 13sp + 11sp / 上下 8dp） |
-| `lib/shared/data/arrangement_store.dart` | 修改 | `moveToRecycle` 加门禁；新增 `undoRecycle` |
+| `lib/shared/data/arrangement_store.dart` | 修改 | `moveToRecycle` 加门禁；新增 `undoRecycle`；`restoreFromRecycle` 的 `type` / `title` 改可空（active 分支不读它们） |
+| `lib/shared/models/arrangement.dart` | 修改 | 新增 `suggestedTitle` / `displayTitle`（标题四级取值链） |
 | `lib/features/inbox/data/demo_inbox_store.dart` | 修改 | `items` 排除回收站记录；新增 `moveToRecycle` / `undoRecycle` 转发 |
 | `lib/features/inbox/presentation/inbox_page.dart` | 修改 | 删除改为进回收站；撤销改 `undoRecycle`；确认文案改为「移入回收站」 |
 | `lib/features/quick_add/presentation/quick_add_sheet.dart` | 修改 | `showKindSelector` 改 `bool?`（`null` = 按模式自动）；新增 `submitLabel` / `subtitle` |
 | `lib/features/profile/presentation/profile_page.dart` | 修改 | 回收站格子改成真实条数 + 真跳转；多监听一个中央 Store |
 | `lib/main.dart` | 修改 | 启动时 `purgeExpired()` |
 | `lib/navigation/navigation_config.dart` / `app_navigation.dart` | 修改 | 新增 `AppRoutes.recycleBin` |
-| `test/recycle_bin_test.dart` | 新增 | 18 条 |
-| `test/inbox_swipe_confirm_test.dart` / `features_interaction_test.dart` | 修改 | 3 处文案断言跟着新口径走 |
+| `test/recycle_bin_test.dart` | 新增 | 25 条（含补丁 7 条） |
+| `test/inbox_swipe_confirm_test.dart` / `features_interaction_test.dart` | 修改 | 3 处文案断言跟着新口径走；撤销用例补数据层断言 |
 
 ---
 
@@ -80,6 +81,9 @@ B2 第 11 条要求。详情、恢复、永久删除直接读 `store.recycled`�
 2. **右侧「还剩 X 天」不参与省略**，左侧（类型 · 删除时间 · 来源）可以省略。
    一张卡片上最不该被截掉的就是「还能留几天」。来源的完整内容在详情里。
 3. **不放原消息正文**。详情才有全文。
+
+标题和类型都**允许缺席**（见第六节补丁）：没有安排名就退到消息摘要，
+没有类型就整段不显示。卡片上唯一不会缺席的是删除时间和剩余天数。
 
 ### 3.2 删除时间用「11/18 删除」
 
@@ -142,7 +146,82 @@ B2 第 11 条要求。详情、恢复、永久删除直接读 `store.recycled`�
 
 ---
 
-## 六、当前仍存在的限制（B2 结束时）
+## 六、验收补丁：两个虚构默认值 + 撤销一致性
+
+B2 第一次提交（`91662e5`）里，卡片给两处缺失数据塞了默认值，验收时被指出。
+两处都属于**用假数据填满界面**，改法是把「没有」如实表达出来。
+
+### 6.1 类型：空就不显示，不猜「个人安排」
+
+```dart
+// 旧：没有类型 → 强行当个人安排
+final ArrangementType type = a.arrangementType ?? ArrangementType.personal;
+// 新：可空，辅助行按段拼接
+final ArrangementType? type = a.arrangementType;
+final String meta = [ if (type != null) _typeLabel(type), '…删除', source ].join(' · ');
+```
+
+辅助行原来是三段的字符串模板，改成列表后，类型缺席时不会留下「 · 删除」这种残句。
+
+顺带修掉同一类问题的第二处：`_restore()` 在「已有 active 安排」分支里给
+`restoreFromRecycle()` 传了 `type: item.arrangementType ?? ArrangementType.personal`。
+`restoreFromRecycle` 的 active 分支根本不读这个参数（它只撤回清单、不覆盖字段），
+但**传一个编出来的值本身就是隐患**。现在把 `type` / `title` 改成可空，
+active 分支不传；要新建安排的分支缺类型时直接返回 `null`，不落库。
+
+### 6.2 标题：四级取值链，不再一律「（无名称）」
+
+取值链写在数据层（`Arrangement.suggestedTitle` / `displayTitle`），
+卡片、详情面板标题、永久删除确认文案三处共用一份：
+
+| 优先级 | 来源 | 为什么 |
+|---|---|---|
+| 1 | `arrangementTitle` | 有安排就用安排名 |
+| 2 | `messageSummary` | 消息卡片上那句短标题，本来就是给人看的 |
+| 3 | 原文首个非空行（超 20 字截断） | 连摘要都没有时的最后依据 |
+| 4 | 「（无名称）」 | 三者全空才显示 |
+
+两个 getter 分工明确：`suggestedTitle` **不含占位符**（空就是空），
+`displayTitle` 才补「（无名称）」。恢复表单的预填用前者——把占位符抄进
+输入框，用户一路点确认就会得到一条真叫「（无名称）」的安排。
+
+### 6.3 撤销：补数据层断言
+
+原有交互测试只验证「卡片回来了」。补的这一步守的是 B1 修过的底线：
+撤销是**原地改状态**，不是重新插一条记录。
+
+| 断言 | 为什么重要 |
+|---|---|
+| 记录总数不变 | 重新插入会让数量 +1，这是最直接的破绽 |
+| 复用原 id | 换了 id 就等于换了身份，后续关联全断 |
+| 同一 messageId 只有一条 | B1 的硬约束，任何路径都不能破 |
+| `deletedAt` 清空 | 留着的话下次进页面会被当成过期记录清掉 |
+| `messageState` / `arrangementState` 回到删除前 | 撤销要真的回到原样，不能只回到「差不多」 |
+
+写法上有个坑：`store.arrangements` 只返回 **active** 记录，用它按 messageId 查
+「有几条」会永远是 0（待处理消息不在里面）。查唯一性必须用 `store.all`。
+
+### 6.4 补丁的测试
+
+`test/recycle_bin_test.dart` 新增 7 条（④ → ⑧ 两组）：
+
+- 「未生成安排的回收站消息：卡片显示消息摘要，不显示「（无名称）」」
+- 「未设置类型的回收站消息：卡片不虚构「个人安排」」（连带断言辅助行不塌）
+- 「已设置类型的回收站消息：只显示考试 / 任务 / 个人安排三者之一」
+- 「标题取值链：安排名 → 摘要 → 原文首行 → （无名称）」（4 档逐一断言）
+- 「撤销删除：记录数不增、复用原 id、deletedAt 清空、状态完整回滚」
+- 「撤销删除：挂着有效安排的消息回到「已处理 + 有效安排」」
+- 「回收站里点「恢复到清单」不会因为类型为空而写出「个人安排」」
+
+`test/inbox_swipe_confirm_test.dart` 的删除用例补了同一组数据断言，
+让「左滑删除 → 撤销」这条真实界面路径也被守住。
+
+**红绿验证**：把卡片临时退回旧写法（虚构类型 + 只认安排名），
+前两条用例立刻变红；恢复后全绿。只跑绿证明不了测试有效。
+
+---
+
+## 七、当前仍存在的限制（B2 结束时）
 
 1. **删除入口的文案还是「消息」级**。B3 要重做消息页的三种去路，
    届时「删除」会变成卡片上的显式操作之一，不再只有左滑。
@@ -159,12 +238,12 @@ B2 第 11 条要求。详情、恢复、永久删除直接读 `store.recycled`�
 
 ---
 
-## 七、验证记录
+## 八、验证记录
 
 | 项 | 结果 |
 |---|---|
 | `flutter analyze lib test` | **No issues found!** |
-| `./tools/test.sh` | **382 条全绿**（364 + 18） |
-| 旧断言改动 | 3 处文案（删除提示），业务断言一条未放宽 |
+| `./tools/test.sh` | **389 条全绿**（382 + 7，含验收补丁） |
+| 旧断言改动 | 3 处文案（删除提示）｜1 处查询口径（见 6.3 的坑），业务断言一条未放宽 |
 | 构建产物 | 未进入本次提交（本轮不出 APK） |
 | 稳定性 | 全量连跑两次均绿；中途有一次 `app_navigation_test` 单条抖动，重跑不复现（与 B1 记录的并发资源竞争同源） |

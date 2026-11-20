@@ -251,6 +251,42 @@ class Arrangement {
     return left < 0 ? 0 : left;
   }
 
+  /// 标题候选（**不含占位符**）：安排名称 → 消息摘要 → 原文首个非空行。
+  ///
+  /// 三条来源按可信度排：已有安排就用安排名；没有安排时消息摘要本来就是
+  /// 给人看的那行短句；再退到原文首行（超 20 字截断）。
+  ///
+  /// 全部为空返回空串——**不猜**。要不要显示「（无名称）」由界面决定，
+  /// 数据层不产出给人看的占位文案（用 [displayTitle] 才带占位符）。
+  String get suggestedTitle {
+    final String title = (arrangementTitle ?? '').trim();
+    if (title.isNotEmpty) {
+      return title;
+    }
+    final String summary = messageSummary.trim();
+    if (summary.isNotEmpty) {
+      return summary;
+    }
+    for (final String line in originalText.split('\n')) {
+      final String trimmed = line.trim();
+      if (trimmed.isEmpty) {
+        // 原文可能以空行开头，跳过空行继续找第一行有字的内容。
+        continue;
+      }
+      return trimmed.length > 20 ? '${trimmed.substring(0, 20)}…' : trimmed;
+    }
+    return '';
+  }
+
+  /// 展示用标题：候选全空时才写「（无名称）」。
+  ///
+  /// 卡片、详情面板标题、二次确认文案统一读它——同一张卡片在三处
+  /// 显示不同名字，用户会以为看的是两条不同的消息。
+  String get displayTitle {
+    final String candidate = suggestedTitle;
+    return candidate.isEmpty ? '（无名称）' : candidate;
+  }
+
   /// 是否已超过保留期（回收站自动清理用）。
   bool isExpired(DateTime now, {int retentionDays = 7}) {
     final DateTime? deleted = deletedAt;

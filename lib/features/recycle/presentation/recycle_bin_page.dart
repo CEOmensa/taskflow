@@ -85,7 +85,7 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     final DateTime now = AppClock.now();
     final _DetailAction? action = await AppBottomSheet.show<_DetailAction>(
       context,
-      title: item.arrangementTitle ?? '（无名称）',
+      title: item.displayTitle,
       subtitle: item.origin?.compactLabel ?? '来源未知',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -130,7 +130,7 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
                     : Icons.remove_circle_outline_rounded),
             // 三种情况必须说清楚，用户才知道点「恢复到清单」会发生什么。
             text: item.isActive
-                ? '有关联安排：${item.arrangementTitle ?? '（无名称）'}'
+                ? '有关联安排：${item.displayTitle}'
                     '——恢复只会把它撤回清单，不会新建第二条'
                 : (item.isArrangementDeleted
                     ? '关联安排已被删除——恢复时可以重新设置后建成一条新安排'
@@ -196,11 +196,9 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
       return;
     }
     if (item.isActive) {
-      final Arrangement? restored = _store.restoreFromRecycle(
-        messageId,
-        type: item.arrangementType ?? ArrangementType.personal,
-        title: item.arrangementTitle ?? '',
-      );
+      // 已有安排：store 这条分支不读类型和名称，所以这里**不传**，
+      // 也就不需要为它编一个「个人安排」当默认值。
+      final Arrangement? restored = _store.restoreFromRecycle(messageId);
       if (!mounted) {
         return;
       }
@@ -220,9 +218,12 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
       initialKind: _kindOf(item.arrangementType),
       showKindSelector: true,
       submitLabel: '恢复',
+      // 预填用 suggestedTitle（不含「（无名称）」占位符）：占位符是给人看的，
+      // 抄进输入框就会变成一条真叫「（无名称）」的安排。
+      // 它是候选、不是结论——用户能在表单里整句改掉。
       editingTask: TaskItem(
         id: item.id,
-        title: item.arrangementTitle ?? _fallbackTitle(item),
+        title: item.suggestedTitle,
         dueAt: item.dueAt,
         dueHasTime: item.dueHasTime,
         durationMinutes: item.durationMinutes,
@@ -263,7 +264,7 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
           title: '永久删除这条消息？',
           message: item.isActive
               ? '消息会从回收站彻底移除，无法恢复。它关联的安排「'
-                  '${item.arrangementTitle ?? '（无名称）'}」会保留在清单里，'
+                  '${item.displayTitle}」会保留在清单里，'
                   '但不再与这条消息关联。'
               : '消息会从回收站彻底移除，无法恢复。',
           footnote: '本地演示数据：只在当前运行会话里移除。',
@@ -277,7 +278,7 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
       return;
     }
     final bool hadArrangement = item.isActive;
-    final String arrangementTitle = item.arrangementTitle ?? '';
+    final String arrangementTitle = item.displayTitle;
     final bool purged = _store.purgeMessage(messageId);
     if (!mounted) {
       return;
@@ -292,14 +293,6 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
           ? '消息已永久删除；安排「$arrangementTitle」保留在清单里，不再关联这条消息'
           : '已永久删除',
     );
-  }
-
-  static String _fallbackTitle(Arrangement item) {
-    final String text = item.originalText.trim();
-    if (text.isEmpty) {
-      return '未命名安排';
-    }
-    return text.length > 20 ? '${text.substring(0, 20)}…' : text;
   }
 
   static QuickAddKind _kindOf(ArrangementType? type) {

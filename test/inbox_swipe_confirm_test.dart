@@ -9,6 +9,8 @@ import 'package:taskflow/features/inbox/presentation/widgets/convert_to_task_she
 import 'package:taskflow/features/inbox/presentation/widgets/inbox_message_card.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
+import 'package:taskflow/shared/data/arrangement_store.dart';
+import 'package:taskflow/shared/models/arrangement.dart';
 import 'support/workbench_nav.dart';
 
 /// 第六轮：收集箱左滑删除的二次确认。
@@ -97,6 +99,7 @@ void main() {
     await openInbox(tester);
 
     final int before = cardCount(tester);
+    final int records = ArrangementStore.instance.all.length;
     await swipeToTrigger(tester);
 
     await tester.tap(find.widgetWithText(PrimaryButton, '删除'));
@@ -106,12 +109,33 @@ void main() {
     expect(cardCount(tester), before - 1);
     expect(find.text('已移入回收站，7 天后自动清除（演示数据）'), findsOneWidget);
 
+    // 删除是**改状态**不是删记录：回收站里那条仍然在中央 Store 里。
+    expect(ArrangementStore.instance.all.length, records,
+        reason: '删除不许新增或减少记录');
+    expect(ArrangementStore.instance.recycledCount, 1);
+    final String recycledId =
+        ArrangementStore.instance.recycled.single.messageId!;
+    expect(ArrangementStore.instance.byMessageId(recycledId)!.deletedAt,
+        isNotNull);
+
     // 撤销沿用原有能力
     await tester.ensureVisible(find.byType(SnackBarAction));
     await settle(tester);
     await tester.tap(find.byType(SnackBarAction));
     await settle(tester);
     expect(cardCount(tester), before);
+
+    // 撤销走的是「原地改状态」，不是重新插一条：记录数不变、id 不变、
+    // 一个 messageId 只有一条记录、deletedAt 清空。
+    final ArrangementStore store = ArrangementStore.instance;
+    expect(store.all.length, records, reason: '撤销不能新增记录');
+    expect(store.recycledCount, 0);
+    expect(store.byMessageId(recycledId)!.deletedAt, isNull);
+    expect(
+      store.all.where((Arrangement a) => a.messageId == recycledId),
+      hasLength(1),
+      reason: '同一 messageId 出现两条记录就违反了 B1 的底线',
+    );
   });
 
   testWidgets('点「取消」：不删除，卡片平滑滑回原位',

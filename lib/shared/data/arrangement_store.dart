@@ -604,8 +604,8 @@ class ArrangementStore extends ChangeNotifier {
   /// - 已有 `active` 安排 → 不重复创建，直接返回它。
   Arrangement? restoreFromRecycle(
     String messageId, {
-    required ArrangementType type,
-    required String title,
+    ArrangementType? type,
+    String? title,
     DateTime? dueAt,
     bool dueHasTime = true,
     int? durationMinutes,
@@ -618,6 +618,9 @@ class ArrangementStore extends ChangeNotifier {
     }
     final Arrangement a = _items![index];
     if (a.isActive) {
+      // 已有有效安排：只把它撤回清单，**一个字段都不覆盖**。
+      // 所以这里不读 [type] / [title]——调用方不必为「已有安排」这条路径
+      // 编造一个类型出来（B2 验收就是在这一点上抓到「虚构个人安排」）。
       _items![index] = a.copyWith(
         messageState: MessageState.processed,
         clearDeletedAt: true,
@@ -625,9 +628,15 @@ class ArrangementStore extends ChangeNotifier {
       notifyListeners();
       return _items![index];
     }
+    // 走到这里表示要**新建**一条安排：类型和名称是必需的。
+    // 缺了就返回 null，不去猜一个默认类型——猜出来的类型会直接写进数据库。
+    final ArrangementType? resolvedType = type;
+    if (resolvedType == null || title == null) {
+      return null;
+    }
     final Arrangement updated = a.copyWith(
       messageState: MessageState.processed,
-      arrangementType: type,
+      arrangementType: resolvedType,
       arrangementTitle: title,
       dueAt: dueAt,
       clearDueAt: dueAt == null,
