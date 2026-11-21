@@ -196,11 +196,38 @@ B3 保留的兼容项继续保留，B4 新增两条。**清理的前提都是先
 
 ---
 
-## 八、真机走查（模拟器 tf_test，1080×2400，Android 14）
+## 八、真机走查：**未完成（磁盘空间不足，非代码问题）**
 
-安装方式与 B3 一致：`flutter build apk --debug` + `adb install -r`。
+安装方式与 B3 一致（`flutter build apk --debug` + `adb install -r`），但这一轮**没能跑起来**。
 
-### 截图清单（`docs/screenshots/`，按操作顺序）
+### 卡在哪里
+
+```
+INFO  | Checking: hasSufficientDiskSpace
+INFO  |   Error: Your device does not have enough disk space to run avd: `tf_test`
+FATAL | Your device does not have enough disk space to run avd: `tf_test`.
+```
+
+真实的磁盘状态（走查前实测）：
+
+| 项 | 值 |
+|---|---|
+| C: 可用空间 | **1.44 GB**（324 GB 已用 322 GB） |
+| `taskflow/build` | 3.8 GB（已用 `flutter clean` 删掉，但可用空间只从 1.9 GB 变成 1.44 GB，说明机器上有别的写入在同时吃空间） |
+| `~/.android/avd` | 4.2 GB（B3 走查留下的 userdata，未删） |
+
+模拟器在 `hasSufficientDiskSpace` 这一步就被拦下，进程直接 FATAL 退出，`adb devices`
+始终为空，因此**一张截图都没产出**，`docs/screenshots/` 下没有 `b4_*.png`。
+这一节因此不写「逐项结果」，不拿代码推演冒充走查。
+
+### 补做方式（腾出 3 GB 后一条命令跑完）
+
+1. 腾空间：清 `~/.gradle/caches` 与 Pub 缓存（可再生），或删掉 AVD 里不需要的快照；
+2. `emulator -avd tf_test -no-snapshot-load &`，等 `adb shell getprop sys.boot_completed` 为 1；
+3. `flutter build apk --debug` → `adb install -r build/app/outputs/flutter-apk/app-debug.apk`；
+4. 按下面清单顺序截图（坐标用 `uiautomator dump` 的语义框取，别目测）。
+
+### 截图清单（待补，`docs/screenshots/`）
 
 | 文件 | 内容 |
 |---|---|
@@ -213,18 +240,17 @@ B3 保留的兼容项继续保留，B4 新增两条。**清理的前提都是先
 | `b4_07_calendar_event_exam.png` | 日历事件详情（考试）：查看关联安排 / 标记完成，没有「启动专注」 |
 | `b4_08_message_open_arrangement.png` | 消息「查看关联安排」→ 考试安排详情页（不再是「请在日历中查看」） |
 
-### 逐项结果
+### 走查项与测试的对应关系（截图补齐前，先这样交叉核对）
 
-（走查完成后在此填写；未逐项截图的部分由测试覆盖说明。）
-
-| 检查项 | 结果 |
+| 检查项 | 目前由谁保证 |
 |---|---|
-| 清单展示三类 | 待填 |
-| 三类类型标签 | 待填 |
-| 三类勾完成 | 待填 |
-| 考试详情字段名 | 待填 |
-| 编辑改类型 | 待填 |
-| 删除 + 撤销（类型不丢） | 待填 |
-| 消息「查看关联安排」考试 | 待填 |
-| 日历事件详情三类标记完成 | 待填 |
-| 深色 / 大字体 / 小屏 | 待填 |
+| 清单同屏三类 + 类型标签 | `arrangement_list_three_types_test.dart` 第 1 条 |
+| 三类勾完成 | 同上第 2 条 |
+| 考试详情字段名「时间」 | 同上第 3 条 |
+| 来源与原消息块 | 同上第 4 条 |
+| 编辑改类型（任务→考试） | 同上第 5 条 |
+| 删除 + 撤销类型不丢 | 同上第 6 条 + 数据层第 6 条 |
+| 消息「查看关联安排」三类 | `arrangement_entry_points_test.dart` 第 1 条 |
+| 日历事件详情三类标记完成 | 同上第 3 条 |
+| 深色 / 1.35 倍字体 / 360dp | 既有 `screen_adaptation_test.dart` 与 `inbox_processed_list_test.dart`（B4 未新增专属用例） |
+
