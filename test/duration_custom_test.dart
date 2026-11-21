@@ -7,6 +7,7 @@ import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/quick_add/presentation/quick_add_sheet.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
+import 'package:taskflow/features/tasks/presentation/widgets/arrangement_card.dart';
 import 'package:taskflow/shared/models/calendar_event.dart';
 import 'package:taskflow/shared/models/task_item.dart';
 
@@ -104,8 +105,19 @@ void main() {
 
     final TaskItem added = DemoTaskStore.instance.items.first;
     expect(added.durationMinutes, isNull, reason: '不填就是 null，不是 60');
-    expect(find.textContaining('预计'), findsNothing,
-        reason: '没有耗时时，卡片时间行不该出现「预计」字样');
+    // 只看**这张**新卡片：清单里还有别的种子任务带耗时（例如迁过来的
+    // task-011「英语听力训练」30 分钟），整页搜「预计」会命中它们。
+    final Finder addedCard = find
+        .ancestor(
+          of: find.text('写实验报告'),
+          matching: find.byType(ArrangementCard),
+        )
+        .first;
+    expect(
+      find.descendant(of: addedCard, matching: find.textContaining('预计')),
+      findsNothing,
+      reason: '没有耗时时，卡片时间行不该出现「预计」字样',
+    );
   });
 
   testWidgets('自定义 1 小时 30 分：保存为 90，卡片/详情/日历同一份值',
@@ -141,16 +153,16 @@ void main() {
       durationMinutes: 90,
     ));
 
-    final CalendarEvent withDuration = DemoCalendarStore.instance.events
-        .firstWhere((CalendarEvent e) => e.sourceTaskId == 'dur-90');
+    final CalendarEvent withDuration = DemoCalendarStore.instance.confirmedEvents
+        .firstWhere((CalendarEvent e) => e.id == 'dur-90');
     expect(withDuration.startLabel, '08:00');
     expect(withDuration.endLabel, '09:30');
 
     // 没有截止时间的任务根本不进日历；没有耗时的有截止任务只画一个点，
     // 不补出「08:30 - 09:30」这种系统编的时段。
-    final Iterable<CalendarEvent> derived = DemoCalendarStore.instance.events
-        .where((CalendarEvent e) => e.sourceTaskId?.startsWith('dur-') ?? false);
-    expect(derived.any((CalendarEvent e) => e.sourceTaskId == 'dur-none'), isFalse);
+    final Iterable<CalendarEvent> derived = DemoCalendarStore.instance.confirmedEvents
+        .where((CalendarEvent e) => e.id.startsWith('dur-'));
+    expect(derived.any((CalendarEvent e) => e.id == 'dur-none'), isFalse);
 
     DemoTaskStore.instance.add(TaskItem(
       id: 'dur-null',
@@ -158,8 +170,8 @@ void main() {
       dueAt: DateTime(2026, 11, 15, 19, 0),
       durationMinutes: null,
     ));
-    final CalendarEvent noDuration = DemoCalendarStore.instance.events
-        .firstWhere((CalendarEvent e) => e.sourceTaskId == 'dur-null');
+    final CalendarEvent noDuration = DemoCalendarStore.instance.confirmedEvents
+        .firstWhere((CalendarEvent e) => e.id == 'dur-null');
     expect(noDuration.startLabel, '19:00');
     expect(noDuration.endLabel, '', reason: '没有耗时不编造结束时刻');
   });
@@ -208,8 +220,8 @@ void main() {
     // 五次报错之后：面板还开着，任务名没丢，也没有任何任务被创建。
     expect(find.byType(QuickAddSheet), findsOneWidget);
     expect(tester.widget<TextField>(sheetField(0)).controller!.text, '写实验报告');
-    expect(DemoTaskStore.instance.items, hasLength(9),
-        reason: '校验不通过时不能创建任务');
+    expect(DemoTaskStore.instance.items, hasLength(10),
+        reason: '校验不通过时不能创建任务（仍是种子的 10 条）');
   });
 
   testWidgets('输入未确认就直接提交：先校验，同样不允许保存',
@@ -223,7 +235,8 @@ void main() {
 
     expect(find.byType(QuickAddSheet), findsOneWidget, reason: '报错时面板不能关');
     expect(inSheet(find.text('预计耗时最多 12 小时')), findsOneWidget);
-    expect(DemoTaskStore.instance.items, hasLength(9));
+    expect(DemoTaskStore.instance.items, hasLength(10),
+        reason: '报错不落库：仍是种子的 10 条');
   });
 
   testWidgets('折叠行一键清空：设了耗时才有「清空」，点完回到未设置',

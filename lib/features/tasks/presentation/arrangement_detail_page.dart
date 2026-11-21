@@ -35,7 +35,10 @@ import 'arrangement_presentation.dart';
 /// - 预计耗时、地点、备注（空着如实说「未设置」，不藏行）
 /// - **来源**与**原文**：消息派生的安排与消息是同一条记录，所以这里直接
 ///   读同一份 `origin` / `originalText`，不是另建一条关联
+/// - 来源与原文（如果有关联消息），没有来源就整块不出现
 /// - 操作：标记完成 / 编辑 / 删除（可撤销）
+/// - **只有任务**给「启动专注」：考试与个人安排不是「坐下来做两小时」的东西，
+///   摆一个计时器按钮只会误导（B6 明确要求）
 class ArrangementDetailPage extends StatefulWidget {
   const ArrangementDetailPage({super.key, this.args});
 
@@ -290,6 +293,19 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
             // 与「添加」共用同一个面板：三类、截止语义、耗时口径全一致。
             onPressed: () => openEditArrangement(context, arrangement),
           ),
+          // 启动专注只给任务：考试要到场答题、个人安排是占住一段时间，
+          // 给它们摆一个「专注计时」按钮，用户会以为点下去会发生什么。
+          if (type == ArrangementType.task) ...<Widget>[
+            const SizedBox(height: AppSpacing.m),
+            SecondaryButton(
+              label: '启动专注',
+              icon: Icons.timer_outlined,
+              onPressed: () => AppFeedback.comingSoon(
+                context,
+                feature: '专注计时',
+              ),
+            ),
+          ],
           const SizedBox(height: AppSpacing.m),
           SecondaryButton(
             label: '删除安排',

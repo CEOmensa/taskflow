@@ -91,7 +91,7 @@ void main() {
       (WidgetTester tester) async {
     await openInbox(tester);
     final int tasksBefore = DemoTaskStore.instance.total;
-    final int eventsBefore = DemoCalendarStore.instance.events.length;
+    final int eventsBefore = DemoCalendarStore.instance.confirmedEvents.length;
 
     await tapAndSettle(tester, cardAction(planSummary, '转为清单'));
 
@@ -124,7 +124,7 @@ void main() {
           .any((Arrangement a) => a.arrangementTitle == planTitle),
       isTrue,
     );
-    expect(DemoCalendarStore.instance.events.length, eventsBefore + 1,
+    expect(DemoCalendarStore.instance.confirmedEvents.length, eventsBefore + 1,
         reason: '有时间安排的转化必须同时出现在日历里');
 
     // 消息侧：离开待处理、进入已处理
@@ -187,7 +187,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await settle(tester);
     expect(record('msg-007').arrangementState, ArrangementState.active);
-    expect(DemoTaskStore.instance.total, 10);
+    expect(DemoTaskStore.instance.total, 11,
+        reason: '种子 10 条 + 刚转化出来的这一条');
 
     // 进已处理 → 详情 → 删除
     await tester.scrollUntilVisible(
@@ -210,7 +211,8 @@ void main() {
     final Arrangement recycled = record('msg-007');
     expect(recycled.messageState, MessageState.recycle);
     expect(recycled.arrangementState, ArrangementState.active);
-    expect(DemoTaskStore.instance.total, 10, reason: '删消息不该连带删安排');
+    expect(DemoTaskStore.instance.total, 11,
+        reason: '删消息不该连带删安排：仍是种子 10 条 + 刚转化的这条');
 
     // 撤销之后回到 processed·active，而不是 pending
     await tester.tap(find.text('撤销'));
@@ -223,7 +225,7 @@ void main() {
       (WidgetTester tester) async {
     await openInbox(tester);
     final int tasksBefore = DemoTaskStore.instance.total;
-    final int eventsBefore = DemoCalendarStore.instance.events.length;
+    final int eventsBefore = DemoCalendarStore.instance.confirmedEvents.length;
 
     await tapAndSettle(tester, cardAction(noticeSummary, '转化为已处理'));
     await settle(tester);
@@ -234,7 +236,7 @@ void main() {
     expect(saved.arrangementTitle, isNull, reason: '不生成安排就不该有安排名');
 
     expect(DemoTaskStore.instance.total, tasksBefore);
-    expect(DemoCalendarStore.instance.events.length, eventsBefore);
+    expect(DemoCalendarStore.instance.confirmedEvents.length, eventsBefore);
     expect(ArrangementStore.instance.processedMessageCount, 3);
     await expectPendingCount(tester, 7);
     expect(find.textContaining('不进入清单，也不进入日历'), findsOneWidget);

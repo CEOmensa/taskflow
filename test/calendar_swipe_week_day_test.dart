@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:taskflow/app/app_theme.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
-import 'package:taskflow/design_system/components/app_bottom_sheet.dart';
 import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
 import 'package:taskflow/features/calendar/presentation/calendar_page.dart';
 import 'package:taskflow/features/calendar/presentation/widgets/month_grid.dart';
@@ -11,6 +10,8 @@ import 'package:taskflow/features/calendar/presentation/widgets/time_grid.dart';
 import 'package:taskflow/features/calendar/presentation/widgets/timeline_board.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
+import 'package:taskflow/features/tasks/presentation/arrangement_detail_page.dart';
+import 'package:taskflow/navigation/app_navigation.dart';
 
 /// V2.6：周视图 / 日视图的左右滑动切换。
 ///
@@ -57,6 +58,9 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light,
+        // 点时间块会 push 到统一的安排详情页；没有路由表会抛
+        // 「Could not find a generator for route」。
+        onGenerateRoute: AppNavigation.onGenerateRoute,
         home: const Scaffold(body: CalendarPage()),
       ),
     );
@@ -373,13 +377,16 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
-      expect(find.byType(AppBottomSheet), findsOneWidget);
-      expect(dayOf(tester), DateTime(2026, 11, 16),
-          reason: '看详情不该把日期也换了');
+      // B6：三类安排点下去都进统一的详情页（AI 建议才走只读面板）。
+      expect(find.byType(ArrangementDetailPage), findsOneWidget);
 
+      // 「看详情不该把日期也换了」要等关掉详情页再验：详情页盖在上面时
+      // 日历的时间轴已经不在当前路由里，读 `TimelineBoard` 会 No element。
       await tester.binding.handlePopRoute();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
+      expect(dayOf(tester), DateTime(2026, 11, 16),
+          reason: '看详情不该把日期也换了');
     });
 
     testWidgets('长按拖动时间块后，日期没有被一起改掉',
@@ -403,7 +410,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 650));
       // 长按已成立：向左甩 220dp，哪怕超过翻页阈值也不该翻——竞技场
       // 已经判给长按识别器，页面这层压根收不到后续移动。
-      await gesture.moveBy(const Offset(-220, 56));
+      // 56dp = 1 小时，但 09:00 会撞上 10:00 的 task-005（冲突要先问），
+      // 所以这里挪 3 小时到 11:00——本用例验的是「拖不被翻页吃掉」，
+      // 不想顺带把冲突弹框也考进来。
+      await gesture.moveBy(const Offset(-220, 168));
       await tester.pump();
       await gesture.up();
       await tester.pump();
@@ -413,8 +423,8 @@ void main() {
           reason: '拖动中途不能顺带翻页');
       expect(
         DemoCalendarStore.instance.eventById('exam-001')!.startLabel,
-        '09:00',
-        reason: '这一下应当被当成「向下拖 1 小时」，而不是被翻页吃掉',
+        '11:00',
+        reason: '这一下应当被当成「向下拖 3 小时」，而不是被翻页吃掉',
       );
     });
 

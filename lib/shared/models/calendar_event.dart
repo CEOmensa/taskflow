@@ -1,39 +1,20 @@
 import '../../core/utils/date_utils.dart';
+import 'arrangement_type.dart';
 
-/// 日历事件类型，决定时间块、圆点、色条与标签的颜色。
+/// 日历事件 = **一条安排的日历投影**（只读视图模型，不落库）。
 ///
-/// ## 为什么从两类回到四类（V2.1）
+/// ## B6 前后最大的变化
 ///
-/// V2.0 初版把类型收敛成「考试 / 任务」两类，理由是「课程不是 TaskFlow 管的事」
-/// 与「个人事务当普通任务记」。验收时这条被判定为**与策划案不符**：策划案要求
-/// 日历同时呈现「考试、任务、个人安排、学习计划」，并且四类各有颜色语义。
+/// 以前它有自己的类型枚举 `EventType`（四类，含「学习计划」），还有
+/// `sourceTaskId` 与 `task-<id>` 的 id 前缀。现在：
 ///
-/// 现在的处理：
-/// - **考试**（橙）：有固定考期、要到场；
-/// - **任务**（蓝）：自己安排时间做完的待办，与任务页同源；
-/// - **个人安排**（绿）：私事，不产生任务，但需要占住时间；
-/// - **学习计划**（紫）：AI 生成、需要用户确认的时间块，未确认时用虚线边框。
+/// - **类型就是 [ArrangementType]**（三类），全应用只有一个类型枚举；
+/// - **id 就是安排 id**，没有前缀、没有第二套主键。日历上点开的那条、
+///   清单里勾选的那条、概览里显示的那条是**同一个 arrangementId**；
+/// - 「AI 建议」是 [isAiSuggested] 这个**状态**，不是第四种类型。
 ///
-/// 「课程」仍然不单独成类——上课不产生待办，这一条 V2.0 的判断保留。
-enum EventType {
-  exam('考试'),
-  task('任务'),
-  personal('个人安排'),
-  study('学习计划');
-
-  const EventType(this.label);
-
-  final String label;
-
-  /// 该类型是否由任务派生（可跳转到任务详情）。
-  bool get isFromTask => this == EventType.task;
-}
-
-/// 日历事件（项目一仅用于 UI 演示）。
-///
-/// 数据来源有两条，但**对外是一个列表**（见 `DemoCalendarStore`）：
-/// 1. 任务派生：[sourceTaskId] 非空，内容随 `DemoTaskStore` 实时变化；
-/// 2. 独立事件（考试 / 个人安排 / 学习计划）：存于日历自己的演示源。
+/// 时间仍然用三个字符串表示（`startLabel` / `endLabel` / `全天`），因为
+/// 日历块要画「8:00-9:50」这种不依赖当天日期的紧凑文本；[date] 负责日期。
 class CalendarEvent {
   const CalendarEvent({
     required this.id,
@@ -44,59 +25,30 @@ class CalendarEvent {
     this.endLabel = '',
     this.location = '',
     this.note = '',
-    this.sourceTaskId,
     this.isCompleted = false,
     this.isAiSuggested = false,
   });
 
+  /// 安排 id。**就是** `Arrangement.id`，不是 `task-<id>`。
   final String id;
+
   final String title;
   final DateTime date;
   final String startLabel;
   final String endLabel;
   final String location;
   final String note;
-  final EventType type;
+  final ArrangementType type;
 
-  /// 由任务派生时，对应 `TaskItem.id`；用户点事件可以跳过去。
-  final String? sourceTaskId;
-
-  /// 关联任务是否已完成（只在 [EventType.task] 上有意义）。
+  /// 已经做过 / 已经考过 / 已经办完。
   final bool isCompleted;
 
-  /// 是否是**尚未确认**的 AI 学习计划建议。
+  /// **尚未确认**的 AI 建议。
   ///
-  /// 周视图对它用虚线边框 + 「待确认」标签：AI 给的时间是建议，
-  /// 没点「确认加入」之前不能画得跟已排定的计划一样实。
+  /// 周视图与日视图对它用虚线边框 + 半透明底：AI 给的时间是建议，
+  /// 没点「确认加入」之前不能画得跟已排定的安排一样实。
+  /// 注意这是状态而不是类型——标签仍然写「任务」或「考试」。
   final bool isAiSuggested;
-
-  /// 从任务派生的事件。
-  factory CalendarEvent.fromTask({
-    required String taskId,
-    required String title,
-    required DateTime dueAt,
-    required bool hasTime,
-    required bool isCompleted,
-    String note = '',
-  }) {
-    return CalendarEvent(
-      id: 'task-$taskId',
-      title: title,
-      date: AppDateUtils.dateOnly(dueAt),
-      // 只到日的任务没有具体时刻，显示为「全天」而不是伪造 00:00。
-      startLabel: hasTime ? _hhmm(dueAt) : '全天',
-      type: EventType.task,
-      sourceTaskId: taskId,
-      isCompleted: isCompleted,
-      note: note,
-    );
-  }
-
-  static String _hhmm(DateTime time) {
-    final String h = time.hour.toString().padLeft(2, '0');
-    final String m = time.minute.toString().padLeft(2, '0');
-    return '$h:$m';
-  }
 
   String get timeRange =>
       endLabel.isEmpty ? startLabel : '$startLabel - $endLabel';
@@ -156,38 +108,6 @@ class CalendarEvent {
       return 30;
     }
     return end - start;
-  }
-
-  /// 是否「还没结束」：用于首页时间轴只展示“接下来”的安排，
-  /// 避免晚上打开首页还看到上午已经上完的课。
-  bool hasNotEndedAt(DateTime now) {
-    final int? end = endMinutes;
-    if (end == null) {
-      return true; // 解析不了就保守显示，不隐瞒信息
-    }
-    return end >= now.hour * 60 + now.minute;
-  }
-
-  CalendarEvent copyWith({
-    String? title,
-    String? startLabel,
-    String? endLabel,
-    bool? isCompleted,
-    bool? isAiSuggested,
-  }) {
-    return CalendarEvent(
-      id: id,
-      title: title ?? this.title,
-      date: date,
-      startLabel: startLabel ?? this.startLabel,
-      endLabel: endLabel ?? this.endLabel,
-      location: location,
-      note: note,
-      type: type,
-      sourceTaskId: sourceTaskId,
-      isCompleted: isCompleted ?? this.isCompleted,
-      isAiSuggested: isAiSuggested ?? this.isAiSuggested,
-    );
   }
 }
 

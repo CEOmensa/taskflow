@@ -9,7 +9,7 @@ import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/profile/presentation/widgets/ai_model_status_card.dart';
 import 'package:taskflow/features/profile/presentation/widgets/data_manage_grid.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
-import 'package:taskflow/shared/models/calendar_event.dart';
+import 'package:taskflow/shared/models/arrangement.dart';
 
 /// 「我的」页面（策划案 2.4）。
 ///
@@ -72,7 +72,7 @@ void main() {
 
     final int tasks = DemoTaskStore.instance.total;
     final int pending = DemoInboxStore.instance.pendingCount;
-    final int exams = DemoCalendarStore.instance.countOf(EventType.exam);
+    final int exams = DemoCalendarStore.instance.countOf(ArrangementType.exam);
     expect(find.textContaining('$tasks 条'), findsWidgets);
     expect(find.textContaining('$pending 条待处理'), findsOneWidget);
     expect(find.text('$exams 场'), findsOneWidget, reason: '考试格显示的是日历里真实的考试数');

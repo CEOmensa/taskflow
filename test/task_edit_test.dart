@@ -181,8 +181,8 @@ void main() {
     expect(find.text('来源信息'), findsOneWidget);
 
     // 日历：任务事件是从任务派生的，标题要跟着改。
-    final List<CalendarEvent> events = DemoCalendarStore.instance.events
-        .where((CalendarEvent e) => e.sourceTaskId == 'task-001')
+    final List<CalendarEvent> events = DemoCalendarStore.instance.confirmedEvents
+        .where((CalendarEvent e) => e.id == 'task-001')
         .toList();
     expect(events, hasLength(1));
     expect(events.single.title, '高数第 3 章习题（改）');
@@ -228,8 +228,8 @@ void main() {
 
     expect(find.text('未设置截止时间'), findsOneWidget);
     expect(
-      DemoCalendarStore.instance.events
-          .where((CalendarEvent e) => e.sourceTaskId == 'task-002'),
+      DemoCalendarStore.instance.confirmedEvents
+          .where((CalendarEvent e) => e.id == 'task-002'),
       isEmpty,
       reason: '日历是按时间排的视图，没有截止时间的任务不该占一格',
     );

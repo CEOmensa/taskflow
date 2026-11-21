@@ -1,7 +1,12 @@
 import '../../core/utils/date_utils.dart';
+import 'arrangement_type.dart';
 import 'calendar_event.dart';
 import 'inbox_message.dart';
 import 'task_item.dart';
+
+/// 类型枚举住在 `arrangement_type.dart`（避免与日历事件互相 import）。
+/// 这里 re-export，调用方照旧 `import 'arrangement.dart'` 就能拿到它。
+export 'arrangement_type.dart';
 
 /// 消息状态（V2.7 三态，互斥）。
 ///
@@ -35,51 +40,6 @@ enum ArrangementState {
   final String label;
 }
 
-/// 安排的三个类型。**全应用只有这三个**（V2.7 用户定稿）。
-///
-/// V2.1 曾有四类（多一个「学习计划」），V2.7 起删除：AI 推荐的学习内容
-/// 必须落进这三类之一，不再有第四种实体。
-enum ArrangementType {
-  exam('考试'),
-  task('任务'),
-  personal('个人安排');
-
-  const ArrangementType(this.label);
-
-  final String label;
-
-  /// 投影到日历时用的类型。
-  ///
-  /// 「任务」是唯一一类「由清单派生」的事件（[EventType.isFromTask]），
-  /// 在日历上要能点回清单详情，所以它走单独的 id 前缀。
-  EventType get eventType {
-    switch (this) {
-      case ArrangementType.exam:
-        return EventType.exam;
-      case ArrangementType.task:
-        return EventType.task;
-      case ArrangementType.personal:
-        return EventType.personal;
-    }
-  }
-
-  static ArrangementType? fromEventType(EventType type) {
-    switch (type) {
-      case EventType.exam:
-        return ArrangementType.exam;
-      case EventType.task:
-        return ArrangementType.task;
-      case EventType.personal:
-        return ArrangementType.personal;
-      // 「学习计划」已从类型体系删除。历史数据仍可能存在（种子里的三条），
-      // 过渡期归到「个人安排」，并用 [Arrangement.legacyCalendarType]
-      // 保住原来的紫色/虚线渲染，到 B6 统一改成三类后这个分支一起删。
-      case EventType.study:
-        return ArrangementType.personal;
-    }
-  }
-}
-
 /// **全应用唯一的安排实体**（V2.7，决策 56）。
 ///
 /// ## 为什么它看起来"字段很多"
@@ -106,8 +66,11 @@ enum ArrangementType {
 ///
 /// 下面这些字段只为「投影回旧模型时与原值逐字一致」，不参与新界面：
 /// [legacyMessageStatus]、[legacyConvertedToTask]、[legacyPriority]、
-/// [legacyCategory]、[legacyCalendarType]、[messageSummary]。
+/// [legacyCategory]、[messageSummary]。
 /// 它们记录在 `docs/b1_migration_notes.md` 的「兼容限制」里。
+///
+/// B6 删掉了 `legacyCalendarType`：那个字段只为第四类「学习计划」而存在，
+/// 类型体系收口后已经没有可表达的东西。
 class Arrangement {
   const Arrangement({
     required this.id,
@@ -133,7 +96,6 @@ class Arrangement {
     this.legacyConvertedToTask = false,
     this.legacyPriority = TaskPriority.medium,
     this.legacyCategory = TaskCategory.personal,
-    this.legacyCalendarType,
   });
 
   /// 记录主键。消息派生的记录用消息 id（`msg-001`），
@@ -215,11 +177,6 @@ class Arrangement {
 
   final TaskPriority legacyPriority;
   final TaskCategory legacyCategory;
-
-  /// 旧的日历类型。只可能且只为「学习计划」而存在：它是第四类，
-  /// V2.7 已从 [ArrangementType] 删除，但种子数据里还有三条。
-  /// 过渡期用它保住紫色 + 虚线渲染，B6 一起删。
-  final EventType? legacyCalendarType;
 
   // ---------- 派生 ----------
 
@@ -327,50 +284,76 @@ class Arrangement {
   ///
   /// 只在 [isActive] 且有时刻信息时返回；`dueAt == null` 的安排
   /// （只写了名字、没定时间）不进日历——日历是按时间排的视图。
+  ///
+  /// ## 三类的时间语义（B6 收口）
+  ///
+  /// 同一个 [dueAt] 字段，三种读法：
+  ///
+  /// | 类型 | `dueAt` 是什么 | 块的起止 |
+  /// |---|---|---|
+  /// | 任务 | **截止时刻** | 有 `startAt` → 从 startAt 起算；否则「截止 − 耗时」到截止 |
+  /// | 考试 / 个人安排 | **开始时刻** | 从 dueAt 起算，加时长 |
+  ///
+  /// 任务的 `dueHasTime == false`（只知道哪天交）投影成「全天」，
+  /// 不伪造 00:00——伪造出来的块会在时间轴上占住凌晨，看起来像真有安排。
   CalendarEvent? toEvent() {
     if (!isActive || dueAt == null) {
       return null;
     }
-    final EventType eventType = legacyCalendarType ?? arrangementType!.eventType;
+    // 类型缺失属于数据异常：宁可不在日历上画，也不要随便归到「个人安排」。
+    final ArrangementType? type = arrangementType;
+    if (type == null) {
+      return null;
+    }
     final DateTime date = AppDateUtils.dateOnly(dueAt!);
-    final int? duration = durationMinutes;
+    final int? duration =
+        (durationMinutes != null && durationMinutes! > 0) ? durationMinutes : null;
 
     String startLabel;
     String endLabel = '';
 
-    if (eventType == EventType.task && startAt != null) {
-      final int start = startAt!.hour * 60 + startAt!.minute;
-      startLabel = ClockLabel.of(start);
-      if (duration != null && duration > 0) {
-        endLabel = ClockLabel.of(start + duration);
-      }
-    } else if (!dueHasTime) {
-      // 只到日：整天的事，不伪造 00:00。
-      startLabel = '全天';
-    } else {
-      final int dueMinutes = dueAt!.hour * 60 + dueAt!.minute;
-      if (eventType == EventType.task && duration != null && duration > 0) {
-        // 任务只有截止时刻：块的起点是「截止 − 耗时」，夹到 0 点避免回绕。
-        startLabel = ClockLabel.of((dueMinutes - duration).clamp(0, 1439));
-        endLabel = ClockLabel.of(dueMinutes);
+    if (type == ArrangementType.task) {
+      if (startAt != null) {
+        // 「提前开始」是真的有起点：块从 startAt 起，到 startAt + 耗时。
+        final int start = startAt!.hour * 60 + startAt!.minute;
+        startLabel = ClockLabel.of(start);
+        if (duration != null) {
+          endLabel = ClockLabel.of(start + duration);
+        }
+      } else if (!dueHasTime) {
+        startLabel = '全天';
       } else {
+        final int dueMinutes = dueAt!.hour * 60 + dueAt!.minute;
+        if (duration != null) {
+          // 只有截止时刻：块的起点是「截止 − 耗时」，夹到 0 点避免回绕。
+          startLabel = ClockLabel.of((dueMinutes - duration).clamp(0, 1439));
+          endLabel = ClockLabel.of(dueMinutes);
+        } else {
+          // 连耗时都没有：画成一个点（最小高度），不凭空拉长一小时。
+          startLabel = ClockLabel.of(dueMinutes);
+        }
+      }
+    } else {
+      if (!dueHasTime) {
+        startLabel = '全天';
+      } else {
+        final int dueMinutes = dueAt!.hour * 60 + dueAt!.minute;
         startLabel = ClockLabel.of(dueMinutes);
-        if (duration != null && duration > 0) {
+        if (duration != null) {
           endLabel = ClockLabel.of((dueMinutes + duration).clamp(0, 1439));
         }
       }
     }
 
     return CalendarEvent(
-      id: eventType == EventType.task ? 'task-$id' : id,
+      id: id,
       title: arrangementTitle ?? '',
       date: date,
       startLabel: startLabel,
       endLabel: endLabel,
       location: location,
       note: note,
-      type: eventType,
-      sourceTaskId: eventType == EventType.task ? id : null,
+      type: type,
       isCompleted: isCompleted,
       isAiSuggested: isAiSuggested,
     );
@@ -436,14 +419,12 @@ class Arrangement {
     bool? legacyConvertedToTask,
     TaskPriority? legacyPriority,
     TaskCategory? legacyCategory,
-    EventType? legacyCalendarType,
     bool clearMessage = false,
     bool clearArrangement = false,
     bool clearDueAt = false,
     bool clearStartAt = false,
     bool clearDuration = false,
     bool clearDeletedAt = false,
-    bool clearLegacyCalendarType = false,
   }) {
     return Arrangement(
       id: id ?? this.id,
@@ -471,9 +452,6 @@ class Arrangement {
       legacyConvertedToTask: legacyConvertedToTask ?? this.legacyConvertedToTask,
       legacyPriority: legacyPriority ?? this.legacyPriority,
       legacyCategory: legacyCategory ?? this.legacyCategory,
-      legacyCalendarType: (clearArrangement || clearLegacyCalendarType)
-          ? null
-          : (legacyCalendarType ?? this.legacyCalendarType),
     );
   }
 }

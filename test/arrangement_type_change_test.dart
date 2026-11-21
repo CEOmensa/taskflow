@@ -41,10 +41,8 @@ void main() {
 
   /// 找某条安排在日历上的投影。
   CalendarEvent? eventOf(String recordId) {
-    for (final CalendarEvent e in DemoCalendarStore.instance.events) {
-      final String id = e.sourceTaskId ??
-          (e.id.startsWith('task-') ? e.id.substring(5) : e.id);
-      if (id == recordId) {
+    for (final CalendarEvent e in DemoCalendarStore.instance.boardEvents) {
+      if (e.id == recordId) {
         return e;
       }
     }
@@ -71,7 +69,7 @@ void main() {
 
     // 改类型前：任务投影里有它，日历里也有（任务派生事件）。
     expect(inTaskProjection(converted.id), isTrue);
-    expect(eventOf(converted.id)?.type, EventType.task);
+    expect(eventOf(converted.id)?.type, ArrangementType.task);
 
     // 顺手先勾成完成，验证改类型不会把完成态洗掉。
     expect(store.toggle(converted.id), isTrue);
@@ -90,15 +88,14 @@ void main() {
     final Arrangement updated = store.byId(converted.id)!;
     // ① 类型换了
     expect(updated.arrangementType, ArrangementType.exam);
-    // ② 旧日历类型清掉了（否则日历还会按「学习计划 / 任务」的样式画）
-    expect(updated.legacyCalendarType, isNull);
+    // ② B6 起没有「旧日历类型」这个字段了，类型只有一个来源。
     // ③ 离开任务投影
     expect(inTaskProjection(converted.id), isFalse,
         reason: '改成考试后不该继续出现在「类型 = 任务」的投影里');
     // ④ 出现在日历，且按考试画
     final CalendarEvent? event = eventOf(converted.id);
     expect(event, isNotNull, reason: '考试必须有日历事件');
-    expect(event!.type, EventType.exam);
+    expect(event!.type, ArrangementType.exam);
     expect(event.id, converted.id, reason: '考试事件的 id 就是记录 id，不再带 task- 前缀');
 
     // ⑤ 保留：标题 / 来源 / 原文 / 时间 / 耗时 / 完成态
@@ -128,7 +125,7 @@ void main() {
       durationMinutes: 30,
     );
     expect(inTaskProjection(exam.id), isFalse);
-    expect(eventOf(exam.id)?.type, EventType.exam);
+    expect(eventOf(exam.id)?.type, ArrangementType.exam);
 
     expect(
       store.updateArrangement(
@@ -144,7 +141,7 @@ void main() {
 
     final Arrangement updated = store.byId(exam.id)!;
     expect(updated.arrangementType, ArrangementType.task);
-    expect(updated.legacyCalendarType, isNull);
+    // B6：类型只剩一个来源，不存在「旧日历类型」残留。
 
     // 任务投影里出现，且 TaskItem 的字段与安排一致（不是另造一条）。
     expect(inTaskProjection(exam.id), isTrue);
@@ -154,11 +151,11 @@ void main() {
     expect(projected.dueAt, DateTime(2026, 11, 16, 18));
     expect(projected.durationMinutes, 30);
 
-    // 日历上改按任务画：任务派生事件 id 带 task- 前缀，起点按「截止 − 耗时」反推。
+    // 日历上改按任务画：起点按「截止 − 耗时」反推，id 仍然是同一条安排。
     final CalendarEvent? event = eventOf(exam.id);
     expect(event, isNotNull);
-    expect(event!.type, EventType.task);
-    expect(event.sourceTaskId, exam.id);
+    expect(event!.type, ArrangementType.task);
+    expect(event.id, exam.id);
     expect(event.startLabel, '17:30');
     expect(event.endLabel, '18:00');
   });

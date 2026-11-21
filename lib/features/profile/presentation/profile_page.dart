@@ -15,10 +15,10 @@ import '../../../design_system/typography.dart';
 import '../../../navigation/app_shell.dart';
 import '../../../navigation/navigation_config.dart';
 import '../../../shared/data/arrangement_store.dart';
+import '../../../shared/models/arrangement.dart';
 import '../../../shared/models/inbox_filter.dart';
 import '../../ai_assistant/data/ai_chat_stats.dart';
 import '../../calendar/data/demo_calendar_store.dart';
-import '../../../shared/models/calendar_event.dart';
 import '../../inbox/data/demo_inbox_store.dart';
 import '../../tasks/data/demo_task_store.dart';
 import 'widgets/ai_model_status_card.dart';
@@ -128,11 +128,12 @@ class _ProfilePageState extends State<ProfilePage> {
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
-    // 日程条数＝考试 + 个人安排 + 学习计划（任务在「任务」格单独统计）。
+    // 日程条数＝考试 + 个人安排（任务在「任务」格单独统计）。
+    // B6 起只有三类，旧第四类「学习计划」的统计口径一并删除——
+    // 那些记录已经按内容迁移成任务，不该再单列一格。
     final DemoCalendarStore calendar = DemoCalendarStore.instance;
-    final int examCount = calendar.countOf(EventType.exam);
-    final int personalCount = calendar.countOf(EventType.personal);
-    final int studyCount = calendar.countOf(EventType.study);
+    final int examCount = calendar.countOf(ArrangementType.exam);
+    final int personalCount = calendar.countOf(ArrangementType.personal);
 
     return AppScaffold(
       title: AppStrings.profile,
@@ -280,8 +281,8 @@ class _ProfilePageState extends State<ProfilePage> {
           ),
           const SizedBox(height: AppSpacing.s),
           Text(
-            '日程共 ${examCount + personalCount + studyCount} 项'
-            '（考试 $examCount · 个人安排 $personalCount · 学习计划 $studyCount）。'
+            '日程共 ${examCount + personalCount} 项'
+            '（考试 $examCount · 个人安排 $personalCount）。'
             '全部演示数据只存在内存里，退出应用即恢复初始状态；'
             '标「暂不可用」的四项在项目一里没有真实数据，不做估算。',
             style: AppTypography.caption(context),

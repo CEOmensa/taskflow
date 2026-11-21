@@ -4,18 +4,19 @@ import '../../../../../core/utils/date_utils.dart';
 import '../../../../../design_system/colors.dart';
 import '../../../../../design_system/spacing.dart';
 import '../../../../../design_system/typography.dart';
+import '../../../../../shared/models/arrangement_type.dart';
 import '../../../../../shared/models/calendar_event.dart';
 
 /// 月视图网格：周一为首列，固定 6 行 × 7 列。
 ///
 /// 依据 TF-01 UI/UX V2.0：
-/// - 不在格子内写满文字，用**小圆点**表示事件类型，一天最多 4 个
-///   （橙=考试、蓝=任务、绿=个人安排、紫=学习计划）。
-///   同一类型的多个事件只画一个点，否则一天三场考试会画出一排橙点。
+/// - 不在格子内写满文字，用**小圆点**表示安排类型，一天最多 3 个
+///   （橙=考试、蓝=任务、绿=个人安排）。
+///   同一类型的多个安排只画一个点，否则一天三场考试会画出一排橙点。
 /// - 除颜色外，事件列表里每个条目都带**文字类型标签**，不靠颜色单独区分。
 /// - 选中态：当前日期以 Primary 实心**圆形**包裹白色数字。
 ///
-/// V2.1 恢复四类事件后，`take` 的上限从 2 回到 4——四类各一个点正好一行放下。
+/// B6 类型收口后只剩三类，`take` 的上限跟着从 4 收到 3。
 class MonthGrid extends StatelessWidget {
   const MonthGrid({
     super.key,
@@ -72,25 +73,25 @@ class MonthGrid extends StatelessWidget {
     );
   }
 
-  /// 事件类型圆点取色。
+  /// 类型圆点取色（全应用唯一一处类型取色）。
   ///
-  /// 四类各有确定色值，**必须**与图例（`calendar_page._legend`）、
-  /// 时间块（`TimeBlock`）、事件卡片色条（`EventCard`）保持一致——
+  /// 三类各有确定色值，**必须**与图例（类型筛选胶囊）、时间块
+  /// （`TimeBlock`）、安排卡片标签（`arrangementTypeTone`）保持一致——
   /// 同一个类型在不同控件上给出不同颜色，用户会怀疑哪个才是真的。
-  static Color dotColorOf(EventType type, AppPalette palette) {
+  ///
+  /// B6 之前这里还有第四支（紫，旧「学习计划」），随类型收口一起删除。
+  static Color dotColorOf(ArrangementType type, AppPalette palette) {
     switch (type) {
-      case EventType.exam:
+      case ArrangementType.exam:
         return palette.examInk; // 橙（考试）
-      case EventType.task:
+      case ArrangementType.task:
         return palette.brandInk; // 蓝（任务）
-      case EventType.personal:
+      case ArrangementType.personal:
         return palette.personalInk; // 绿（个人安排）
-      case EventType.study:
-        return palette.studyInk; // 紫（学习计划）
     }
   }
 
-  Color _dotColor(EventType type, AppPalette palette) =>
+  Color _dotColor(ArrangementType type, AppPalette palette) =>
       dotColorOf(type, palette);
 
   Widget _dayCell(BuildContext context, DateTime date) {
@@ -100,14 +101,14 @@ class MonthGrid extends StatelessWidget {
     final bool selected = AppDateUtils.isSameDay(date, selectedDate);
     final bool isToday = AppDateUtils.isSameDay(date, today);
 
-    // 该日的事件点（按类型去重，最多 4 个）
+    // 该日的类型点（按类型去重，最多 3 个）
     final List<CalendarEvent> dayEvents = events
         .where((CalendarEvent e) => AppDateUtils.isSameDay(e.date, date))
         .toList();
     final List<Color> dots = dayEvents
         .map((CalendarEvent e) => _dotColor(e.type, palette))
         .toSet()
-        .take(4)
+        .take(3)
         .toList();
 
     return Semantics(
@@ -146,7 +147,7 @@ class MonthGrid extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 4),
-            // 事件圆点（橙=考试、蓝=任务、绿=个人、紫=学习，最多 4 个）
+            // 类型圆点（橙=考试、蓝=任务、绿=个人，最多 3 个）
             SizedBox(
               height: 6,
               child: Row(

@@ -14,7 +14,6 @@ enum StatusTone {
   info,
   exam,
   personal,
-  study,
   neutral,
 }
 
@@ -59,8 +58,6 @@ class StatusTag extends StatelessWidget {
         return (palette.onExamSoft, palette.examSoft);
       case StatusTone.personal:
         return (palette.onPersonalSoft, palette.personalSoft);
-      case StatusTone.study:
-        return (palette.onStudySoft, palette.studySoft);
       case StatusTone.neutral:
         return (palette.onNeutralSoft, palette.neutralSoft);
     }

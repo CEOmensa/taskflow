@@ -82,8 +82,8 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.event_note_outlined));
     await tester.pumpAndSettle();
-    // V2.1 起日历有四类事件，副标题也如实写清四类。
-    expect(find.textContaining('个人安排、学习计划'), findsOneWidget);
+    // B6 起日历只剩三类，副标题也如实写清三类（「学习计划」不再是类型）。
+    expect(find.textContaining('考试、任务、个人安排'), findsOneWidget);
 
     // 回工作台：不应该被重置成「概览」
     await tester.tap(find.byIcon(Icons.dashboard_outlined));

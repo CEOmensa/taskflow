@@ -93,8 +93,7 @@ void main() {
     expect(updated.durationMinutes, 120);
     expect(updated.note, '闭卷');
     expect(updated.id, created.id, reason: '编辑是改这一条，不是删了重建');
-    expect(updated.legacyCalendarType, isNull,
-        reason: '改类型后不能留着历史「学习计划」类型，否则日历会按旧样式画');
+    // B6：历史「学习计划」那个字段已经删除，类型只有一个来源。
   });
 
   test('编辑：清空时间与耗时是真的清空，不是回到默认值', () {
@@ -256,7 +255,7 @@ void main() {
     expect(store.confirmedArrangements.map((Arrangement a) => a.id),
         isNot(contains(suggestion.id)));
 
-    expect(store.confirmStudyPlan(suggestion.id), isTrue);
+    expect(store.confirmSuggestion(suggestion.id), isTrue);
 
     expect(
       store.confirmedArrangements.map((Arrangement a) => a.id),

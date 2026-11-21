@@ -8,7 +8,7 @@ import 'package:taskflow/features/dashboard/presentation/widgets/recent_arrangem
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/shared/data/arrangement_store.dart';
-import 'package:taskflow/shared/models/calendar_event.dart';
+import 'package:taskflow/shared/models/arrangement.dart';
 
 /// 概览页「近期安排」的直达入口（V2.7 B5）。
 ///
@@ -112,15 +112,14 @@ void main() {
     // 所以概览里应当立刻出现。
     // 标题不能叫「社团例会」——演示数据里明天本来就有一场同名活动
     // （personal-002），那样就分不清点到的是哪一条了。
-    DemoCalendarStore.instance.addEvent(
-      CalendarEvent(
-        id: 'ev-social',
-        title: '班级团建',
-        date: DateTime(2026, 11, 15),
-        startLabel: '19:00',
-        endLabel: '20:00',
-        type: EventType.personal,
-      ),
+    // B6 起没有「日历独立事件」这条中间层：三类都走 createArrangement，
+    // 写完立刻出现在概览（同一份 confirmedArrangements）。
+    ArrangementStore.instance.createArrangement(
+      id: 'ev-social',
+      type: ArrangementType.personal,
+      title: '班级团建',
+      dueAt: DateTime(2026, 11, 15, 19),
+      durationMinutes: 60,
     );
     await tester.pumpAndSettle();
 

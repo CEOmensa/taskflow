@@ -63,10 +63,10 @@ void main() {
     final TaskItem? inTasks = DemoTaskStore.instance.byId(created.id);
     expect(inTasks?.title, 'B1 联调用例');
 
-    // 日历投影（任务派生事件 id 形如 task-<安排id>）
+    // 日历投影（事件 id 就是安排 id，B6 起没有 task- 前缀）
     final Iterable<CalendarEvent> calendarMatches = DemoCalendarStore.instance
-        .events
-        .where((CalendarEvent e) => e.sourceTaskId == created.id);
+        .confirmedEvents
+        .where((CalendarEvent e) => e.id == created.id);
     expect(calendarMatches, isNotEmpty, reason: '同一条安排必须出现在日历上');
     expect(calendarMatches.first.startLabel, '14:00',
         reason: '15:00 截止、耗时 60 分钟 → 块的起点是 14:00');
@@ -80,13 +80,13 @@ void main() {
 
   test('日历挪了时间：清单与详情读到的就是新时间', () {
     // task-002：明天 20:00 截止，没有耗时（单点事件）
-    expect(DemoCalendarStore.instance.moveEvent('task-task-002', 9 * 60), isTrue);
+    expect(DemoCalendarStore.instance.moveEvent('task-002', 9 * 60), isTrue);
 
     final TaskItem? task = DemoTaskStore.instance.byId('task-002');
     expect(task?.dueAt?.hour, 9);
     expect(task?.dueAt?.minute, 0, reason: '拖到 09:00 就得是 09:00');
 
-    final CalendarEvent? event = DemoCalendarStore.instance.eventById('task-task-002');
+    final CalendarEvent? event = DemoCalendarStore.instance.eventById('task-002');
     expect(event?.startLabel, '09:00');
   });
 
@@ -96,7 +96,7 @@ void main() {
 
     expect(DemoTaskStore.instance.byId('task-003')?.isCompleted, isTrue);
     final CalendarEvent? event =
-        DemoCalendarStore.instance.eventById('task-task-003');
+        DemoCalendarStore.instance.eventById('task-003');
     expect(event?.isCompleted, isTrue,
         reason: '日历上的同一条也必须显示为已完成');
   });
@@ -256,8 +256,13 @@ void main() {
 
   test('适配器不带自己的列表：中央一变两端立刻变，重置后回到同一批种子', () {
     final List<TaskItem> before = DemoTaskStore.instance.items;
-    expect(before.length, 9, reason: '种子任务 9 条');
-    expect(DemoCalendarStore.instance.countOf(EventType.exam), 4);
+    // 10 条 = 消息派生的 9 条 + 原「学习计划」里的 task-011（英语听力训练，
+    // 已是正式任务）。另外两条（task-010 / task-012）还是待确认的 AI 建议，
+    // 不进清单——这就是适配器口径里那句 `!isAiSuggested` 的作用。
+    expect(before.length, 10, reason: '种子任务 10 条，其中不含 AI 建议');
+    expect(before.any((TaskItem t) => t.id == 'task-010'), isFalse,
+        reason: '待确认的 AI 建议不该出现在清单投影里');
+    expect(DemoCalendarStore.instance.countOf(ArrangementType.exam), 4);
 
     // 直接改中央，两端立刻反映（证明它们没有各自的缓存）
     store.move('task-002', 6 * 60);
@@ -265,8 +270,8 @@ void main() {
 
     // 重置中央，两端一起回种子——如果适配器有第二份列表，这里会不一致
     store.resetForTest();
-    expect(DemoTaskStore.instance.items.length, 9);
-    expect(DemoCalendarStore.instance.countOf(EventType.exam), 4);
+    expect(DemoTaskStore.instance.items.length, 10);
+    expect(DemoCalendarStore.instance.countOf(ArrangementType.exam), 4);
     expect(DemoTaskStore.instance.byId('task-002')?.dueAt?.hour, 20);
   });
 
@@ -312,7 +317,7 @@ void main() {
 
     // 三处一致：日历上的同一条也必须是 11:00 且仍为已完成
     final CalendarEvent? event =
-        DemoCalendarStore.instance.eventById('task-task-005');
+        DemoCalendarStore.instance.eventById('task-005');
     expect(event?.startLabel, '11:00');
     expect(event?.isCompleted, isTrue);
   });

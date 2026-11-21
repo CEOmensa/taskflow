@@ -5,7 +5,6 @@ import '../../../design_system/colors.dart';
 import '../../../design_system/spacing.dart';
 import '../../../shared/data/arrangement_store.dart';
 import '../../../shared/models/arrangement.dart';
-import '../../../shared/models/calendar_event.dart';
 import '../../../shared/models/task_item.dart';
 import '../../calendar/data/demo_calendar_store.dart';
 import '../../tasks/data/demo_task_store.dart';
@@ -73,7 +72,7 @@ class QuickAddFab extends StatelessWidget {
 ///
 /// 三类结果的写入暂时各走各的适配器（两个适配器都在写中央 Store）：
 /// - **任务** → [DemoTaskStore]（B1 留下的任务投影）；
-/// - **考试 / 个人安排** → [DemoCalendarStore]（日历投影）。
+/// - **考试 / 个人安排** → 中央 Store 的 `createArrangement`（三类同一条路）。
 ///
 /// ⚠️ **V2.7 B4 起三类都会出现在清单里。** 清单页直接读中央
 /// `ArrangementStore` 的 active 安排，不再只认任务型——所以这段注释以前
@@ -332,28 +331,28 @@ void _addTask(String id, QuickAddResult result) {  DemoTaskStore.instance.add(
   );
 }
 
-/// 考试 / 个人安排：写进日历。
+/// 考试 / 个人安排：直接写进中央 Store（B6 起不再经过日历事件）。
 ///
-/// 只到日的（没选具体时刻）标成「全天」；选了时刻的按 [durationMinutes] 画块。
+/// 只到日的（没选具体时刻）标成 `dueHasTime = false`，投影出来就是「全天」；
+/// 选了时刻的带 [QuickAddResult.durationMinutes]，日历按真实跨度画块。
+///
+/// 为什么不再造一个 `CalendarEvent` 再转存：中间那一层会把「几点开始」
+/// 拆成字符串再拼回来，拼错一个分号块就整体平移。三类走同一条写入路径，
+/// 谁也不会漏掉某个字段。
 void _addCalendarEvent(String id, QuickAddResult result) {
   final DateTime day = result.dueAt ?? AppClock.now();
   final bool hasTime = result.dueAt != null && result.dueHasTime;
-  final int startMinutes = day.hour * 60 + day.minute;
 
-  DemoCalendarStore.instance.addEvent(
-    CalendarEvent(
-      id: 'quick-$id',
-      title: result.title,
-      date: DateTime(day.year, day.month, day.day),
-      startLabel: hasTime ? ClockLabel.of(startMinutes) : '全天',
-      endLabel: hasTime
-          ? ClockLabel.of(startMinutes + (result.durationMinutes ?? 60))
-          : '',
-      type: result.kind == QuickAddKind.exam
-          ? EventType.exam
-          : EventType.personal,
-      note: result.note,
-    ),
+  ArrangementStore.instance.createArrangement(
+    id: 'quick-$id',
+    type: result.kind == QuickAddKind.exam
+        ? ArrangementType.exam
+        : ArrangementType.personal,
+    title: result.title,
+    dueAt: hasTime ? day : DateTime(day.year, day.month, day.day),
+    dueHasTime: hasTime,
+    durationMinutes: hasTime ? (result.durationMinutes ?? 60) : null,
+    note: result.note,
   );
 }
 

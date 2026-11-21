@@ -1,4 +1,5 @@
 import '../../../core/utils/date_utils.dart';
+import '../../../shared/models/arrangement_type.dart';
 import '../../../shared/models/calendar_event.dart';
 import '../../../shared/models/task_item.dart';
 import '../../calendar/data/demo_calendar_store.dart';
@@ -63,8 +64,9 @@ class AiMockData {
   }) {
     final String text = input.trim();
     // 默认读共享日历源：AI 的「近期考试」与日历上的考试必须是同一批。
+    // 只读**正式**安排——未确认的 AI 建议不该被当成「你的近期考试」报出来。
     final List<CalendarEvent> allEvents =
-        events ?? DemoCalendarStore.instance.events;
+        events ?? DemoCalendarStore.instance.confirmedEvents;
 
     if (text.contains('安排') || text.contains('计划') || text.contains('今天')) {
       return _plan(now, tasks, allEvents);
@@ -165,7 +167,7 @@ class AiMockData {
   static AiReply _exams(DateTime now, List<CalendarEvent> events) {
     final List<CalendarEvent> exams = events
         .where((CalendarEvent e) =>
-            e.type == EventType.exam &&
+            e.type == ArrangementType.exam &&
             !AppDateUtils.dateOnly(e.date).isBefore(AppDateUtils.dateOnly(now)))
         .toList()
       ..sort((CalendarEvent a, CalendarEvent b) => a.date.compareTo(b.date));

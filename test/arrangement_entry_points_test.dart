@@ -6,12 +6,13 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
-import 'package:taskflow/features/calendar/presentation/widgets/event_detail_sheet.dart';
+import 'package:taskflow/features/calendar/presentation/widgets/ai_suggestion_sheet.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/inbox/presentation/inbox_page.dart';
 import 'package:taskflow/features/inbox/presentation/processed_messages_page.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/navigation/app_navigation.dart';
+import 'package:taskflow/navigation/navigation_config.dart';
 import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'package:taskflow/shared/models/arrangement.dart';
 import 'package:taskflow/shared/models/calendar_event.dart';
@@ -26,10 +27,13 @@ import 'support/workbench_nav.dart';
 /// 本文件就是这条判定的证据：
 ///
 /// 1. 消息页「查看关联安排」：考试 / 个人安排都能进 [ArrangementDetailPage]；
-/// 2. 日历事件详情：三类都能「标记完成」，也都能跳到同一个详情页。
+/// 2. 日历上的三类都进同一个详情页，也都能「标记完成」。
 ///
-/// 另外守一条底线：日历上 `EventType.task` 才有「启动专注」，考试与个人
-/// 安排不该摆一个「坐下来做两小时」的计时器按钮。
+/// 另外守两条底线：
+/// - 只有**任务**才有「启动专注」，考试与个人安排不该摆一个
+///   「坐下来做两小时」的计时器按钮；
+/// - **AI 建议**不是正式安排：点开是只读面板（有「确认加入」），
+///   没有「编辑安排」这类动作。
 ArrangementStore get store => ArrangementStore.instance;
 
 void main() {
@@ -162,7 +166,7 @@ void main() {
         reason: '安排已经删了，不能给一个点了没反应的入口');
   });
 
-  testWidgets('日历事件详情：三类都能标记完成，只有任务给「启动专注」',
+  testWidgets('三类安排都进同一个详情页，只有任务给「启动专注」',
       (WidgetTester tester) async {
     final Arrangement exam = store.createArrangement(
       type: ArrangementType.exam,
@@ -183,23 +187,6 @@ void main() {
       durationMinutes: 60,
     );
 
-    CalendarEvent eventOf(Arrangement a) {
-      final List<CalendarEvent> matches =
-          DemoCalendarStore.instance.events.where((CalendarEvent e) {
-        final String recordId = e.sourceTaskId ??
-            (e.id.startsWith('task-') ? e.id.substring(5) : e.id);
-        return recordId == a.id;
-      }).toList();
-      expect(matches, hasLength(1), reason: '有时间的安排必须出现在日历上');
-      return matches.single;
-    }
-
-    final CalendarEvent examEvent = eventOf(exam);
-    final CalendarEvent taskEvent = eventOf(task);
-    final CalendarEvent personalEvent = eventOf(personal);
-
-    // 直接打开事件详情面板：它现在按 `sourceTaskId ?? id` 回中央 Store 取记录，
-    // 三类都能定位到。
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.light,
       onGenerateRoute: AppNavigation.onGenerateRoute,
@@ -207,18 +194,18 @@ void main() {
         body: Builder(
           builder: (BuildContext context) => Column(
             children: <Widget>[
-              TextButton(
-                onPressed: () => showEventDetailSheet(context, examEvent),
-                child: const Text('open-exam'),
-              ),
-              TextButton(
-                onPressed: () => showEventDetailSheet(context, taskEvent),
-                child: const Text('open-task'),
-              ),
-              TextButton(
-                onPressed: () => showEventDetailSheet(context, personalEvent),
-                child: const Text('open-personal'),
-              ),
+              for (final (String key, Arrangement a) in <(String, Arrangement)>[
+                ('open-exam', exam),
+                ('open-task', task),
+                ('open-personal', personal),
+              ])
+                TextButton(
+                  onPressed: () => Navigator.of(context).pushNamed(
+                    AppRoutes.arrangementDetail,
+                    arguments: ArrangementDetailArgs(id: a.id),
+                  ),
+                  child: Text(key),
+                ),
             ],
           ),
         ),
@@ -229,47 +216,57 @@ void main() {
     // ① 考试：能标记完成，不给「启动专注」。
     await tester.tap(find.text('open-exam'));
     await tester.pumpAndSettle();
-    expect(find.text('查看关联安排'), findsOneWidget);
-    expect(find.text('标记完成'), findsOneWidget);
-    expect(find.textContaining('启动专注'), findsNothing,
+    expect(find.text('安排详情'), findsOneWidget);
+    expect(find.text('标记为已完成'), findsOneWidget);
+    expect(find.text('启动专注'), findsNothing,
         reason: '考试不是「坐下来做两小时」的事，摆计时器只会误导');
-    await tester.tap(find.text('标记完成'));
+    await tester.tap(find.text('标记为已完成'));
     await settle(tester);
     expect(store.byId(exam.id)!.isCompleted, isTrue,
         reason: '日历上也要能把考试勾成「考过了」');
-    expect(store.byId(exam.id)!.arrangementType, ArrangementType.exam);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     // ② 个人安排：同样能标记完成，同样没有专注计时器。
     await tester.tap(find.text('open-personal'));
     await tester.pumpAndSettle();
-    expect(find.text('标记完成'), findsOneWidget);
-    expect(find.textContaining('启动专注'), findsNothing);
-    await tester.tap(find.text('标记完成'));
+    expect(find.text('标记为已完成'), findsOneWidget);
+    expect(find.text('启动专注'), findsNothing);
+    await tester.tap(find.text('标记为已完成'));
     await settle(tester);
     expect(store.byId(personal.id)!.isCompleted, isTrue);
-    expect(store.byId(personal.id)!.arrangementType, ArrangementType.personal);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     // ③ 任务：能标记完成，也有「启动专注」。
     await tester.tap(find.text('open-task'));
     await tester.pumpAndSettle();
-    expect(find.text('标记完成'), findsOneWidget);
-    expect(find.textContaining('启动专注'), findsOneWidget);
-    await tester.tap(find.text('标记完成'));
+    expect(find.text('标记为已完成'), findsOneWidget);
+    expect(find.text('启动专注'), findsOneWidget,
+        reason: '只有任务有专注计时入口（B6 明确要求）');
+    await tester.tap(find.text('标记为已完成'));
     await settle(tester);
     expect(store.byId(task.id)!.isCompleted, isTrue);
   });
 
-  testWidgets('日历事件详情 →「查看关联安排」：考试进的是安排详情页',
+  testWidgets('AI 建议点开是只读面板：有「确认加入」，没有「编辑安排」',
       (WidgetTester tester) async {
-    final Arrangement exam = store.createArrangement(
-      type: ArrangementType.exam,
-      title: '从日历跳过去的考试',
-      dueAt: DateTime(2026, 11, 16, 9),
-      durationMinutes: 90,
-      note: '考场在三教 302',
+    // 建议不是正式安排：它没有清单位置，也不该有编辑 / 删除这些动作。
+    store.add(
+      Arrangement(
+        id: 'suggest-enter',
+        messageState: MessageState.processed,
+        arrangementType: ArrangementType.task,
+        arrangementTitle: 'AI 建议的复习块',
+        dueAt: DateTime(2026, 11, 16, 20),
+        durationMinutes: 90,
+        arrangementState: ArrangementState.active,
+        isAiSuggested: true,
+      ),
     );
-    final CalendarEvent event = DemoCalendarStore.instance.events
-        .firstWhere((CalendarEvent e) => (e.sourceTaskId ?? e.id) == exam.id);
+    final Arrangement suggestion = store.byId('suggest-enter')!;
+    final CalendarEvent event = DemoCalendarStore.instance.aiSuggestionEvents
+        .firstWhere((CalendarEvent e) => e.id == suggestion.id);
 
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.light,
@@ -277,24 +274,37 @@ void main() {
       home: Scaffold(
         body: Builder(
           builder: (BuildContext context) => TextButton(
-            onPressed: () => showEventDetailSheet(context, event),
-            child: const Text('open-exam'),
+            onPressed: () => showAiSuggestionSheet(
+              context,
+              event: event,
+              arrangement: suggestion,
+            ),
+            child: const Text('open-suggestion'),
           ),
         ),
       ),
     ));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('open-exam'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('查看关联安排'));
+    await tester.tap(find.text('open-suggestion'));
     await tester.pumpAndSettle();
 
-    expect(find.text('安排详情'), findsOneWidget);
-    expect(find.text('从日历跳过去的考试'), findsOneWidget);
-    expect(find.text('考试'), findsOneWidget);
-    expect(find.text('时间'), findsOneWidget, reason: '考试的字段名是「时间」');
-    expect(find.text('截止时间'), findsNothing);
-    expect(find.text('考场在三教 302'), findsOneWidget);
+    expect(find.text('AI 建议 · 待确认'), findsOneWidget);
+    expect(find.text('确认加入'), findsOneWidget);
+    expect(find.text('编辑安排'), findsNothing,
+        reason: '建议还没进清单，不能给「编辑安排」这种正式安排的动作');
+    // 类型标签仍然是三类之一，不是第四个类型。
+    expect(find.text('任务'), findsWidgets);
+    expect(find.text('学习计划'), findsNothing);
+
+    await tester.tap(find.text('确认加入'));
+    await tester.pumpAndSettle();
+
+    expect(store.byId('suggest-enter')!.isAiSuggested, isFalse);
+    expect(
+      store.confirmedArrangements.any((Arrangement a) => a.id == 'suggest-enter'),
+      isTrue,
+      reason: '确认之后它就进了正式区，清单与概览同步可见',
+    );
   });
 }

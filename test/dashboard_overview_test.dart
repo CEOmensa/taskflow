@@ -200,8 +200,8 @@ void main() {
     testWidgets('未确认的 AI 建议不进近期安排', (WidgetTester tester) async {
       await openDashboard(tester);
 
-      // 种子里 study-001「高数第 4 章复习」（今天 20:00）与
-      // study-003「电路分析错题复盘」都是 isAiSuggested 的虚线建议。
+      // 种子里 task-010「高数第 4 章复习」（今天 20:00）与
+      // task-012「电路分析错题复盘」都是 isAiSuggested 的虚线建议。
       expect(recent('高数第 4 章复习'), findsNothing,
           reason: '未确认的 AI 建议不能出现在正式安排列表里');
       expect(recent('电路分析错题复盘'), findsNothing);
@@ -209,7 +209,7 @@ void main() {
       // 但它在 store 里仍然存在（日历建议区还要用）
       expect(
         ArrangementStore.instance.aiSuggestions
-            .any((Arrangement a) => a.id == 'study-001'),
+            .any((Arrangement a) => a.id == 'task-010'),
         isTrue,
       );
     });

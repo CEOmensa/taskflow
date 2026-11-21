@@ -341,8 +341,8 @@ void main() {
     expect(find.text('考试复习'), findsNothing);
 
     // ③ 日历：任务派生事件读的是同一份数据，开始时刻按「截止 - 耗时」反推。
-    final List<CalendarEvent> matches = DemoCalendarStore.instance.events
-        .where((CalendarEvent e) => e.sourceTaskId == added.id)
+    final List<CalendarEvent> matches = DemoCalendarStore.instance.confirmedEvents
+        .where((CalendarEvent e) => e.id == added.id)
         .toList();
     expect(matches, hasLength(1), reason: '有截止时间的任务必须出现在日历上');
     final CalendarEvent event = matches.single;

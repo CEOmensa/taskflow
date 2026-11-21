@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:taskflow/shared/models/arrangement.dart';
 import 'package:taskflow/app/app.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
@@ -183,7 +184,7 @@ void main() {
     expect(find.textContaining('未开放'), findsNothing);
 
     final int taskBefore = DemoTaskStore.instance.total;
-    final int examBefore = DemoCalendarStore.instance.countOf(EventType.exam);
+    final int examBefore = DemoCalendarStore.instance.countOf(ArrangementType.exam);
 
     // ① 考试：点类型 → 写标题 → 提交，进日历不进任务页。
     //
@@ -202,17 +203,17 @@ void main() {
 
     expect(DemoTaskStore.instance.total, taskBefore,
         reason: '考试不是待办，不该进任务页');
-    expect(DemoCalendarStore.instance.countOf(EventType.exam), examBefore + 1);
+    expect(DemoCalendarStore.instance.countOf(ArrangementType.exam), examBefore + 1);
     expect(
-      DemoCalendarStore.instance.events.any((CalendarEvent e) =>
-          e.title == '电路期末' && e.type == EventType.exam),
+      DemoCalendarStore.instance.confirmedEvents.any((CalendarEvent e) =>
+          e.title == '电路期末' && e.type == ArrangementType.exam),
       isTrue,
       reason: '新建的考试没有写进日历数据源',
     );
 
     // ② 个人安排：同样只进日历。
     final int personalBefore =
-        DemoCalendarStore.instance.countOf(EventType.personal);
+        DemoCalendarStore.instance.countOf(ArrangementType.personal);
     await openSheet(tester);
     await tester.tap(
       find.descendant(
@@ -225,7 +226,7 @@ void main() {
     await tester.pump();
     await tapSheetButton(tester, '加入日历');
 
-    expect(DemoCalendarStore.instance.countOf(EventType.personal),
+    expect(DemoCalendarStore.instance.countOf(ArrangementType.personal),
         personalBefore + 1);
     expect(DemoTaskStore.instance.total, taskBefore);
   });

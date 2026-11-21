@@ -223,7 +223,9 @@ void main() {
 
     await tapButton(tester, find.widgetWithText(SecondaryButton, '取消'));
 
-    expect(DemoTaskStore.instance.total, 9);
+    // 种子 10 条任务（含从「学习计划」迁过来的 task-011）；AI 建议不进投影。
+    expect(DemoTaskStore.instance.total, 10,
+        reason: '取消面板不写数据源：清单仍是种子的 10 条');
     expect(find.text(datedSummary), findsOneWidget);
   });
 }

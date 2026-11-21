@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../../../core/constants/app_strings.dart';
 import '../../../core/utils/date_utils.dart';
@@ -7,31 +8,35 @@ import '../../../design_system/colors.dart';
 import '../../../design_system/components/app_card.dart';
 import '../../../design_system/components/app_feedback.dart';
 import '../../../design_system/components/app_scaffold.dart';
-import '../../../design_system/components/event_card.dart';
+import '../../../design_system/components/confirm_dialog.dart';
 import '../../../design_system/components/filter_chip.dart';
 import '../../../design_system/components/section_header.dart';
 import '../../../design_system/components/state_views.dart';
 import '../../../design_system/components/status_tag.dart';
 import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
+import '../../../navigation/navigation_config.dart';
+import '../../../shared/data/arrangement_store.dart';
+import '../../../shared/models/arrangement.dart';
 import '../../../shared/models/calendar_event.dart';
 import '../../quick_add/presentation/quick_add_fab.dart';
+import '../../tasks/presentation/widgets/arrangement_card.dart';
 import '../data/demo_calendar_store.dart';
 import 'widgets/day_detail_sheet.dart';
-import 'widgets/event_detail_sheet.dart';
+import 'widgets/ai_suggestion_sheet.dart';
 import 'widgets/month_grid.dart';
 import 'widgets/timeline_board.dart';
 import 'widgets/view_switcher.dart';
 
-/// 日历：四类事件（考试 / 任务 / 个人安排 / 学习计划）× 三种视图。
+/// 日历：三类安排（考试 / 任务 / 个人安排）× 三种视图。
 ///
-/// 与 V2.0 初版的差别：
-/// - 事件不再是日历自己造的数据，而是 [DemoCalendarStore]（任务从
-///   `DemoTaskStore` 实时派生）——任务页改了，这里立刻变；
-/// - 月视图点日期会**打开当日详情半屏面板**，不只是把下方列表换个日期；
-/// - 周视图有真正的时间网格与时间块，可拖动、有冲突提示；
-/// - 日视图是从早到晚的纵向时间轴，不再是「一张显示几月几号的卡片」；
-/// - 顶部可按类型筛选，图例与筛选合并成一排可点的胶囊。
+/// ## B6 收口了三件事
+///
+/// 1. **数据源**：正式区读 `ArrangementStore.confirmedArrangements`，
+///    建议区读 `aiSuggestions`。日历不再有自己的一份事件列表，
+///    也没有「日期覆盖表」——拖动直接写回中央 Store。
+/// 2. **类型**：只剩三类。「AI 建议」是状态（虚线 + 待确认），不是第四类。
+/// 3. **交互**：长按才拖、冲突先问、切页/切视图/切后台都取消拖动。
 class CalendarPage extends StatefulWidget {
   const CalendarPage({super.key});
 
@@ -40,13 +45,15 @@ class CalendarPage extends StatefulWidget {
 }
 
 class _CalendarPageState extends State<CalendarPage>
-    with TodayAwareMixin<CalendarPage> {
+    with TodayAwareMixin<CalendarPage>, WidgetsBindingObserver {
   late DateTime _focusedMonth;
   late DateTime _selectedDate;
   CalendarView _view = CalendarView.month;
 
-  /// 类型筛选：默认全开。
-  final Set<EventType> _visibleTypes = <EventType>{...EventType.values};
+  /// 类型筛选：默认全开（三类）。
+  final Set<ArrangementType> _visibleTypes = <ArrangementType>{
+    ...ArrangementType.values,
+  };
 
   /// 视图内累计的水平位移。松手后按位移或速度判定要不要翻页。
   ///
@@ -61,7 +68,15 @@ class _CalendarPageState extends State<CalendarPage>
   /// 触发翻页需要的甩动速度（px/s）。慢拖靠距离，快甩靠速度。
   static const double _swipeVelocity = 300;
 
+  /// **拖动取消令牌**：每次翻页 / 切视图 / 切后台自增。
+  ///
+  /// 时间块的拖动状态住在 `TimeBlock` 自己的 State 里，页面没法直接喊停。
+  /// 父级把一个自增的整数传下去，块在 `didUpdateWidget` 里发现数变了就
+  /// 复位——比让页面去持有每一块的回调干净得多，也不会漏掉新加进来的块。
+  int _dragEpoch = 0;
+
   DemoCalendarStore get _store => DemoCalendarStore.instance;
+  ArrangementStore get _arrangements => ArrangementStore.instance;
 
   @override
   void initState() {
@@ -69,10 +84,12 @@ class _CalendarPageState extends State<CalendarPage>
     _focusedMonth = DateTime(now.year, now.month, 1);
     _selectedDate = AppDateUtils.dateOnly(now);
     _store.addListener(_onDataChanged);
+    WidgetsBinding.instance.addObserver(this);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _store.removeListener(_onDataChanged);
     super.dispose();
   }
@@ -81,22 +98,91 @@ class _CalendarPageState extends State<CalendarPage>
     if (!mounted) {
       return;
     }
-    // 任务在别处被改动（新增 / 完成 / 删除），日历跟着重绘。
+    // 安排在别处被改动（新增 / 完成 / 删除 / 拖时间），日历跟着重绘。
     setState(() {});
   }
 
-  /// 应用类型筛选后的事件列表。
-  ///
-  /// V2.6 起没有「页面内的拖动覆盖表」了：拖动直接写回数据源，
-  /// 所以这里只做筛选。`_moved` 那套覆盖值曾经让「日历上 9:00、
-  /// 任务页 10:00」同时存在，用户没法判断哪个是真时间。
-  List<CalendarEvent> get _events {
-    return _store.events
-        .where((CalendarEvent e) => _visibleTypes.contains(e.type))
-        .toList();
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 切后台 / 来电 / 系统手势收走指针：正在拖的那一块必须回到原位。
+    // 光靠 `PointerCancel` 不够——应用被挂起时 Flutter 不一定补发取消事件，
+    // 回来就会看到块歪在半空，与数据里的时间对不上。
+    if (state == AppLifecycleState.resumed) {
+      return;
+    }
+    _cancelDrag();
   }
 
+  /// 让所有时间块回到原位。
+  ///
+  /// 自增 [_dragEpoch] 会顺着 `cancelToken` 传到每个 [TimeBlock]，
+  /// 它们在 `didUpdateWidget` 里复位——所以这**一次** setState 就够了，
+  /// 页面不需要挨个去问「谁正在拖」。
+  ///
+  /// 唯一要小心的是时机：生命周期回调有时就在一帧的构建过程中触发，
+  /// 那时 setState 会撞上「setState() called during build」。真处于构建期
+  /// 就推到帧末；其余情况（事件回调、手势、翻页）立刻改，别拖一帧——
+  /// 拖一帧意味着画面里块还歪着，用户会看到它「先飘一下再弹回来」。
+  void _cancelDrag() {
+    if (!mounted) {
+      return;
+    }
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+        if (mounted) {
+          setState(() => _dragEpoch++);
+        }
+      });
+      return;
+    }
+    setState(() => _dragEpoch++);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 数据
+  // ---------------------------------------------------------------------------
+
+  /// 正式安排（列表、统计、筛选计数都用它）。
+  List<Arrangement> get _visibleArrangements {
+    final List<Arrangement> list = _arrangements.confirmedArrangements
+        .where((Arrangement a) =>
+            a.dueAt != null && _visibleTypes.contains(a.arrangementType))
+        .toList();
+    list.sort(_compareArrangement);
+    return list;
+  }
+
+  /// 时间块（正式 + 建议，看板专用）。
+  List<CalendarEvent> get _boardEvents => _store.boardEvents
+      .where((CalendarEvent e) => _visibleTypes.contains(e.type))
+      .toList();
+
+  /// 与 [DemoCalendarStore] 同一套排序：日期 → 全天优先 → 开始时刻 → 标题。
+  static int _compareArrangement(Arrangement a, Arrangement b) {
+    final DateTime ad = AppDateUtils.dateOnly(a.dueAt!);
+    final DateTime bd = AppDateUtils.dateOnly(b.dueAt!);
+    final int byDate = ad.compareTo(bd);
+    if (byDate != 0) {
+      return byDate;
+    }
+    if (a.dueHasTime != b.dueHasTime) {
+      return a.dueHasTime ? 1 : -1;
+    }
+    final int am = a.dueAt!.hour * 60 + a.dueAt!.minute;
+    final int bm = b.dueAt!.hour * 60 + b.dueAt!.minute;
+    if (am != bm) {
+      return am.compareTo(bm);
+    }
+    return (a.arrangementTitle ?? '').compareTo(b.arrangementTitle ?? '');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 日期与视图
+  // ---------------------------------------------------------------------------
+
   void _changeMonth(int delta) {
+    _cancelDrag();
     setState(() {
       _focusedMonth = AppDateUtils.addMonths(_focusedMonth, delta);
       final int lastDay =
@@ -113,9 +199,6 @@ class _CalendarPageState extends State<CalendarPage>
   ///
   /// 为什么不给三个视图各写一套：阈值、方向、取消规则一旦分家，就会出现
   /// 「月视图滑 56dp 生效、日视图要滑 100dp」这种谁也说不清的差异。
-  ///
-  /// 日期怎么算由调用方给（月：`_changeMonth`；周 / 日：`_shiftDays`），
-  /// 这里只负责判定「算不算一次滑动」。
   ///
   /// 与时间块不冲突：时间块只挂了点按与**长按**识别器。普通横向滑动时
   /// 长按还没成立就被抢先判负，手势落到这里；长按一旦成立，竞技场已经
@@ -154,6 +237,7 @@ class _CalendarPageState extends State<CalendarPage>
   ///
   /// 周视图 +7 / -7 天然保持星期几：同一个星期几，日期差正好是 7 的倍数。
   void _shiftDays(int delta) {
+    _cancelDrag();
     setState(() {
       final DateTime next = DateTime(
         _selectedDate.year,
@@ -174,6 +258,7 @@ class _CalendarPageState extends State<CalendarPage>
     if (view == _view) {
       return;
     }
+    _cancelDrag();
     setState(() {
       _view = view;
       _focusedMonth = DateTime(_selectedDate.year, _selectedDate.month, 1);
@@ -182,6 +267,7 @@ class _CalendarPageState extends State<CalendarPage>
 
   /// 月视图点某天：选中它，并**打开当日详情面板**。
   void _selectDate(DateTime date) {
+    _cancelDrag();
     setState(() {
       _selectedDate = AppDateUtils.dateOnly(date);
       if (date.month != _focusedMonth.month ||
@@ -193,14 +279,20 @@ class _CalendarPageState extends State<CalendarPage>
   }
 
   void _openDayDetail(DateTime day) {
+    final DateTime target = AppDateUtils.dateOnly(day);
+    final List<Arrangement> dayItems = _arrangements.confirmedArrangements
+        .where((Arrangement a) =>
+            a.dueAt != null &&
+            _visibleTypes.contains(a.arrangementType) &&
+            AppDateUtils.isSameDay(AppDateUtils.dateOnly(a.dueAt!), target))
+        .toList()
+      ..sort(_compareArrangement);
     DayDetailSheet.show(
       context,
       day: day,
-      events: _store.onDay(day).where(
-            (CalendarEvent e) => _visibleTypes.contains(e.type),
-          ).toList(),
-      today: now,
-      onTapEvent: _showEventDetail,
+      arrangements: dayItems,
+      now: now,
+      onTapArrangement: _openDetail,
       onAdd: () => _showNoQuickAddHint(day),
     );
   }
@@ -216,16 +308,17 @@ class _CalendarPageState extends State<CalendarPage>
 
   void _goToday() {
     refreshNow();
+    _cancelDrag();
     setState(() {
       _selectedDate = AppDateUtils.dateOnly(now);
       _focusedMonth = DateTime(now.year, now.month, 1);
     });
   }
 
-  void _toggleType(EventType type) {
+  void _toggleType(ArrangementType type) {
     setState(() {
       if (_visibleTypes.contains(type)) {
-        // 不允许把四类全关掉：全关之后页面一片空白，用户会以为数据没了。
+        // 不允许把三类全关掉：全关之后页面一片空白，用户会以为数据没了。
         if (_visibleTypes.length == 1) {
           return;
         }
@@ -236,68 +329,140 @@ class _CalendarPageState extends State<CalendarPage>
     });
   }
 
-  /// 拖动时间块后的处理：写回数据源，再做冲突检查。
+  // ---------------------------------------------------------------------------
+  // 拖动
+  // ---------------------------------------------------------------------------
+
+  /// 拖动时间块后的处理。
   ///
-  /// 顺序是先写后查：冲突检查要拿**移动之后**的列表判断，
-  /// 否则自己还停在旧位置，比出来的结果是错的。
+  /// ## 顺序很重要（B6 改）
   ///
-  /// 写回失败（例如只到日的任务在日历上是全天条，没有可挪的时刻）时
-  /// 不提交任何东西：块自己弹回原位，提示告诉用户该去哪里改。
-  void _moveEvent(CalendarEvent event, int newStartMinutes) {
-    final bool moved = _store.moveEvent(event.id, newStartMinutes);
-    if (!moved) {
-      AppFeedback.message(
-        context,
-        '这一条没有具体时刻，改不了位置——到任务详情里改时间吧',
-      );
+  /// 旧版是「先写库、再查冲突、然后用提示条说撞了」——用户松手那一刻
+  /// 数据已经变了，所谓「提示」其实是事后通知，想反悔只能再拖一次。
+  ///
+  /// 现在：**先算、再问、最后写**。
+  /// 1. 计算新的开始 / 结束（时长取自事件本身，绝不改动）；
+  /// 2. 只与**正式安排**比冲突，排除自己；
+  /// 3. 无冲突 → 直接写；有冲突 → 弹确认框；
+  /// 4. 取消 → 一个字都不写（块自己停在原位，因为数据没变）；
+  /// 5. 确认 → 才写回 Store。
+  ///
+  /// 不静默覆盖是底线：被撞的那一条不会为了让路而被挪走或删除。
+  Future<void> _moveEvent(CalendarEvent event, int newStartMinutes) async {
+    final Arrangement? target = _arrangements.byId(event.id);
+    if (target == null || !target.isActive) {
+      return;
+    }
+    // AI 建议不可拖：它还没被用户认下，把它挪来挪去等于替用户拍板。
+    if (target.isAiSuggested) {
+      AppFeedback.message(context, '这是 AI 建议，确认加入后才能调整时间');
       return;
     }
 
-    final int newEnd = newStartMinutes + event.durationMinutes;
-    final List<CalendarEvent> sameDay = _store
-        .onDay(event.date)
-        .where((CalendarEvent e) =>
-            e.id != event.id && !e.isAllDay && e.startMinutes != null)
-        .toList();
+    final int duration = event.durationMinutes;
+    final int newEnd = newStartMinutes + duration;
 
-    final CalendarEvent? conflict = sameDay.cast<CalendarEvent?>().firstWhere(
-      (CalendarEvent? other) {
-        if (other == null) {
-          return false;
-        }
-        final int otherStart = other.startMinutes!;
-        final int otherEnd = otherStart + other.durationMinutes;
-        return newStartMinutes < otherEnd && otherStart < newEnd;
-      },
-      orElse: () => null,
+    final CalendarEvent? conflict = _conflictOf(
+      event: event,
+      newStart: newStartMinutes,
+      newEnd: newEnd,
     );
 
     final String time = ClockLabel.of(newStartMinutes);
-    if (conflict != null) {
-      // 不静默覆盖：两块都留着，同时用提示把重叠这件事说清楚。
-      AppFeedback.message(
-        context,
-        '已移到 $time，但与「${conflict.title}」时间重叠——两块会并排显示，'
-        '你可以再挪一次或改那条的时间',
-      );
-    } else {
+
+    if (conflict == null) {
+      if (!_store.moveEvent(event.id, newStartMinutes)) {
+        AppFeedback.message(
+          context,
+          '这一条没有具体时刻，改不了位置——到安排详情里改时间吧',
+        );
+        return;
+      }
       AppFeedback.message(context, '已移到 $time');
+      return;
     }
+
+    final bool? save = await ConfirmDialog.show(
+      context,
+      title: '时间冲突',
+      message: '「${event.title}」改到 $time 后，会与「${conflict.title}」'
+          '（${conflict.timeRange}）重叠。仍然保存吗？',
+      confirmLabel: '仍然保存',
+      icon: Icons.warning_amber_rounded,
+    );
+    if (!mounted || save != true) {
+      // 取消：什么都不写。块还在原位，因为数据从来没动过。
+      return;
+    }
+    if (!_store.moveEvent(event.id, newStartMinutes)) {
+      return;
+    }
+    AppFeedback.message(context, '已移到 $time，与「${conflict.title}」时间重叠');
   }
 
-  /// 事件详情：与概览页共用同一个面板（`showEventDetailSheet`）。
-  void _showEventDetail(CalendarEvent event) {
-    showEventDetailSheet(context, event);
+  /// 与**其他正式安排**的重叠检查（排除自己、排除全天）。
+  CalendarEvent? _conflictOf({
+    required CalendarEvent event,
+    required int newStart,
+    required int newEnd,
+  }) {
+    final List<CalendarEvent> sameDay = _store
+        .boardOnDay(event.date)
+        .where((CalendarEvent e) =>
+            e.id != event.id &&
+            !e.isAiSuggested &&
+            !e.isAllDay &&
+            e.startMinutes != null)
+        .toList();
+
+    for (final CalendarEvent other in sameDay) {
+      final int otherStart = other.startMinutes!;
+      final int otherEnd = otherStart + other.durationMinutes;
+      if (newStart < otherEnd && otherStart < newEnd) {
+        return other;
+      }
+    }
+    return null;
   }
+
+  // ---------------------------------------------------------------------------
+  // 入口
+  // ---------------------------------------------------------------------------
+
+  /// 点时间块 / 列表卡片。
+  ///
+  /// - 正式安排 → 统一详情页（按 id 读 Store，不用旧快照）；
+  /// - AI 建议 → 只读面板（还没进入三处，不能给「编辑 / 删除」）。
+  void _onEventTap(CalendarEvent event) {
+    final Arrangement? arrangement = _arrangements.byId(event.id);
+    if (arrangement == null || !arrangement.isActive) {
+      return;
+    }
+    if (arrangement.isAiSuggested) {
+      showAiSuggestionSheet(context, event: event, arrangement: arrangement);
+      return;
+    }
+    _openDetail(arrangement);
+  }
+
+  void _openDetail(Arrangement arrangement) {
+    Navigator.of(context).pushNamed(
+      AppRoutes.arrangementDetail,
+      arguments: ArrangementDetailArgs(id: arrangement.id),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 构建
+  // ---------------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
-    final List<CalendarEvent> visible = _visibleEventsForList();
 
     return AppScaffold(
       title: AppStrings.calendar,
-      subtitle: '考试、任务、个人安排、学习计划都在这里',
+      subtitle: '考试、任务、个人安排都在这里',
       trailing: _todayButton(context, palette),
       // 与工作台共用同一个 [QuickAddFab]：同一个动作在两页长得不一样，
       // 用户会以为是两件不同的事（验收清单「组件与复用」那条）。
@@ -310,36 +475,11 @@ class _CalendarPageState extends State<CalendarPage>
               const SizedBox(height: AppSpacing.m),
               _typeFilter(context),
               const SizedBox(height: AppSpacing.l),
-              _buildViewBody(context, palette),
+              _buildViewArea(context),
               const SizedBox(height: AppSpacing.sectionGap),
-              SectionHeader(
-                title: _view == CalendarView.week
-                    ? _weekRangeLabel()
-                    : '${AppDateUtils.dayLabel(_selectedDate)} 的安排',
-                subtitle: '共 ${visible.length} 项',
-                // 月视图里，下方列表与「点日期弹出的面板」是同一份数据，
-                // 但面板更适合快速浏览；这里给一个显式入口，不用先点格子。
-                actionLabel: _view == CalendarView.month ? '当日详情' : null,
-                onAction: _view == CalendarView.month
-                    ? () => _openDayDetail(_selectedDate)
-                    : null,
-              ),
+              _listHeader(context),
               const SizedBox(height: AppSpacing.m),
-              if (visible.isEmpty)
-                _emptyState(context, palette)
-              else
-                Column(
-                  children: <Widget>[
-                    for (int i = 0; i < visible.length; i++) ...<Widget>[
-                      if (i > 0) const SizedBox(height: AppSpacing.itemGap),
-                      EventCard(
-                        event: visible[i],
-                        showDate: _view != CalendarView.day,
-                        onTap: () => _showEventDetail(visible[i]),
-                      ),
-                    ],
-                  ],
-                ),
+              _buildList(context, palette),
               const SizedBox(height: AppSpacing.xl),
               Center(
                 child: StatusTag(
@@ -358,40 +498,6 @@ class _CalendarPageState extends State<CalendarPage>
         ],
       ),
     );
-  }
-
-  Widget _emptyState(BuildContext context, AppPalette palette) {
-    final bool filtered = _visibleTypes.length < EventType.values.length;
-    // 周视图下方列表是整周的，写「这一天」会让人以为只看了其中一天。
-    final String title =
-        _view == CalendarView.week ? '这一周还没有安排' : '这一天还没有安排';
-    return AppCard(
-      child: EmptyState(
-        compact: true,
-        icon: Icons.event_available_outlined,
-        title: title,
-        message: filtered
-            ? '当前隐藏了部分事件类型，点上面的类型胶囊可以重新显示。'
-            : '左右滑动换一页，或者切换日期和视图',
-      ),
-    );
-  }
-
-  List<CalendarEvent> _visibleEventsForList() {
-    switch (_view) {
-      case CalendarView.month:
-      case CalendarView.day:
-        return _events
-            .where((CalendarEvent e) =>
-                AppDateUtils.isSameDay(e.date, _selectedDate))
-            .toList();
-      case CalendarView.week:
-        final List<DateTime> week = AppDateUtils.weekDays(_selectedDate);
-        return _events
-            .where((CalendarEvent e) =>
-                week.any((DateTime d) => AppDateUtils.isSameDay(e.date, d)))
-            .toList();
-    }
   }
 
   Widget _todayButton(BuildContext context, AppPalette palette) {
@@ -434,9 +540,18 @@ class _CalendarPageState extends State<CalendarPage>
                   color: palette.textSecondary),
               tooltip: '上个月',
             ),
-            Text(
-              AppDateUtils.monthLabel(_focusedMonth),
-              style: AppTypography.pageTitle(context),
+            // 「2026年11月」在 1.35 倍字体下比 360dp 屏减去两个箭头还宽，
+            // 直接写 Text 会溢出一截（黄黑条纹）。这里让它**缩**而不是截：
+            // 月份是页面的主锚点，截成「2026年1…」比略小一号更难认。
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  AppDateUtils.monthLabel(_focusedMonth),
+                  style: AppTypography.pageTitle(context),
+                ),
+              ),
             ),
             IconButton(
               onPressed: () => _changeMonth(1),
@@ -461,14 +576,14 @@ class _CalendarPageState extends State<CalendarPage>
 
   /// 类型筛选：图例 + 筛选合并成一排可点的胶囊。
   ///
-  /// 原来的图例只是「几个彩色点 + 文字」，用户看完知道颜色含义但没法只看考试。
-  /// 合并之后既保留图例的解释力，又多了筛选能力，还省了一行垂直空间。
+  /// 只有三类。**AI 建议不占一格**——它不是类型，是状态；给它开一格，
+  /// 用户就会以为「学习计划」又回来了。建议块在看板上用虚线区分。
   Widget _typeFilter(BuildContext context) {
     return Wrap(
       spacing: AppSpacing.s,
       runSpacing: AppSpacing.s,
       children: <Widget>[
-        for (final EventType type in EventType.values)
+        for (final ArrangementType type in ArrangementType.values)
           AppFilterChip(
             label: type.label,
             selected: _visibleTypes.contains(type),
@@ -476,6 +591,23 @@ class _CalendarPageState extends State<CalendarPage>
             onTap: () => _toggleType(type),
           ),
       ],
+    );
+  }
+
+  Widget _listHeader(BuildContext context) {
+    final int count = _visibleArrangements
+        .where((Arrangement a) => _inListRange(a.dueAt!))
+        .length;
+    return SectionHeader(
+      title: _view == CalendarView.week
+          ? _weekRangeLabel()
+          : '${AppDateUtils.dayLabel(_selectedDate)} 的安排',
+      subtitle: '共 $count 项',
+      // 月视图里，下方列表与「点日期弹出的面板」是同一份数据，
+      // 但面板更适合快速浏览；这里给一个显式入口，不用先点格子。
+      actionLabel: _view == CalendarView.month ? '当日详情' : null,
+      onAction:
+          _view == CalendarView.month ? () => _openDayDetail(_selectedDate) : null,
     );
   }
 
@@ -490,45 +622,183 @@ class _CalendarPageState extends State<CalendarPage>
     return '${first.month}月${first.day}日 - $end 安排';
   }
 
-  Widget _buildViewBody(BuildContext context, AppPalette palette) {
+  bool _inListRange(DateTime at) {
+    final DateTime day = AppDateUtils.dateOnly(at);
     switch (_view) {
       case CalendarView.month:
-        return _withHorizontalSwipe(
-          onPrev: () => _changeMonth(-1),
-          onNext: () => _changeMonth(1),
-          child: MonthGrid(
-            month: _focusedMonth,
-            selectedDate: _selectedDate,
-            today: now,
-            events: _events,
-            onSelect: _selectDate,
+      case CalendarView.day:
+        return AppDateUtils.isSameDay(day, _selectedDate);
+      case CalendarView.week:
+        return AppDateUtils.weekDays(_selectedDate)
+            .any((DateTime d) => AppDateUtils.isSameDay(day, d));
+    }
+  }
+
+  Widget _buildList(BuildContext context, AppPalette palette) {
+    final List<Arrangement> items = _visibleArrangements
+        .where((Arrangement a) => _inListRange(a.dueAt!))
+        .toList();
+
+    if (items.isEmpty) {
+      return _emptyState(context, palette);
+    }
+    return Column(
+      children: <Widget>[
+        for (int i = 0; i < items.length; i++) ...<Widget>[
+          if (i > 0) const SizedBox(height: AppSpacing.itemGap),
+          ArrangementCard(
+            arrangement: items[i],
+            now: now,
+            onTap: () => _openDetail(items[i]),
+            // 三类都能在日历上勾完成：勾完清单、概览、详情同步变。
+            onToggle: () => _arrangements.toggle(items[i].id),
           ),
+        ],
+      ],
+    );
+  }
+
+  Widget _emptyState(BuildContext context, AppPalette palette) {
+    final bool filtered =
+        _visibleTypes.length < ArrangementType.values.length;
+    // 周视图下方列表是整周的，写「这一天」会让人以为只看了其中一天。
+    final String title =
+        _view == CalendarView.week ? '这一周还没有安排' : '这一天还没有安排';
+    return AppCard(
+      child: EmptyState(
+        compact: true,
+        icon: Icons.event_available_outlined,
+        title: title,
+        message: filtered
+            ? '当前隐藏了部分安排类型，点上面的类型胶囊可以重新显示。'
+            : '左右滑动换一页，或者切换日期和视图',
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 视图区（含过渡动画）
+  // ---------------------------------------------------------------------------
+
+  /// 视图区的**过渡动画**（B6）。
+  ///
+  /// 三种切换都走这里：月→周→日、以及月→月 / 周→周 / 日→日翻页。
+  /// 用的是「淡入 + 3% 横移」的轻量共享轴效果，不是一整套滑动转场——
+  /// 日历一屏内容很多，横着推屏会让人找不到刚看的那一块。
+  ///
+  /// `key` 里带上了「视图 + 当前页锚点」：锚点一变，[AnimatedSwitcher]
+  /// 就认作新内容，于是翻页也有过渡，而不是硬切。
+  Widget _buildViewArea(BuildContext context) {
+    final String key = '${_view.name}-${_anchorStamp()}';
+    return _withHorizontalSwipe(
+      onPrev: _onSwipePrev,
+      onNext: _onSwipeNext,
+      child: AnimatedSwitcher(
+        duration: context.reduceMotion
+            ? Duration.zero
+            : const Duration(milliseconds: 200),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        // 默认的 layoutBuilder 会把新旧两块叠在一起取**最大高度**：
+        // 月网格（约 300dp）切到时间轴（1008dp）时，下方列表会先被推下去
+        // 再弹回来。这里让 Stack 只按「新内容」定高，旧内容叠在上面淡出。
+        layoutBuilder: (Widget? current, List<Widget> previous) {
+          return Stack(
+            alignment: Alignment.topCenter,
+            children: <Widget>[
+              for (final Widget child in previous)
+                Positioned(top: 0, left: 0, right: 0, child: child),
+              if (current != null) current,
+            ],
+          );
+        },
+        transitionBuilder: (Widget child, Animation<double> animation) {
+          if (context.reduceMotion) {
+            // 减少动画：不位移，只保留最后的淡入帧（状态变化仍看得见）。
+            return FadeTransition(opacity: animation, child: child);
+          }
+          return FadeTransition(
+            opacity: animation,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0.03, 0),
+                end: Offset.zero,
+              ).animate(animation),
+              child: child,
+            ),
+          );
+        },
+        child: KeyedSubtree(
+          key: ValueKey<String>(key),
+          child: _buildViewBody(context),
+        ),
+      ),
+    );
+  }
+
+  /// 当前页的锚点：月视图看月份，周 / 日视图看选中日。
+  String _anchorStamp() {
+    switch (_view) {
+      case CalendarView.month:
+        return '${_focusedMonth.year}-${_focusedMonth.month}';
+      case CalendarView.week:
+        return '${_selectedDate.year}-${_selectedDate.month}-${_selectedDate.day}-w';
+      case CalendarView.day:
+        return '${_selectedDate.year}-${_selectedDate.month}-${_selectedDate.day}';
+    }
+  }
+
+  void _onSwipeNext() {
+    switch (_view) {
+      case CalendarView.month:
+        _changeMonth(1);
+      case CalendarView.week:
+        _shiftDays(7);
+      case CalendarView.day:
+        _shiftDays(1);
+    }
+  }
+
+  void _onSwipePrev() {
+    switch (_view) {
+      case CalendarView.month:
+        _changeMonth(-1);
+      case CalendarView.week:
+        _shiftDays(-7);
+      case CalendarView.day:
+        _shiftDays(-1);
+    }
+  }
+
+  Widget _buildViewBody(BuildContext context) {
+    switch (_view) {
+      case CalendarView.month:
+        return MonthGrid(
+          month: _focusedMonth,
+          selectedDate: _selectedDate,
+          today: now,
+          events: _boardEvents,
+          onSelect: _selectDate,
         );
 
       case CalendarView.week:
-        return _withHorizontalSwipe(
-          onPrev: () => _shiftDays(-7),
-          onNext: () => _shiftDays(7),
-          child: TimelineBoard(
-            days: AppDateUtils.weekDays(_selectedDate),
-            events: _events,
-            selectedDay: _selectedDate,
-            onSelectDay: (DateTime day) => setState(() => _selectedDate = day),
-            onTapEvent: _showEventDetail,
-            onMoveEvent: _moveEvent,
-          ),
+        return TimelineBoard(
+          days: AppDateUtils.weekDays(_selectedDate),
+          events: _boardEvents,
+          selectedDay: _selectedDate,
+          cancelToken: _dragEpoch,
+          onSelectDay: (DateTime day) => setState(() => _selectedDate = day),
+          onTapEvent: _onEventTap,
+          onMoveEvent: _moveEvent,
         );
 
       case CalendarView.day:
-        return _withHorizontalSwipe(
-          onPrev: () => _shiftDays(-1),
-          onNext: () => _shiftDays(1),
-          child: TimelineBoard(
-            days: <DateTime>[_selectedDate],
-            events: _events,
-            onTapEvent: _showEventDetail,
-            onMoveEvent: _moveEvent,
-          ),
+        return TimelineBoard(
+          days: <DateTime>[_selectedDate],
+          events: _boardEvents,
+          cancelToken: _dragEpoch,
+          onTapEvent: _onEventTap,
+          onMoveEvent: _moveEvent,
         );
     }
   }

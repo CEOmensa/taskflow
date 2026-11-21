@@ -164,7 +164,12 @@ class TimeGridBackdrop extends StatelessWidget {
 ///   「滚着滚着把一节课挪走了」——这正是要改掉的问题；
 /// - **长按（约 500ms）** → 块轻微抖一下 + 触觉反馈，进入「拿起来」状态；
 /// - **继续按住并移动** → 块跟手走，顶部实时显示吸附后的目标时间；
-/// - **松手** → 回调 [onMoved]，由页面做冲突检查并提交；没真移动就不提交。
+/// - **松手** → 回调 [onMoved]，由页面**先查冲突、再决定要不要写**；
+///   没真移动就不提交。
+///
+/// 已完成的安排同样可拖：完成态与新时间是两回事，挪一下不会把「已完成」
+/// 抹掉。唯一不允许拖的是**全天条**（没有可挪的时刻）与 **AI 建议**
+/// （还没被用户认下，确认加入后才能调）。
 ///
 /// 长按与拖动是**一套连续操作**：长按成立后不必松手重按，直接移动手指即可。
 /// 这是 Flutter 长按识别器的原生行为（识别成功后同一个指针继续跟踪），
@@ -181,6 +186,7 @@ class TimeBlock extends StatefulWidget {
     this.onDragActiveChanged,
     this.dense = false,
     this.draggable = true,
+    this.cancelToken = 0,
     this.left,
     this.width,
     this.compactTimeLabel,
@@ -204,8 +210,14 @@ class TimeBlock extends StatefulWidget {
   /// 窄列模式（周视图 7 列）：只显示最必要的信息。
   final bool dense;
 
-  /// 是否可拖动。已完成的事件不可拖（拖了也没意义）。
+  /// 是否可拖动。
+  ///
+  /// 已完成的安排**照样能拖**（B6）：改时间与完成没完成是两条轴，
+  /// 挪一下不撤销已经做完的结果。真正被排除的只有全天条与 AI 建议。
   final bool draggable;
+
+  /// 拖动取消令牌：值一变就立刻复位（见 [_TimeBlockState.didUpdateWidget]）。
+  final int cancelToken;
 
   /// 重叠分栏时的左偏移与宽度。
   ///
@@ -279,11 +291,29 @@ class _TimeBlockState extends State<TimeBlock>
     super.dispose();
   }
 
+  @override
+  void didUpdateWidget(TimeBlock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 父级要求取消（日历翻页 / 切视图 / 切后台 / 换到别的日子）：
+    // 立刻回到原位，不提交。这是「中途被打断」的兜底，
+    // PointerCancel 只在指针被系统收走时才会来，翻页不会。
+    if (widget.cancelToken != oldWidget.cancelToken) {
+      // 这里**不能**走 _reset()：它内部 setState，而 didUpdateWidget 正处在
+      // 构建期，会抛「setState() called during build」。也不必 setState——
+      // 紧接着就要跑 build()，直接改字段就能反映到画面上。
+      // 通知外层「拖动结束」同样要推迟：那个回调本身是 setState。
+      // 时间轴看板本来就会在同一个 token 上自己清 `_draggingId`，
+      // 所以这里只把状态复位，不回调。
+      _clearDragState();
+    }
+  }
+
   bool get _canDrag =>
       widget.draggable &&
       widget.onMoved != null &&
       !widget.event.isAllDay &&
-      !widget.event.isCompleted;
+      // AI 建议双重保险：就算调用方忘了关 draggable，这里也不放行。
+      !widget.event.isAiSuggested;
 
   int get _startMinutes =>
       widget.event.startMinutes ?? TimelineMetrics.startMinutes;
@@ -359,13 +389,19 @@ class _TimeBlockState extends State<TimeBlock>
     _reset();
   }
 
-  void _reset() {
+  /// 只改状态，不触发重建、不回调外层。
+  ///
+  /// 供 [didUpdateWidget] 使用：那时这一帧正在构建，改字段就够了。
+  void _clearDragState() {
     // 抖动播到一半被松手时，控制器会停在半途的偏移上，块就歪着不动了。
     _shake.reset();
-    setState(() {
-      _armed = false;
-      _dragPx = 0;
-    });
+    _armed = false;
+    _dragPx = 0;
+  }
+
+  void _reset() {
+    _clearDragState();
+    setState(() {});
     widget.onDragActiveChanged?.call(false);
   }
 

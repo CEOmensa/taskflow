@@ -5,7 +5,6 @@ import '../../features/calendar/data/demo_calendar_seed.dart';
 import '../../features/inbox/mock/inbox_mock_data.dart';
 import '../../features/tasks/mock/tasks_mock_data.dart';
 import '../models/arrangement.dart';
-import '../models/calendar_event.dart';
 import '../models/inbox_message.dart';
 import '../models/task_item.dart';
 
@@ -48,11 +47,11 @@ class ArrangementStore extends ChangeNotifier {
     return List<Arrangement>.unmodifiable(_items!);
   }
 
-  /// 全部 active 记录（含未确认的 AI 建议）。
+  /// 全部 active 记录（含未确认的 AI 建议），**不做任何语义过滤**。
   ///
-  /// 这个口径给**日历**用：模型提的学习计划必须继续出现在日历的建议区
-  /// （虚线 + 「待确认」），所以不能在这里过滤掉。清单与概览要用
-  /// [confirmedArrangements]。
+  /// B6 起日历也不再读它：正式区读 [confirmedArrangements]、建议区读
+  /// [aiSuggestions]。留着它是为了诊断（「库里到底有几条 active」）与
+  /// 计数，页面不该拿它当展示数据源——那样 AI 建议会混进正式区。
   List<Arrangement> get arrangements {
     _ensureSeeded();
     return List<Arrangement>.unmodifiable(
@@ -319,10 +318,11 @@ class ArrangementStore extends ChangeNotifier {
   /// 编辑一条安排的可改字段：三类通用，**允许改类型**。
   ///
   /// 为什么另开一个方法而不是复用 [updateTask]：
-  /// - [updateTask] 吃 `TaskItem`，那个模型里没有「类型」这个维度；
-  /// - 改类型必须顺带清掉 [Arrangement.legacyCalendarType]。
-  ///   一条老「学习计划」（历史第四类）改成任务后若不清，日历仍会按
-  ///   紫色虚线画它，而清单里写的是任务——两边又对不上。
+  /// [updateTask] 吃 `TaskItem`，那个模型里没有「类型」这个维度——
+  /// 用它改类型，只能先猜「这条是不是任务」再决定走哪条路。
+  ///
+  /// B6 之前这里还要顺带清第四类「学习计划」的残留字段；类型体系收口后
+  /// 那个字段已经删除，这里就是纯粹的改字段。
   bool updateArrangement(
     String id, {
     required ArrangementType type,
@@ -350,7 +350,6 @@ class ArrangementStore extends ChangeNotifier {
       durationMinutes: durationMinutes,
       clearDuration: durationMinutes == null,
       note: note ?? '',
-      clearLegacyCalendarType: true,
     );
     notifyListeners();
     return true;
@@ -692,7 +691,6 @@ class ArrangementStore extends ChangeNotifier {
       arrangementState: ArrangementState.active,
       clearDeletedAt: true,
       note: note ?? a.note,
-      legacyCalendarType: null,
       // 消息侧的「已转化」标记要同步打上：这条 API 是一次完整操作
       // （建安排 + 消息进已处理），不像页面那条「先建、延迟改状态」的流程。
       legacyMessageStatus: MessageStatus.converted,
@@ -847,7 +845,6 @@ class ArrangementStore extends ChangeNotifier {
       arrangementState: ArrangementState.active,
       clearDeletedAt: true,
       note: note ?? a.note,
-      legacyCalendarType: null,
       // 恢复出来的安排同样算「已转化」：消息回到了已处理列表，
       // 并且重新挂上了有效安排。
       legacyMessageStatus: MessageStatus.converted,
@@ -957,51 +954,38 @@ class ArrangementStore extends ChangeNotifier {
   bool removeMessage(String messageId) => purgeMessage(messageId);
 
   // ---------------------------------------------------------------------------
-  // 写：日历独立事件
+  // 写：AI 建议
   // ---------------------------------------------------------------------------
 
-  /// 新增一条日历独立事件（考试 / 个人安排；AI 建议的学习计划也走这里）。
-  void addEvent(CalendarEvent event) {
-    _ensureSeeded();
-    final int? start = event.startMinutes;
-    final int? end = event.endLabel.isEmpty ? null : event.endMinutes;
-    final DateTime base = event.date;
-    final int startMinutes = start ?? 0;
-    add(
-      Arrangement(
-        id: event.id,
-        messageId: null,
-        messageState: MessageState.processed,
-        arrangementType: ArrangementType.fromEventType(event.type),
-        legacyCalendarType:
-            event.type == EventType.study ? EventType.study : null,
-        arrangementTitle: event.title,
-        dueAt: DateTime(
-          base.year,
-          base.month,
-          base.day,
-          startMinutes ~/ 60,
-          startMinutes % 60,
-        ),
-        dueHasTime: !event.isAllDay,
-        durationMinutes:
-            (end != null && start != null && end > start) ? end - start : null,
-        arrangementState: ArrangementState.active,
-        note: event.note,
-        location: event.location,
-        isAiSuggested: event.isAiSuggested,
-      ),
-    );
-  }
-
-  /// 确认 AI 建议的学习计划（虚线变实线）。
-  bool confirmStudyPlan(String id) {
+  /// 确认一条 AI 建议：虚线变实线，正式进入清单 / 概览 / 日历。
+  ///
+  /// B6 起**不再叫 `confirmStudyPlan`**：建议不是第四种类型，它就是一条
+  /// 「还没被认下」的考试 / 任务 / 个人安排。确认动作只发生两件事：
+  ///
+  /// 1. `isAiSuggested = false`（建议 → 正式）；
+  /// 2. 允许顺便改类型（[asType]）——AI 猜成「任务」，用户觉得其实是考试，
+  ///    确认的那一刻就该能改，而不是先确认再编辑两步走。
+  ///
+  /// 确认之后它自动出现在三处，因为三处读的是同一份
+  /// [confirmedArrangements]。
+  bool confirmSuggestion(String id, {ArrangementType? asType}) {
     _ensureSeeded();
     final int index = _indexOf(id);
     if (index < 0) {
       return false;
     }
-    _items![index] = _items![index].copyWith(isAiSuggested: false);
+    final Arrangement a = _items![index];
+    if (!a.isActive || !a.isAiSuggested) {
+      return false;
+    }
+    // 没有类型就没法落进三类里的哪一类——不猜，原样不动。
+    if (asType == null && a.arrangementType == null) {
+      return false;
+    }
+    _items![index] = a.copyWith(
+      isAiSuggested: false,
+      arrangementType: asType ?? a.arrangementType,
+    );
     notifyListeners();
     return true;
   }
@@ -1171,36 +1155,8 @@ class ArrangementStore extends ChangeNotifier {
       );
     }
 
-    for (final CalendarEvent event in CalendarSeedData.items(now)) {
-      final int? start = event.startMinutes;
-      final int? end = event.endLabel.isEmpty ? null : event.endMinutes;
-      final DateTime base = event.date;
-      final int startMinutes = start ?? 0;
-      items.add(
-        Arrangement(
-          id: event.id,
-          messageId: null,
-          messageState: MessageState.processed,
-          arrangementType: ArrangementType.fromEventType(event.type),
-          legacyCalendarType:
-              event.type == EventType.study ? EventType.study : null,
-          arrangementTitle: event.title,
-          dueAt: DateTime(
-            base.year,
-            base.month,
-            base.day,
-            startMinutes ~/ 60,
-            startMinutes % 60,
-          ),
-          dueHasTime: !event.isAllDay,
-          durationMinutes:
-              (end != null && start != null && end > start) ? end - start : null,
-          arrangementState: ArrangementState.active,
-          note: event.note,
-          location: event.location,
-          isAiSuggested: event.isAiSuggested,
-        ),
-      );
+    for (final Arrangement seeded in CalendarSeedData.items(now)) {
+      items.add(seeded);
     }
 
     return items;

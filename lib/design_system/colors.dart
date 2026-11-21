@@ -131,8 +131,8 @@ class AppColors {
   /// 考试：**橙色**（TF-01 UI/UX V2.0 明确要求）。
   ///
   /// V1.0 ~ V2.0 初版一直是 Violet（紫），验收时被指出「与策划案不符」。
-  /// 改橙之后还有一个额外好处：紫色被让给了「学习计划」，四类事件
-  /// （橙=考试、蓝=任务、绿=个人安排、紫=学习计划）色相互相拉开。
+  /// 改成橙色后，三类之间（橙=考试、蓝=任务、绿=个人安排）色相也彻底拉开。
+  /// B6 取消第四类「学习计划」之后，紫色不再出现在任何类型上。
   ///
   /// 与 `warning`（Amber `#B45309`）的关系：两者都属暖色，但考试橙偏红
   /// （色相约 21°）、警告琥珀偏黄（约 38°），且**永远同时带文字标签**，
@@ -161,20 +161,9 @@ class AppColors {
   static const Color onPersonalSoftLight = Color(0xFF065F46); // Emerald 800
   static const Color onPersonalSoftDark = Color(0xFFA7F3D0); // Emerald 200
 
-  // ==================== Study（Violet，学习计划） ====================
-
-  /// 学习计划：紫色。承接原先考试的 Violet 色值。
-  ///
-  /// 四类里唯一「由 AI 生成、需要用户确认」的类型，紫色在视觉上介于
-  /// 「任务蓝」与「个人绿」之间，符合它「AI 建议的待办」的身份。
-  static const Color studyLight = Color(0xFF7C3AED); // Violet 600
-  static const Color studyDark = Color(0xFFA78BFA); // Violet 400
-  static const Color studyInkLight = Color(0xFF6D28D9); // Violet 700
-  static const Color studyInkDark = Color(0xFFC4B5FD); // Violet 300
-  static const Color studySoftLight = Color(0xFFEDE9FE); // Violet 100
-  static const Color studySoftDark = Color(0xFF4C1D95); // Violet 900
-  static const Color onStudySoftLight = Color(0xFF5B21B6); // Violet 800
-  static const Color onStudySoftDark = Color(0xFFDDD6FE); // Violet 200
+  // B6：这里原本还有一组 Violet「学习计划」色（study / studyInk /
+  // studySoft / onStudySoft）。第四类取消后没有任何控件再用它，
+  // 留着只会让人以为「紫色 = 第四类」还是合法的视觉语言，故整组删除。
 
   // ==================== Neutral 标签（Slate） ====================
 
@@ -240,10 +229,6 @@ class AppPalette extends ThemeExtension<AppPalette> {
     required this.personalInk,
     required this.personalSoft,
     required this.onPersonalSoft,
-    required this.study,
-    required this.studyInk,
-    required this.studySoft,
-    required this.onStudySoft,
     required this.neutralSoft,
     required this.onNeutralSoft,
     required this.shadow,
@@ -315,10 +300,6 @@ class AppPalette extends ThemeExtension<AppPalette> {
   final Color onPersonalSoft;
 
   /// 学习计划（紫）。
-  final Color study;
-  final Color studyInk;
-  final Color studySoft;
-  final Color onStudySoft;
 
   final Color neutralSoft;
   final Color onNeutralSoft;
@@ -367,10 +348,6 @@ class AppPalette extends ThemeExtension<AppPalette> {
     personalInk: AppColors.personalInkLight,
     personalSoft: AppColors.personalSoftLight,
     onPersonalSoft: AppColors.onPersonalSoftLight,
-    study: AppColors.studyLight,
-    studyInk: AppColors.studyInkLight,
-    studySoft: AppColors.studySoftLight,
-    onStudySoft: AppColors.onStudySoftLight,
     neutralSoft: AppColors.neutralSoftLight,
     onNeutralSoft: AppColors.onNeutralSoftLight,
     shadow: AppColors.shadowLight,
@@ -418,10 +395,6 @@ class AppPalette extends ThemeExtension<AppPalette> {
     personalInk: AppColors.personalInkDark,
     personalSoft: AppColors.personalSoftDark,
     onPersonalSoft: AppColors.onPersonalSoftDark,
-    study: AppColors.studyDark,
-    studyInk: AppColors.studyInkDark,
-    studySoft: AppColors.studySoftDark,
-    onStudySoft: AppColors.onStudySoftDark,
     neutralSoft: AppColors.neutralSoftDark,
     onNeutralSoft: AppColors.onNeutralSoftDark,
     shadow: AppColors.shadowDark,
@@ -470,10 +443,6 @@ class AppPalette extends ThemeExtension<AppPalette> {
     Color? personalInk,
     Color? personalSoft,
     Color? onPersonalSoft,
-    Color? study,
-    Color? studyInk,
-    Color? studySoft,
-    Color? onStudySoft,
     Color? neutralSoft,
     Color? onNeutralSoft,
     Color? shadow,
@@ -520,10 +489,6 @@ class AppPalette extends ThemeExtension<AppPalette> {
       personalInk: personalInk ?? this.personalInk,
       personalSoft: personalSoft ?? this.personalSoft,
       onPersonalSoft: onPersonalSoft ?? this.onPersonalSoft,
-      study: study ?? this.study,
-      studyInk: studyInk ?? this.studyInk,
-      studySoft: studySoft ?? this.studySoft,
-      onStudySoft: onStudySoft ?? this.onStudySoft,
       neutralSoft: neutralSoft ?? this.neutralSoft,
       onNeutralSoft: onNeutralSoft ?? this.onNeutralSoft,
       shadow: shadow ?? this.shadow,
@@ -578,10 +543,6 @@ class AppPalette extends ThemeExtension<AppPalette> {
       personalInk: blend(personalInk, other.personalInk),
       personalSoft: blend(personalSoft, other.personalSoft),
       onPersonalSoft: blend(onPersonalSoft, other.onPersonalSoft),
-      study: blend(study, other.study),
-      studyInk: blend(studyInk, other.studyInk),
-      studySoft: blend(studySoft, other.studySoft),
-      onStudySoft: blend(onStudySoft, other.onStudySoft),
       neutralSoft: blend(neutralSoft, other.neutralSoft),
       onNeutralSoft: blend(onNeutralSoft, other.onNeutralSoft),
       shadow: blend(shadow, other.shadow),

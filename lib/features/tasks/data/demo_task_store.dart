@@ -31,10 +31,19 @@ class DemoTaskStore implements Listenable {
 
   ArrangementStore get _store => ArrangementStore.instance;
 
+  /// 投影口径与 [ArrangementStore.confirmedArrangements] 完全一致：
+  /// `isActive && !isAiSuggested`。
+  ///
+  /// B6 之前这里少了一半条件。当时种子里没有「类型 = 任务」的 AI 建议，
+  /// 少写一句看不出来；现在「学习计划」按内容迁成任务，其中两条仍是
+  /// 待确认的建议（`task-010` / `task-012`），漏掉这个条件的话它们会
+  /// 悄悄混进清单、混进个人页的统计数字——而它们连一次「确认加入」都还没被点过。
   List<Arrangement> get _taskArrangements {
     return _store.all
         .where((Arrangement a) =>
-            a.isActive && a.arrangementType == ArrangementType.task)
+            a.isActive &&
+            !a.isAiSuggested &&
+            a.arrangementType == ArrangementType.task)
         .toList(growable: false);
   }
 

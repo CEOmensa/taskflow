@@ -12,6 +12,7 @@ import 'package:taskflow/features/tasks/presentation/tasks_page.dart';
 import 'package:taskflow/features/tasks/presentation/widgets/arrangement_card.dart';
 import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'package:taskflow/shared/models/arrangement.dart';
+import 'package:taskflow/shared/models/calendar_event.dart';
 import 'support/workbench_nav.dart';
 
 /// 回收站**只归档消息，不归档安排**（V2.7 B5 回归修复）。
@@ -167,7 +168,7 @@ void main() {
 
     // 数据层：日历投影里还有它，且能指回同一条安排。
     expect(
-      DemoCalendarStore.instance.events.any((dynamic e) => e.sourceTaskId == a.id),
+      DemoCalendarStore.instance.confirmedEvents.any((CalendarEvent e) => e.id == a.id),
       isTrue,
       reason: '日历只按 arrangementState 投影，不看 messageState',
     );
@@ -233,8 +234,8 @@ void main() {
     // 日历
     await openCalendar(tester);
     expect(
-      DemoCalendarStore.instance.events
-          .any((dynamic e) => e.sourceTaskId == before.id),
+      DemoCalendarStore.instance.confirmedEvents
+          .any((CalendarEvent e) => e.id == before.id),
       isTrue,
     );
   });
@@ -259,7 +260,7 @@ void main() {
     expect(store.aiSuggestions.any((Arrangement s) => s.id == 'suggest-1'), isTrue);
     // 日历建议区照旧能看到它（虚线 + 待确认）。
     expect(
-      DemoCalendarStore.instance.events.any((dynamic e) => e.id == 'suggest-1'),
+      DemoCalendarStore.instance.aiSuggestionEvents.any((CalendarEvent e) => e.id == 'suggest-1'),
       isTrue,
     );
   });
@@ -277,10 +278,10 @@ void main() {
     await openWorkbenchTab(tester, '任务');
     expect(cardIdOf(tester, inTasks(title)), a.id);
 
-    // 日历事件的 sourceTaskId 指回同一条，且只有一条（没有第二份副本）。
+    // 日历事件的 id 就是同一条安排，且只有一条（没有第二份副本）。
     await openCalendar(tester);
-    final List<dynamic> matched = DemoCalendarStore.instance.events
-        .where((dynamic e) => e.sourceTaskId == a.id)
+    final List<dynamic> matched = DemoCalendarStore.instance.boardEvents
+        .where((CalendarEvent e) => e.id == a.id)
         .toList();
     expect(matched, hasLength(1));
   });

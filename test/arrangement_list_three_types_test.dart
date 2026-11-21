@@ -13,7 +13,6 @@ import 'package:taskflow/features/tasks/presentation/tasks_page.dart';
 import 'package:taskflow/features/tasks/presentation/widgets/arrangement_card.dart';
 import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'package:taskflow/shared/models/arrangement.dart';
-import 'package:taskflow/shared/models/calendar_event.dart';
 import 'support/workbench_nav.dart';
 
 /// V2.7 B4：清单页真正把三类安排摆在同一张单子上。
@@ -370,8 +369,8 @@ void main() {
     final Arrangement updated = store.byId(task.id)!;
     expect(updated.arrangementType, ArrangementType.exam);
     expect(updated.id, task.id, reason: '编辑是改这一条，不是删了重建');
-    expect(updated.legacyCalendarType, isNull,
-        reason: '改类型后不能留着旧日历类型，否则日历会按旧样式画');
+    // B6：旧「日历类型」字段随第四类一起删除，类型只有一个来源，
+    // 不存在「清单写考试、日历还按旧样式画」这种分叉了。
     expect(updated.arrangementTitle, '原来以为是作业');
 
     await flush(tester);
@@ -442,14 +441,16 @@ void main() {
       (WidgetTester tester) async {
     // 种子数据自带 AI 建议；没有就自己造一条，保证这条用例不是空转。
     if (store.aiSuggestions.isEmpty) {
-      store.addEvent(
-        CalendarEvent(
+      // B6 起没有 addEvent 这条中间层：建议就是一条带 isAiSuggested 的普通安排。
+      store.add(
+        Arrangement(
           id: 'ai-test-1',
-          title: 'AI 建议的自习时段',
-          date: DateTime(2026, 11, 16),
-          startLabel: '20:00',
-          endLabel: '21:00',
-          type: EventType.study,
+          messageState: MessageState.processed,
+          arrangementType: ArrangementType.task,
+          arrangementTitle: 'AI 建议的自习时段',
+          dueAt: DateTime(2026, 11, 16, 20),
+          durationMinutes: 60,
+          arrangementState: ArrangementState.active,
           isAiSuggested: true,
         ),
       );

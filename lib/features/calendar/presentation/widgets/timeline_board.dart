@@ -31,6 +31,7 @@ class TimelineBoard extends StatefulWidget {
     this.selectedDay,
     this.onSelectDay,
     this.scrollToHour = 8,
+    this.cancelToken = 0,
   });
 
   /// 要显示的日期（日视图 1 个、周视图 7 个）。
@@ -49,6 +50,10 @@ class TimelineBoard extends StatefulWidget {
 
   /// 初次滚动到的时刻（默认 8:00，而不是 6:00 —— 6-8 点通常是空的）。
   final int scrollToHour;
+
+  /// 拖动取消令牌：父级（日历页）翻页 / 切视图 / 切后台时自增一次，
+  /// 所有正在拖的块收到新值就复位。见 `TimeBlock.cancelToken`。
+  final int cancelToken;
 
   @override
   State<TimelineBoard> createState() => _TimelineBoardState();
@@ -72,6 +77,17 @@ class _TimelineBoardState extends State<TimelineBoard> {
   void dispose() {
     _scroll.dispose();
     super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(TimelineBoard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 父级要求取消（翻页 / 切视图 / 切后台）：把「谁在最上层」也清掉，
+    // 否则下一块被拿起来时，旧的 id 还留在列表里，绘制顺序会错一层。
+    // didUpdateWidget 处在构建期，不能 setState；改字段后 build() 马上就会跑。
+    if (widget.cancelToken != oldWidget.cancelToken) {
+      _draggingId = null;
+    }
   }
 
   bool get _dense => widget.days.length > 1;
@@ -165,7 +181,8 @@ class _TimelineBoardState extends State<TimelineBoard> {
             const SizedBox(width: 4),
             Expanded(
               child: Text(
-                '长按时间块可拖动改时间（演示，退出应用后恢复）；虚线块是 AI 建议、待确认',
+                '长按时间块可拖动改时间；虚线块是 AI 建议，确认后才能调整。'
+                '跨日期请到安排详情里改。',
                 style: AppTypography.caption(context).copyWith(
                   color: palette.textHint,
                   fontSize: 10.5,
@@ -363,6 +380,10 @@ class _TimelineBoardState extends State<TimelineBoard> {
       color: MonthGrid.dotColorOf(event.type, palette),
       dense: _dense,
       compactTimeLabel: compactLabel,
+      // AI 建议不可拖：它还没被用户认下，让它能被挪动，等于替用户
+      // 决定了「这件事排在几点」。确认加入（变成正式安排）之后才能拖。
+      draggable: !event.isAiSuggested,
+      cancelToken: widget.cancelToken,
       left: laneCount <= 1 ? null : lane * laneWidth,
       width: laneCount <= 1 ? null : laneWidth,
       onTap: () => widget.onTapEvent(event),

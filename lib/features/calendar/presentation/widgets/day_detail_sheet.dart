@@ -3,32 +3,41 @@ import 'package:flutter/material.dart';
 import '../../../../core/utils/date_utils.dart';
 import '../../../../design_system/colors.dart';
 import '../../../../design_system/components/app_bottom_sheet.dart';
-import '../../../../design_system/components/event_card.dart';
 import '../../../../design_system/components/state_views.dart';
 import '../../../../design_system/spacing.dart';
 import '../../../../design_system/typography.dart';
-import '../../../../shared/models/calendar_event.dart';
+import '../../../../shared/models/arrangement.dart';
+import '../../../tasks/presentation/widgets/arrangement_card.dart';
 
 /// 点击月视图某一天后弹出的**当日详情半屏面板**。
 ///
 /// 策划案 5.2 要求「点击日期打开当日详情」，而 V2.0 初版只是把下方列表换个
 /// 日期——用户点完不知道发生了什么，尤其在事件多的时候得往下滚才能看到结果。
 ///
-/// 面板里按**类型分组**（考试 / 任务 / 个人安排 / 学习计划），因为用户点开某天
+/// 面板里按**类型分组**（考试 / 任务 / 个人安排），因为用户点开某天
 /// 想知道的往往是「这天有没有考试」，而不是「一共几件事」。
+///
+/// B6 起面板吃 [Arrangement] 而不是日历事件：卡片、详情、清单是同一张卡，
+/// 点进去是同一个详情页。传给面板的列表是**正式安排**——AI 建议不进
+/// 当日面板（它还没被认下，混进「这天有几件事」会让统计撒谎）。
 class DayDetailSheet extends StatelessWidget {
   const DayDetailSheet({
     super.key,
     required this.day,
-    required this.events,
-    required this.onTapEvent,
+    required this.arrangements,
+    required this.onTapArrangement,
+    required this.now,
     this.onAdd,
     this.today,
   });
 
   final DateTime day;
-  final List<CalendarEvent> events;
-  final ValueChanged<CalendarEvent> onTapEvent;
+  final List<Arrangement> arrangements;
+  final ValueChanged<Arrangement> onTapArrangement;
+
+  /// 「现在」，卡片据此判断逾期 / 已完成。
+  final DateTime now;
+
   final VoidCallback? onAdd;
 
   /// 「今天」的参照时间，用于给日期加「今天 / 明天」标签。
@@ -38,8 +47,9 @@ class DayDetailSheet extends StatelessWidget {
   static Future<void> show(
     BuildContext context, {
     required DateTime day,
-    required List<CalendarEvent> events,
-    required ValueChanged<CalendarEvent> onTapEvent,
+    required List<Arrangement> arrangements,
+    required ValueChanged<Arrangement> onTapArrangement,
+    required DateTime now,
     VoidCallback? onAdd,
     DateTime? today,
   }) {
@@ -49,8 +59,9 @@ class DayDetailSheet extends StatelessWidget {
       subtitle: _subtitleOf(day, today),
       child: DayDetailSheet(
         day: day,
-        events: events,
-        onTapEvent: onTapEvent,
+        arrangements: arrangements,
+        onTapArrangement: onTapArrangement,
+        now: now,
         onAdd: onAdd,
         today: today,
       ),
@@ -76,7 +87,7 @@ class DayDetailSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
 
-    if (events.isEmpty) {
+    if (arrangements.isEmpty) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -99,20 +110,19 @@ class DayDetailSheet extends StatelessWidget {
       );
     }
 
-    // 按类型分组，固定顺序：考试 → 任务 → 个人安排 → 学习计划。
+    // 按类型分组，固定顺序：考试 → 任务 → 个人安排。
     // 顺序固定是有意的：每天打开都按同一个次序，用户才能形成扫读习惯。
-    final List<EventType> ordered = <EventType>[
-      EventType.exam,
-      EventType.task,
-      EventType.personal,
-      EventType.study,
+    const List<ArrangementType> ordered = <ArrangementType>[
+      ArrangementType.exam,
+      ArrangementType.task,
+      ArrangementType.personal,
     ];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        for (final EventType type in ordered)
+        for (final ArrangementType type in ordered)
           ..._group(context, palette, type),
         const SizedBox(height: AppSpacing.s),
         Row(
@@ -121,7 +131,7 @@ class DayDetailSheet extends StatelessWidget {
             const SizedBox(width: AppSpacing.xs),
             Expanded(
               child: Text(
-                '共 ${events.length} 项 · 演示数据，只读展示',
+                '共 ${arrangements.length} 项 · 演示数据，改动会同步到清单与概览',
                 style: AppTypography.caption(context)
                     .copyWith(color: palette.textHint),
               ),
@@ -132,9 +142,14 @@ class DayDetailSheet extends StatelessWidget {
     );
   }
 
-  List<Widget> _group(BuildContext context, AppPalette palette, EventType type) {
-    final List<CalendarEvent> group =
-        events.where((CalendarEvent e) => e.type == type).toList();
+  List<Widget> _group(
+    BuildContext context,
+    AppPalette palette,
+    ArrangementType type,
+  ) {
+    final List<Arrangement> group = arrangements
+        .where((Arrangement a) => a.arrangementType == type)
+        .toList();
     if (group.isEmpty) {
       return const <Widget>[];
     }
@@ -159,33 +174,29 @@ class DayDetailSheet extends StatelessWidget {
           ],
         ),
       ),
-      for (final CalendarEvent event in group) ...<Widget>[
-        _row(context, palette, event),
+      for (final Arrangement a in group) ...<Widget>[
+        // 复用安排的统一卡片：面板里和页面列表里长得一样，
+        // 用户不需要认两套卡片；点进去也是同一个详情页。
+        ArrangementCard(
+          arrangement: a,
+          now: now,
+          onTap: () => onTapArrangement(a),
+        ),
         const SizedBox(height: AppSpacing.s),
       ],
       const SizedBox(height: AppSpacing.xs),
     ];
   }
 
-  Widget _row(BuildContext context, AppPalette palette, CalendarEvent event) {
-    // 复用日历列表的 EventCard：同一个事件在「当日面板」和「下方列表」里
-    // 长得一样，用户不需要认两套卡片。
-    return Opacity(
-      opacity: event.isCompleted ? 0.62 : 1,
-      child: EventCard(event: event, onTap: () => onTapEvent(event)),
-    );
-  }
-
-  Color _colorOf(EventType type, AppPalette palette) {
+  /// 分组圆点取色：与月视图、时间块、卡片标签同一份来源。
+  Color _colorOf(ArrangementType type, AppPalette palette) {
     switch (type) {
-      case EventType.exam:
+      case ArrangementType.exam:
         return palette.examInk;
-      case EventType.task:
+      case ArrangementType.task:
         return palette.brandInk;
-      case EventType.personal:
+      case ArrangementType.personal:
         return palette.personalInk;
-      case EventType.study:
-        return palette.studyInk;
     }
   }
 }
