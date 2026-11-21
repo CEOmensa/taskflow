@@ -323,7 +323,7 @@ void main() {
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('今日概览'), findsOneWidget);
+    expect(find.text('近期安排'), findsOneWidget);
 
     // 首页右下角现在是统一的正方形加号（快速添加），不再是 AI 悬浮球。
     final Finder fab = find.byIcon(Icons.add_rounded);

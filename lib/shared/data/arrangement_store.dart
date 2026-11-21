@@ -62,9 +62,9 @@ class ArrangementStore extends ChangeNotifier {
 
   /// **正式安排**：清单与概览要显示的安排。
   ///
-  /// = active 且**不是未确认的 AI 建议**（`isAiSuggested == false`）。
+  /// = active 且**不是未确认的 AI 建议**且**不在回收站**。
   ///
-  /// ## 为什么要单独开一个口径（B4 验收第 1 条拍板）
+  /// ## 为什么单独开一个口径（B4 验收第 1 条拍板）
   ///
   /// AI 生成的「学习计划」在用户点确认之前只是**建议**，不是他认下的安排。
   /// 直接摊进清单，等于模型替他决定了「今天要自习两小时」——这是越权，
@@ -74,12 +74,27 @@ class ArrangementStore extends ChangeNotifier {
   /// 转成三类之一并确认之后**才算正式：B7 的接管流程要把确认动作落成
   /// 「转成考试 / 任务 / 个人安排」，然后清单、概览、日历同步显示。
   ///
+  /// ## 为什么还要排除回收站（B5 补）
+  ///
+  /// `messageState` 与 `arrangementState` 是两条独立的轴：删消息进回收站时
+  /// **不会**连带删安排（B2 规定），于是会存在「recycle + active」这种组合。
+  /// 用户把消息扔进回收站的意思就是「这条我不要了」，它挂着的安排却还
+  /// 端在清单和概览上，等于删了半条、留了半条。
+  ///
+  /// 所以正式清单口径再加一条 `messageState != recycle`。日历仍读
+  /// [arrangements]（不过滤），这个差异记在 B5 的已知限制里等 B6 处理。
+  ///
   /// 这个判断只在这里写一次：页面各写一份 `.where(...)` 迟早会漏掉一处，
   /// 于是同一件事在两个页面上「在 / 不在」。
   List<Arrangement> get confirmedArrangements {
     _ensureSeeded();
     return List<Arrangement>.unmodifiable(
-      _items!.where((Arrangement a) => a.isActive && !a.isAiSuggested),
+      _items!.where(
+        (Arrangement a) =>
+            a.isActive &&
+            !a.isAiSuggested &&
+            a.messageState != MessageState.recycle,
+      ),
     );
   }
 
@@ -89,7 +104,10 @@ class ArrangementStore extends ChangeNotifier {
   List<Arrangement> get aiSuggestions {
     _ensureSeeded();
     return List<Arrangement>.unmodifiable(
-      _items!.where((Arrangement a) => a.isActive && a.isAiSuggested),
+      _items!.where(
+        (Arrangement a) =>
+            a.isActive && a.isAiSuggested && a.messageState != MessageState.recycle,
+      ),
     );
   }
 

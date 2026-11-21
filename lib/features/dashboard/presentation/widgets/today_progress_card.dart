@@ -23,13 +23,13 @@ class TodayProgressCard extends StatelessWidget {
     required this.onTap,
   });
 
-  /// 今天已完成的任务数。
+  /// 今天已完成的安排数。
   final int completed;
 
-  /// 今天还没完成的任务数。
+  /// 今天还没完成的安排数。
   final int pending;
 
-  /// 其中已经过了截止时间的条数（是 [pending] 的子集，不是额外相加）。
+  /// 其中已经过了时间的条数（是 [pending] 的子集，不是额外相加）。
   final int overdue;
 
   final VoidCallback onTap;
@@ -40,13 +40,13 @@ class TodayProgressCard extends StatelessWidget {
 
   String get _hint {
     if (_total == 0) {
-      return '今天还没有安排任务';
+      return '今天还没有安排';
     }
     if (pending == 0) {
-      return '今天的任务都完成了';
+      return '今天的安排都完成了';
     }
     if (overdue > 0) {
-      return '其中 $overdue 项已过截止时间';
+      return '其中 $overdue 项已过时间';
     }
     return '还有 $pending 项待完成';
   }
@@ -89,7 +89,7 @@ class TodayProgressCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                Text('今日任务', style: AppTypography.cardTitle(context)),
+                Text('今日安排', style: AppTypography.cardTitle(context)),
                 const SizedBox(height: 6),
                 // 「已完成 / 总数」用富文本，数字放大、单位收小，
                 // 长标题换行时也不会把整行挤成两行数字。

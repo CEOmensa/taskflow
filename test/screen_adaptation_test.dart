@@ -60,7 +60,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // 首页
-      expect(find.text('今日概览'), findsOneWidget);
+      expect(find.text('近期安排'), findsOneWidget);
 
       // 依次切换四个底部栏目 + 工作台的三个内部 Tab，逐页检查
       final List<IconData> tabIcons = <IconData>[
@@ -98,7 +98,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    expect(find.text('今日概览'), findsOneWidget);
+    expect(find.text('近期安排'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

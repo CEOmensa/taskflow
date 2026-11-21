@@ -10,9 +10,11 @@ import 'package:taskflow/design_system/components/state_views.dart';
 import 'package:taskflow/design_system/components/status_tag.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
-import 'package:taskflow/features/dashboard/mock/dashboard_mock_data.dart';
+import 'package:taskflow/features/dashboard/presentation/recent_arrangements.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/features/tasks/mock/tasks_mock_data.dart';
+import 'package:taskflow/shared/data/arrangement_store.dart';
+import 'package:taskflow/shared/models/arrangement.dart';
 
 Widget wrap(Widget child) => MaterialApp(
       theme: AppTheme.light,
@@ -55,33 +57,41 @@ void main() {
       expect(AppDateUtils.weekDays(DateTime(2026, 11, 14)).length, 7);
     });
 
-    test('演示数据符合预期且首页统计由任务/日历数据聚合', () {
+    test('演示数据符合预期，且概览统计与统一数据源同一口径', () {
       final DateTime now = DateTime(2026, 11, 14, 10);
-      // 日历的种子数据按 AppClock 生成，不把时钟钉住的话，
-      // `snapshot.todayEvents` 会是 0 条——不是聚合逻辑坏了，是「今天」不一样。
+      // 种子数据按 AppClock 生成，不把时钟钉住的话「今天」就对不上。
       AppClock.use(() => now);
       DemoTaskStore.instance.resetForTest();
       DemoCalendarStore.instance.resetForTest();
+      ArrangementStore.instance.resetForTest();
       addTearDown(() {
         AppClock.reset();
         DemoTaskStore.instance.resetForTest();
         DemoCalendarStore.instance.resetForTest();
+        ArrangementStore.instance.resetForTest();
       });
 
       final List tasks = TasksMockData.items(now);
       expect(tasks.length, 9);
 
-      final DashboardSnapshot snapshot =
-          DashboardMockData.snapshot(now, TasksMockData.items(now));
+      // B5 起概览不再自己聚合一份快照：它读的就是中央 Store 的正式安排。
+      // 这里验的是「同一份数据、同一套今天口径」，不是某个中间层的数字。
+      final List<Arrangement> confirmed =
+          ArrangementStore.instance.confirmedArrangements;
+      expect(confirmed, isNotEmpty);
 
-      // 概览的今日事件必须与日历今天的事件完全一致（同一个数据源，不是各算各的）。
-      expect(
-        snapshot.todayEventCount,
-        DemoCalendarStore.instance.onDay(now).length,
-      );
-      expect(snapshot.todayEventCount, greaterThan(0));
-      expect(snapshot.todayCompleted, greaterThanOrEqualTo(1));
-      expect(snapshot.focusEntries, isNotEmpty);
+      final ({int completed, int pending, int overdue}) progress =
+          todayProgress(confirmed, now);
+      expect(progress.completed + progress.pending, greaterThan(0),
+          reason: '演示数据里今天应当有安排');
+      expect(progress.completed, greaterThanOrEqualTo(1));
+
+      // 今天的安排条数 = 三类里 dueAt 落在今天的条数（没有第四种来源）。
+      final int todayCount = confirmed
+          .where((Arrangement a) =>
+              a.dueAt != null && AppDateUtils.isSameDay(a.dueAt!, now))
+          .length;
+      expect(todayCount, progress.completed + progress.pending);
     });
   });
 

@@ -6,9 +6,12 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/features/tasks/presentation/widgets/arrangement_card.dart';
-import 'package:taskflow/features/dashboard/presentation/dashboard_page.dart';
+import 'package:taskflow/features/dashboard/presentation/recent_arrangements.dart';
+import 'package:taskflow/features/dashboard/presentation/widgets/recent_arrangements_section.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/features/inbox/presentation/inbox_page.dart';
+import 'package:taskflow/shared/data/arrangement_store.dart';
+import 'package:taskflow/shared/models/arrangement.dart';
 import 'support/workbench_nav.dart';
 
 /// 第三轮验收整改的回归测试：
@@ -60,36 +63,40 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   }
 
-  /// 首页「今日待办」标题旁的「N 项待完成」。
-  int pendingCount(WidgetTester tester) {
-    final Finder finder = find.textContaining('项待完成');
-    expect(finder, findsOneWidget, reason: '应能在首页读到待办数量');
-    final Text text = tester.widget<Text>(finder);
-    final Match? match = RegExp(r'(\d+)\s*项待完成').firstMatch(text.data!);
-    expect(match, isNotNull);
-    return int.parse(match!.group(1)!);
+  /// 概览「近期安排」里的某条标题（限定组件内，避免命中任务页同名卡片）。
+  Finder recentTitle(String title) => find.descendant(
+        of: find.byType(RecentArrangementsSection),
+        matching: find.text(title),
+      );
+
+  /// 概览里某条安排所在的卡片。
+  Finder recentCard(String title) => find.ancestor(
+        of: recentTitle(title),
+        matching: find.byType(ArrangementCard),
+      );
+
+  /// 概览是完整卡片列表，默认 800×600 只能看到前几张。
+  /// 这几条用例验的是「同步」，把视口拉高让整块都在树上，省掉反复滚动。
+  void useTallViewport(WidgetTester tester) {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1000, 4200);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
   }
 
-  /// 首页内容较长，待办区在首屏之外，读之前先滚过去。
-  Future<void> scrollToTodayTodo(WidgetTester tester) async {
-    await tester.scrollUntilVisible(
-      find.textContaining('项待完成'),
-      320,
-      scrollable: pageScrollableOf(DashboardPage),
-      maxScrolls: 30,
-    );
-    await tester.pump();
-  }
-
-  testWidgets('任务页勾选后，首页今日待办数量同步减少', (WidgetTester tester) async {
+  testWidgets('任务页勾选后，概览同步显示为已完成', (WidgetTester tester) async {
     AppClock.use(() => DateTime(2026, 11, 15, 9, 30));
+    useTallViewport(tester);
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
 
-    await scrollToTodayTodo(tester);
-    final int before = pendingCount(tester);
+    final ArrangementStore store = ArrangementStore.instance;
+    expect(store.byId('task-003')!.isCompleted, isFalse);
+    expect(recentTitle('英语四级词汇 List 5'), findsOneWidget);
 
-    // 去任务页勾掉一条「今天」的任务
+    // 去任务页勾掉这条「今天」的任务
     await openTab(tester, Icons.assignment_outlined);
     final Finder card = find.ancestor(
       of: find.text('英语四级词汇 List 5'),
@@ -104,24 +111,26 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await flushSnackBar(tester);
 
-    // 回首页：数量必须立刻跟着变，而不是等重启
-    await openTab(tester, Icons.home_outlined);
-    await scrollToTodayTodo(tester);
-    expect(pendingCount(tester), before - 1);
+    expect(store.byId('task-003')!.isCompleted, isTrue);
 
-    // 概览卡里的「待完成」也应同步（同一次聚合）
-    expect(DemoTaskStore.instance.pendingTotal,
-        lessThan(DemoTaskStore.instance.total));
+    // 回首页：同一个 id、同一条记录，标签必须立刻变成「已完成」
+    await openTab(tester, Icons.home_outlined);
+    await tester.pumpAndSettle();
+    expect(recentTitle('英语四级词汇 List 5'), findsOneWidget);
+    expect(
+      find.descendant(of: recentCard('英语四级词汇 List 5'), matching: find.text('已完成')),
+      findsOneWidget,
+      reason: '概览读的是同一条安排，勾完必须立刻显示已完成',
+    );
   });
 
   testWidgets('任务页删除后，首页不再显示该任务', (WidgetTester tester) async {
     AppClock.use(() => DateTime(2026, 11, 15, 9, 30));
+    useTallViewport(tester);
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
 
-    // 首页待办区在首屏之外，先滚过去确认它确实显示着这条任务
-    await scrollToTodayTodo(tester);
-    expect(find.text('英语四级词汇 List 5'), findsWidgets);
+    expect(recentTitle('英语四级词汇 List 5'), findsOneWidget);
 
     await openTab(tester, Icons.assignment_outlined);
     final Finder card = find.ancestor(
@@ -139,17 +148,26 @@ void main() {
 
     await openTab(tester, Icons.home_outlined);
     await tester.pumpAndSettle();
-    expect(find.text('英语四级词汇 List 5'), findsNothing);
+    expect(recentTitle('英语四级词汇 List 5'), findsNothing,
+        reason: '安排被删了，概览里不能还留着它');
   });
 
-  testWidgets('快速添加的任务没有截止时间，也不会计入今日待办',
+  testWidgets('快速添加的任务没有截止时间，也不计入今日进度',
       (WidgetTester tester) async {
-    AppClock.use(() => DateTime(2026, 11, 15, 9, 30));
+    final DateTime now = DateTime(2026, 11, 15, 9, 30);
+    AppClock.use(() => now);
+    useTallViewport(tester);
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
 
-    await scrollToTodayTodo(tester);
-    final int before = pendingCount(tester);
+    final ArrangementStore store = ArrangementStore.instance;
+    int todayTotal() {
+      final ({int completed, int pending, int overdue}) progress =
+          todayProgress(store.confirmedArrangements, now);
+      return progress.completed + progress.pending;
+    }
+
+    final int before = todayTotal();
 
     await openTab(tester, Icons.assignment_outlined);
     await tester.enterText(find.byType(TextFormField), '写一份实验报告提纲');
@@ -162,10 +180,17 @@ void main() {
     expect(find.textContaining('未设置截止时间'), findsWidgets);
     await flushSnackBar(tester);
 
-    // 没有截止时间 → 不属于「今天」，首页待办数量不该变
+    // 没有截止时间 → 不属于「今天」，今日进度总数不该变
+    expect(todayTotal(), before, reason: '没定时间的安排不该被算进今天的分母');
+    final Arrangement created = store.confirmedArrangements.firstWhere(
+      (Arrangement a) => a.arrangementTitle == '写一份实验报告提纲',
+    );
+    expect(created.dueAt, isNull);
+
+    // 但它确实出现在概览的「无明确时间」组里
     await openTab(tester, Icons.home_outlined);
-    await scrollToTodayTodo(tester);
-    expect(pendingCount(tester), before);
+    await tester.pumpAndSettle();
+    expect(recentTitle('写一份实验报告提纲'), findsOneWidget);
   });
 
   testWidgets('应用一直开着时，跨分钟会自动刷新（不需要重启）',

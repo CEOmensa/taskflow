@@ -6,13 +6,14 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/task_card.dart';
 import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
-import 'package:taskflow/features/dashboard/mock/dashboard_mock_data.dart';
+import 'package:taskflow/features/dashboard/presentation/recent_arrangements.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/quick_add/presentation/quick_add_sheet.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/features/tasks/presentation/tasks_page.dart';
+import 'package:taskflow/shared/data/arrangement_store.dart';
+import 'package:taskflow/shared/models/arrangement.dart';
 import 'package:taskflow/shared/models/calendar_event.dart';
-import 'package:taskflow/shared/models/focus_entry.dart';
 import 'package:taskflow/shared/models/task_item.dart';
 import 'support/workbench_nav.dart';
 
@@ -349,21 +350,29 @@ void main() {
     expect(event.startLabel, '20:00');
     expect(event.endLabel, '21:30');
 
-    // ④ 概览：统计与任务列表同一口径（今日待完成 +1）。
-    final DashboardSnapshot snapshot = DashboardMockData.snapshot(
+    // ④ 概览：与清单读同一个数据源（中央 ArrangementStore 的正式安排）。
+    final Arrangement? stored = ArrangementStore.instance.byId(added.id);
+    expect(stored, isNotNull, reason: '新加的任务必须写进统一数据源');
+    expect(stored!.arrangementState, ArrangementState.active);
+    expect(stored.arrangementTitle, '完成电路实验报告');
+
+    final Map<RecentGroup, List<Arrangement>> groups = groupRecentArrangements(
+      ArrangementStore.instance.confirmedArrangements,
       fixedNow,
-      DemoTaskStore.instance.items,
     );
     expect(
-      snapshot.todayTasks.any((TaskItem t) => t.id == added.id),
+      groups.values.any(
+        (List<Arrangement> bucket) =>
+            bucket.any((Arrangement a) => a.id == added.id),
+      ),
       isTrue,
-      reason: '今天截止的任务要进概览的今日安排',
+      reason: '新加的任务要出现在「近期安排」的某个分组里',
     );
     expect(
-      snapshot.focusEntries
-          .any((FocusEntry e) => e.taskId == added.id && e.title == '完成电路实验报告'),
+      groups[RecentGroup.today]!
+          .any((Arrangement a) => a.id == added.id),
       isTrue,
-      reason: '新加的任务要出现在「重点与今日安排」里',
+      reason: '今晚 20:00 截止的任务属于「今天」组',
     );
   });
 

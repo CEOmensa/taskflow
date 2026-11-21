@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_strings.dart';
@@ -11,6 +9,7 @@ import '../../../design_system/components/app_feedback.dart';
 import '../../../design_system/components/app_search_field.dart';
 import '../../../design_system/components/app_scaffold.dart';
 import '../../../design_system/components/app_text_field.dart';
+import '../../../design_system/components/arrangement_group_header.dart';
 import '../../../design_system/components/confirm_dialog.dart';
 import '../../../design_system/components/filter_chip.dart';
 import '../../../design_system/components/state_views.dart';
@@ -23,6 +22,7 @@ import '../../../shared/models/arrangement.dart';
 import '../../quick_add/presentation/quick_add_fab.dart';
 import 'arrangement_presentation.dart';
 import 'widgets/arrangement_card.dart';
+import 'widgets/arrangement_completion_motion.dart';
 
 /// 清单筛选维度。
 ///
@@ -111,28 +111,12 @@ class _TasksPageState extends State<TasksPage>
   TaskFilter _filter = TaskFilter.all;
   bool _searching = false;
 
-  /// 勾选后「原地停留」的卡片。key 是安排 id。
+  /// 完成动效（B5 起抽成共享组件，与概览页同一套时序）。
   ///
-  /// 为什么要有这个东西：勾选会立刻改数据源，而分组是从数据源算出来的，
-  /// 于是卡片会在**同一帧**里跳到「已完成」——用户根本来不及看见自己点中了。
-  /// 这里把刚被勾选的卡片暂时留在原分组里（数据已经改了，只是渲染位置还留在
-  /// 原处），等停留时间过去、收起动画播完，再从这张表里删掉，让它自然落到
-  /// 新分组。数据与视图因此可以「先改数据，后动视图」。
-  final Map<String, _HeldCompletion> _held = <String, _HeldCompletion>{};
-
-  /// 刚刚落进新分组的卡片，给它 200ms 的淡入 + 高度展开，避免凭空出现。
-  final Map<String, AnimationController> _entering =
-      <String, AnimationController>{};
-
-  /// 原位停留时长：勾选圆环自己弹一下是 200ms，再留 400ms 让人看清
-  /// 删除线与「已完成」标签。
-  static const Duration _holdDuration = Duration(milliseconds: 600);
-
-  /// 收起（高度压到 0 + 淡出）时长。短一点，避免连续勾选时列表一直「抖」。
-  static const Duration _collapseDuration = Duration(milliseconds: 240);
-
-  /// 落进新分组时的展开时长。
-  static const Duration _entranceDuration = Duration(milliseconds: 200);
+  /// 原来这段逻辑（停留 / 收起 / 展开 / 反悔）整个长在本页里，概览页要复用得
+  /// 抄一遍——两套抄写迟早会在某次调时长时只改一边，于是同一件事在两个页面
+  /// 完成的手感不一样。
+  late final ArrangementCompletionMotion<_TaskGroup> _motion;
 
   /// 清单里的安排：**正式的 active 安排**（考试 / 任务 / 个人安排）。
   ///
@@ -147,20 +131,17 @@ class _TasksPageState extends State<TasksPage>
     super.initState();
     // 消息页、详情页、日历改了数据时，这里也要跟着重建。
     _store.addListener(_onStoreChanged);
+    _motion = ArrangementCompletionMotion<_TaskGroup>(
+      vsync: this,
+      store: _store,
+      onFeedback: _showCompletionSnack,
+    )..addListener(_onMotionChanged);
   }
 
   @override
   void dispose() {
     _store.removeListener(_onStoreChanged);
-    for (final _HeldCompletion entry in _held.values) {
-      entry.timer?.cancel();
-      entry.collapse.dispose();
-    }
-    _held.clear();
-    for (final AnimationController controller in _entering.values) {
-      controller.dispose();
-    }
-    _entering.clear();
+    _motion.dispose();
     _searchController.dispose();
     _quickAddController.dispose();
     _quickAddFocus.dispose();
@@ -171,40 +152,14 @@ class _TasksPageState extends State<TasksPage>
     if (!mounted) {
       return;
     }
-    _reconcileHeld();
+    _motion.reconcile();
     setState(() {});
   }
 
-  /// 数据源被别处改动（详情页勾选、删除、撤销）时，把对不上的「停留卡片」丢掉。
-  ///
-  /// 不清理会怎样：详情页把已经勾过的安排改回未完成，列表里那张停留卡还停在
-  /// 「已完成」样式上，几百毫秒后才收起来——中间这段时间界面在说假话。
-  void _reconcileHeld() {
-    if (_held.isEmpty) {
-      return;
+  void _onMotionChanged() {
+    if (mounted) {
+      setState(() {});
     }
-    final List<String> stale = <String>[];
-    _held.forEach((String id, _HeldCompletion entry) {
-      final Arrangement? current = _store.byId(id);
-      if (current == null ||
-          !current.isActive ||
-          current.isCompleted != entry.item.isCompleted) {
-        stale.add(id);
-      }
-    });
-    for (final String id in stale) {
-      final _HeldCompletion? entry = _held.remove(id);
-      if (entry == null) {
-        continue;
-      }
-      entry.timer?.cancel();
-      _disposeAfterFrame(entry.collapse);
-    }
-  }
-
-  /// 控制器可能还被树上的 [SizeTransition] 引用着，等这一帧画完再释放。
-  void _disposeAfterFrame(AnimationController controller) {
-    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
   }
 
   bool _matches(Arrangement a) {
@@ -327,112 +282,35 @@ class _TasksPageState extends State<TasksPage>
 
   /// 勾选 / 取消勾选：数据立即改，视图晚一步动。
   ///
-  /// 三段节奏：
-  /// 1. 0ms：圆环弹一下（[ArrangementCard] 内部 200ms），卡片留在原位换样式；
+  /// 三段节奏由 [ArrangementCompletionMotion] 提供（B5 起与概览页共用）：
+  /// 1. 0ms：圆环弹一下，卡片留在原位换样式；
   /// 2. 600ms：高度压到 0 + 淡出，后面的卡片自然往上补位；
   /// 3. 840ms：落到「已完成」分组，200ms 展开淡入。
   ///
+  /// 本页只负责算「切换前它在哪一组、第几个、后面跟着谁」——
+  /// 分组规则是清单自己的事（六组），动效层不掺和。
+  ///
   /// 全程不碰滚动位置：用户在哪就在哪，不把他拽到列表底部。
   void _toggle(Arrangement arrangement) {
-    final _HeldCompletion? held = _held[arrangement.id];
-    if (held != null) {
-      // 停留期内再点一次 = 反悔，等同撤销；收起动画已经开始就忽略，
-      // 避免半张卡片突然弹回来。
-      if (held.timer != null) {
-        _cancelHeld(arrangement.id, revert: true);
-      }
-      return;
-    }
-
-    final bool toCompleted = !arrangement.isCompleted;
-    // 记下切换前的落点，稍后把卡片放回同一位置。
     final List<Arrangement> before =
         _items.where(_matches).toList(growable: false);
     final _Anchor? anchor = _anchorOf(before, arrangement.id);
-
-    if (context.reduceMotion || anchor == null) {
-      // 系统开了「减少动画」：跳过位移动效，但完成状态与文字反馈一样不少。
-      _store.toggle(arrangement.id);
-      _showToggleSnack(arrangement, toCompleted);
-      return;
-    }
-
-    final AnimationController collapse = AnimationController(
-      vsync: this,
-      duration: _collapseDuration,
+    _motion.toggle(
+      arrangement,
+      // 找不到落点（当前筛选下看不见它）时退回「直接改状态」，
+      // 不硬塞一个假位置让卡片跳到别的组里。
+      group: anchor?.group ?? _TaskGroup.noDue,
+      index: anchor?.index ?? 0,
+      nextId: anchor?.nextId,
+      reduceMotion: context.reduceMotion || anchor == null,
     );
-    final _HeldCompletion entry = _HeldCompletion(
-      // 用**切换后**的快照画卡片：停留期间它必须已经显示删除线与「已完成」。
-      item: arrangement.copyWith(isCompleted: toCompleted),
-      group: anchor.group,
-      index: anchor.index,
-      nextId: anchor.nextId,
-      collapse: collapse,
-    );
-
-    setState(() => _held[arrangement.id] = entry);
-    _store.toggle(arrangement.id);
-    _showToggleSnack(arrangement, toCompleted);
-
-    entry.timer = Timer(_holdDuration, () {
-      if (!mounted || !identical(_held[arrangement.id], entry)) {
-        return;
-      }
-      // 停留结束：从这里开始才允许「反悔按钮」失效，收起是不可逆的一小段。
-      entry.timer = null;
-      entry.collapse.forward().whenComplete(() {
-        if (!mounted || !identical(_held[arrangement.id], entry)) {
-          return;
-        }
-        // 收起完成 → 交给新分组，并给它一段展开动画。
-        final AnimationController entrance = AnimationController(
-          vsync: this,
-          duration: _entranceDuration,
-        );
-        setState(() {
-          _held.remove(arrangement.id);
-          _entering[arrangement.id] = entrance;
-        });
-        entrance.forward().whenComplete(() {
-          if (!mounted) {
-            return;
-          }
-          setState(() => _entering.remove(arrangement.id));
-          _disposeAfterFrame(entrance);
-        });
-        _disposeAfterFrame(collapse);
-      });
-    });
-  }
-
-  /// 撤销：把停留中的卡片直接取消，或把已经落进「已完成」的安排翻回去。
-  void _undoToggle(Arrangement arrangement) {
-    if (_held.containsKey(arrangement.id)) {
-      // 还没走完动画：撤掉停留卡片 + 回滚数据，卡片原地复活，视觉上不跳。
-      _cancelHeld(arrangement.id, revert: true);
-    } else {
-      _store.toggle(arrangement.id);
-      AppFeedback.message(context, '已撤销 · 回到原来的分组');
-    }
-  }
-
-  /// 取消一张停留卡片。[revert] 为 true 时同时把完成状态翻回去。
-  void _cancelHeld(String id, {required bool revert}) {
-    final _HeldCompletion? entry = _held.remove(id);
-    if (entry == null) {
-      return;
-    }
-    entry.timer?.cancel();
-    setState(() {});
-    _disposeAfterFrame(entry.collapse);
-    if (revert) {
-      _store.toggle(id);
-      AppFeedback.message(context, '已恢复为待完成');
-    }
   }
 
   /// 勾选反馈：短句 + 4 秒内可撤销。
-  void _showToggleSnack(Arrangement arrangement, bool completed) {
+  ///
+  /// 撤销动作由共享动效层给（[ArrangementCompletionMotion.undo]），
+  /// 这里只负责画提示条。
+  void _showCompletionSnack(String message, VoidCallback? onUndo) {
     final ScaffoldMessengerState? messenger =
         ScaffoldMessenger.maybeOf(context);
     if (messenger == null) {
@@ -441,16 +319,15 @@ class _TasksPageState extends State<TasksPage>
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
-        content: Text(completed ? '已标记完成' : '已恢复为待完成'),
+        content: Text(message),
         // 4 秒：够看清、够点「撤销」，又不至于挡着列表太久。
         duration: const Duration(seconds: 4),
         // ⚠️ 与删除撤销同一条坑：带 action 的 SnackBar 默认 `persist = true`，
         // 不显式关掉，duration 会被静默忽略，提示条永远挂在那儿。
         persist: false,
-        action: SnackBarAction(
-          label: '撤销',
-          onPressed: () => _undoToggle(arrangement),
-        ),
+        action: onUndo == null
+            ? null
+            : SnackBarAction(label: '撤销', onPressed: onUndo),
       ),
     );
   }
@@ -534,7 +411,7 @@ class _TasksPageState extends State<TasksPage>
         all.where(_matches).toList(growable: false);
     // 停留中的卡片已经不符合筛选条件（勾完就不再是「待完成」），但它还得
     // 留在屏幕上把动画播完，所以「空列表」要连它一起算。
-    final bool showEmpty = visible.isEmpty && _held.isEmpty;
+    final bool showEmpty = visible.isEmpty && _motion.isEmpty;
 
     final Widget list = ListView(
       // 底部 96：给右下角快速添加按钮让位。
@@ -670,23 +547,12 @@ class _TasksPageState extends State<TasksPage>
   /// 停留中的卡片按切换前的落点插回原分组，**不按当前状态重新分组**。
   /// 否则勾完的那一帧它就被算进「已完成」，等于没做原地反馈。
   Widget _buildGroupedList(BuildContext context, List<Arrangement> visible) {
-    final AppPalette palette = context.palette;
     final Map<_TaskGroup, List<Arrangement>> groups = _splitGroups(
-      visible.where((Arrangement a) => !_held.containsKey(a.id)),
+      visible.where((Arrangement a) => !_motion.contains(a.id)),
     );
 
     // 按原来的下标排序后依次插回：同一分组里连点两张卡时，顺序不会颠倒。
-    final List<_HeldCompletion> ghosts = _held.values.toList()
-      ..sort((_HeldCompletion a, _HeldCompletion b) => a.index.compareTo(b.index));
-    for (final _HeldCompletion ghost in ghosts) {
-      final List<Arrangement> bucket = groups[ghost.group]!;
-      // 用「原来跟在它后面的那张卡」定位，而不是用下标：
-      // 期间若有别的卡片收起或被删掉，下标早就偏了。
-      final int at = ghost.nextId == null
-          ? bucket.length
-          : bucket.indexWhere((Arrangement a) => a.id == ghost.nextId);
-      bucket.insert(at < 0 ? bucket.length : at, ghost.item);
-    }
+    _motion.insertGhosts(groups);
 
     final List<Widget> children = <Widget>[];
     for (final _TaskGroup group in _TaskGroup.values) {
@@ -701,7 +567,7 @@ class _TasksPageState extends State<TasksPage>
         _groupHeader(
           context,
           _groupLabel(group, bucket),
-          _groupColor(palette, group),
+          _groupTone(group),
           bucket.length,
         ),
       );
@@ -800,10 +666,9 @@ class _TasksPageState extends State<TasksPage>
 
   /// 组头文字。
   ///
-  /// 「已逾期 / 已过期」按这一组里实际有什么来定（B4 验收第 2 条拍板）：
-  /// - 全是任务 → 「已逾期」（该交没交）；
-  /// - 全是考试 / 个人安排 → 「已过期」（时间过去了，没有「逾期」这回事）；
-  /// - 三类混在一起 → 「已逾期／已过期」，谁都不得罪，也不骗人。
+  /// 逾期组的措辞跟着组内实际类型走（B4 验收第 2 条拍板，B5 抽成
+  /// [overdueGroupLabel] 供概览页共用）：全任务说「已逾期」、全考试与
+  /// 个人安排说「已过期」、混排说「已逾期／已过期」。
   ///
   /// 卡片上仍然显示自己的准确状态（考试说「已过期」，任务说「已逾期」），
   /// 组头只是这一组的概览，不替卡片改词。
@@ -811,64 +676,41 @@ class _TasksPageState extends State<TasksPage>
     if (group != _TaskGroup.overdue) {
       return group.label;
     }
-    final int taskCount = bucket
-        .where((Arrangement a) => a.arrangementType == ArrangementType.task)
-        .length;
-    if (taskCount == bucket.length) {
-      return '已逾期';
-    }
-    if (taskCount == 0) {
-      return '已过期';
-    }
-    return '已逾期／已过期';
+    return overdueGroupLabel(bucket);
   }
 
-  Color _groupColor(AppPalette palette, _TaskGroup group) {
+  ArrangementGroupTone _groupTone(_TaskGroup group) {
     switch (group) {
       case _TaskGroup.overdue:
-        return palette.dangerInk;
+        return ArrangementGroupTone.overdue;
       case _TaskGroup.today:
-        return palette.brandInk;
+        return ArrangementGroupTone.today;
       case _TaskGroup.soon:
-        return palette.warningInk;
+        return ArrangementGroupTone.soon;
       case _TaskGroup.future:
       case _TaskGroup.noDue:
-        return palette.textSecondary;
+        return ArrangementGroupTone.neutral;
       case _TaskGroup.completed:
-        return palette.successInk;
+        return ArrangementGroupTone.completed;
     }
   }
 
   Widget _groupHeader(
     BuildContext context,
     String label,
-    Color color,
+    ArrangementGroupTone tone,
     int count,
   ) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: AppSpacing.m),
-      child: Row(
-        children: <Widget>[
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: AppSpacing.s),
-          Text(
-            '$label · $count',
-            style: AppTypography.sectionTitle(context).copyWith(color: color),
-          ),
-        ],
-      ),
+    // 组头组件与概览页共用一份：圆点大小、间距、字号只有一个出处。
+    return ArrangementGroupHeader(
+      label: label,
+      color: arrangementGroupColor(context.palette, tone),
+      count: count,
     );
   }
 
   Widget _buildCard(BuildContext context, Arrangement arrangement) {
-    final _HeldCompletion? held = _held[arrangement.id];
-    final AnimationController? entering = _entering[arrangement.id];
-
-    Widget card = ArrangementCard(
+    final Widget card = ArrangementCard(
       arrangement: arrangement,
       now: now,
       onTap: () => _openDetail(arrangement),
@@ -877,32 +719,10 @@ class _TasksPageState extends State<TasksPage>
       onDismissed: () => _dismiss(arrangement),
     );
 
-    if (held != null) {
-      // 收起：高度 1→0 与淡出同步，下面的卡片因此是一点点往上补位，
-      // 而不是等动画结束才整体跳一下。
-      card = SizeTransition(
-        sizeFactor: Tween<double>(begin: 1, end: 0).animate(
-          CurvedAnimation(parent: held.collapse, curve: Curves.easeInOutCubic),
-        ),
-        alignment: Alignment.topCenter,
-        child: FadeTransition(
-          opacity: Tween<double>(begin: 1, end: 0).animate(held.collapse),
-          child: card,
-        ),
-      );
-    } else if (entering != null) {
-      // 落进新分组：展开 + 淡入，避免凭空出现把下面的内容顶一下。
-      card = SizeTransition(
-        sizeFactor:
-            CurvedAnimation(parent: entering, curve: Curves.easeOutCubic),
-        alignment: Alignment.topCenter,
-        child: FadeTransition(opacity: entering, child: card),
-      );
-    }
-
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.itemGap),
-      child: card,
+      // 收起 / 展开的包装与概览页是同一份实现（共享动效组件）。
+      child: _motion.wrap(card, arrangement.id),
     );
   }
 
@@ -944,34 +764,6 @@ class _TasksPageState extends State<TasksPage>
       ),
     );
   }
-}
-
-/// 勾选后的「原地停留」记录。
-class _HeldCompletion {
-  _HeldCompletion({
-    required this.item,
-    required this.group,
-    required this.index,
-    required this.nextId,
-    required this.collapse,
-  });
-
-  /// 切换**之后**的快照（已带完成标记），用来画原位的已完成样式。
-  final Arrangement item;
-
-  /// 切换**之前**所在的分组，卡片必须回这一组停留。
-  final _TaskGroup group;
-
-  /// 切换前在该分组里的下标，仅用于同组多张卡排序。
-  final int index;
-
-  /// 切换前跟在它后面的那张卡的 id，null 表示它是该组最后一张。
-  final String? nextId;
-
-  final AnimationController collapse;
-
-  /// 停留计时器；已开始收起时为 null（此时不再接受「反悔」）。
-  Timer? timer;
 }
 
 /// 切换前的位置锚点。

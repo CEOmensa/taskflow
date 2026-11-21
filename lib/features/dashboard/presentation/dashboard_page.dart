@@ -5,7 +5,6 @@ import '../../../core/constants/app_strings.dart';
 import '../../../core/utils/date_utils.dart';
 import '../../../core/utils/today_aware.dart';
 import '../../../design_system/colors.dart';
-import '../../../design_system/components/app_feedback.dart';
 import '../../../design_system/components/app_scaffold.dart';
 import '../../../design_system/components/section_header.dart';
 import '../../../design_system/components/status_tag.dart';
@@ -13,41 +12,42 @@ import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
 import '../../../navigation/app_shell.dart';
 import '../../../navigation/navigation_config.dart';
-import '../../../shared/models/calendar_event.dart';
-import '../../../shared/models/focus_entry.dart';
-import '../../../shared/models/inbox_filter.dart';
-import '../../../shared/models/task_item.dart';
-import '../../calendar/data/demo_calendar_store.dart';
-import '../../calendar/presentation/widgets/event_detail_sheet.dart';
-import '../../inbox/data/demo_inbox_store.dart';
+import '../../../shared/data/arrangement_store.dart';
+import '../../../shared/models/arrangement.dart';
 import '../../quick_add/presentation/quick_add_fab.dart';
 import '../../quick_add/presentation/quick_add_sheet.dart';
-import '../../tasks/data/demo_task_store.dart';
-import '../mock/dashboard_mock_data.dart';
-import 'widgets/focus_section.dart';
-import 'widgets/inbox_stat_card.dart';
-import 'widgets/overview_grid.dart';
+import '../../tasks/presentation/widgets/arrangement_completion_motion.dart';
+import 'recent_arrangements.dart';
 import 'widgets/quick_actions_panel.dart';
+import 'widgets/recent_arrangements_section.dart';
 import 'widgets/today_progress_card.dart';
 
-/// 工作台的第一屏：**概览**（策划案 2.1 / 三）。
+/// 工作台的第一屏：**概览**（V2.7 B5 重做）。
 ///
-/// 信息层次（从上到下）：
+/// ## 数据源换了什么（B5 的核心）
+///
+/// B4 之前概览读 `DemoTaskStore.items` + `DemoCalendarStore.events`，再在
+/// `DashboardMockData` 里拼成一份 `FocusEntry` 列表。那是三个数据源各切一块
+/// 再粘起来：考试来自日历、任务来自清单、AI 建议混在里面，而且**同一条安排
+/// 可能重复出现**。
+///
+/// B5 起概览只读一处：[ArrangementStore.confirmedArrangements]
+/// （= active 且不是未确认的 AI 建议）。于是：
+/// - 考试、任务、个人安排三类在概览里**平权**出现；
+/// - 概览、清单、日历、消息看的是同一条记录，改一处四处同步；
+/// - 不再有「按标题猜类型」「拿 TaskItem 反推考试」这类间接路径。
+///
+/// ## 页面结构
+///
 /// 1. 问候区
-/// 2. 今日任务进度环
-/// 3. 今日概览统计条
-/// 4. 待处理消息统计
-/// 5. **重点与今日安排**（V2.5 起由「重要事项 + 今日学习安排 + 今日待办」
-///    三块合并而成）
-/// 6. 快捷操作
+/// 2. 今日进度环（三类一起算）
+/// 3. **近期安排**（唯一一个安排列表，五组）
+/// 4. 快捷操作
 ///
-/// V2.5 合并的理由：那三块回答的是同一个问题——「我现在该干什么」，
-/// 却各占一屏、各有一套筛选。同一条任务会在「重要事项」和「今日待办」里
-/// 各出现一次，任务和它派生出的日历事件也会各出现一次。合并后一条只出现
-/// 一次，内部按「已逾期 → 今日 → 即将到来」分段。
-///
-/// 保留「今日概览」统计条：它给的是**原始计数**（几项待办、几天后考试），
-/// 进度环给的是比例，两者不可互相替代。
+/// 原来的「今日概览」统计条与「待处理消息」统计卡在 B5 删除：前者是四个
+/// 只用于跳转筛选的数字（今日待办 / 已完成 / 今日日程 / 最近考试），
+/// 后者是「未处理」类统计。它们和「近期安排」回答的是同一个问题，
+/// 留着只会让首页变成长短不一的卡片拼盘。
 class DashboardPage extends StatefulWidget {
   const DashboardPage({super.key});
 
@@ -56,101 +56,115 @@ class DashboardPage extends StatefulWidget {
 }
 
 class _DashboardPageState extends State<DashboardPage>
-    with TodayAwareMixin<DashboardPage> {
-  /// 概览、任务页、日历共用同一份演示任务（[DemoTaskStore]）。
-  /// 任何一处增删勾选，这里必须跟着刷新，否则两页数据互相矛盾。
-  final DemoTaskStore _store = DemoTaskStore.instance;
+    with TodayAwareMixin<DashboardPage>, TickerProviderStateMixin {
+  /// **唯一数据源**：正式安排（active 三类，不含未确认的 AI 建议）。
+  final ArrangementStore _store = ArrangementStore.instance;
 
-  /// 消息统计与消息页共用同一份（[DemoInboxStore]）。
-  final DemoInboxStore _inbox = DemoInboxStore.instance;
-
-  /// 日历事件（考试 / 个人安排 / 学习计划 + 任务派生）。
-  ///
-  /// 首页也要订阅它：在快捷操作里加一场考试后，如果只订阅任务数据源，
-  /// 「今日学习安排」还停在加之前的样子——用户会以为没添加成功。
-  final DemoCalendarStore _calendar = DemoCalendarStore.instance;
+  /// 完成动效：与清单页共用同一份实现（时序、曲线、撤销行为一致）。
+  late final ArrangementCompletionMotion<RecentGroup> _motion;
 
   @override
   void initState() {
     super.initState();
+    // 消息页转安排、清单页改时间、日历拖动、详情页删除，全都会写这个 store；
+    // 订阅一处，概览自然跟着变。
     _store.addListener(_onStoreChanged);
-    _inbox.addListener(_onStoreChanged);
-    _calendar.addListener(_onStoreChanged);
+    _motion = ArrangementCompletionMotion<RecentGroup>(
+      vsync: this,
+      store: _store,
+      onFeedback: _showCompletionSnack,
+    )..addListener(_onMotionChanged);
   }
 
   @override
   void dispose() {
     _store.removeListener(_onStoreChanged);
-    _inbox.removeListener(_onStoreChanged);
-    _calendar.removeListener(_onStoreChanged);
+    _motion.dispose();
     super.dispose();
   }
 
   void _onStoreChanged() {
+    if (!mounted) {
+      return;
+    }
+    // 别处改了完成状态时，把对不上的「停留卡片」丢掉，避免界面说假话。
+    _motion.reconcile();
+    setState(() {});
+  }
+
+  void _onMotionChanged() {
     if (mounted) {
       setState(() {});
     }
   }
 
+  List<Arrangement> get _items => _store.confirmedArrangements;
+
   void _switchTab(AppTab tab) => AppShellScope.maybeOf(context)?.onSwitchTab(tab);
 
-  /// 切到工作台内部的某个 Tab（任务 / 消息）。
-  ///
-  /// 任务页与消息页不再是底部导航的独立栏目，所以「查看全部」这类入口
-  /// 必须显式指定工作台的子 Tab，而不是简单换一个底部栏目。
-  void _openWorkbench(WorkbenchTab tab, {InboxFilter? messageFilter}) =>
-      AppShellScope.maybeOf(context)
-          ?.openWorkbench(tab, messageFilter: messageFilter);
+  void _openWorkbench(WorkbenchTab tab) =>
+      AppShellScope.maybeOf(context)?.openWorkbench(tab);
 
-  /// 打开一条任务的详情页。
+  /// 点一条安排：进**统一**安排详情页（三类同一个页面、同一条数据）。
   ///
-  /// 首页原来点「重要事项」和「今日待办」都只是切到任务 Tab，然后让用户
-  /// 自己在整张列表里找那一条——列表一长，这等于没导航。现在直接进详情，
-  /// 与任务页点卡片是**同一个页面、同一份数据源**。
-  void _openTaskDetail(TaskItem task) {
+  /// 只传 id，不传整条记录：详情页要用打开那一刻的最新值，
+  /// 传快照会让用户看到已经被别处改过的旧数据。
+  void _openDetail(Arrangement arrangement) {
     Navigator.of(context).pushNamed(
-      AppRoutes.taskDetail,
-      arguments: TaskDetailArgs(task: task),
+      AppRoutes.arrangementDetail,
+      arguments: ArrangementDetailArgs(id: arrangement.id),
     );
   }
 
-  /// 点「重点与今日安排」的一行。
+  /// 概览里勾完成：与清单页同一套动效、同一套撤销。
   ///
-  /// 任务进详情页；考试 / 个人安排 / 学习计划打开事件详情面板（与日历页
-  /// 点事件是同一个面板）。
-  void _openFocusEntry(FocusEntry entry) {
-    final String? taskId = entry.taskId;
-    if (taskId != null) {
-      final TaskItem? task = _store.byId(taskId);
-      if (task != null) {
-        _openTaskDetail(task);
-        return;
+  /// 本页只负责算「切换前它在哪一组、第几个、后面跟着谁」，剩下交给
+  /// [ArrangementCompletionMotion]——分组规则是概览自己的事（五组）。
+  void _toggle(Arrangement arrangement) {
+    final Map<RecentGroup, List<Arrangement>> groups =
+        groupRecentArrangements(_items, now);
+    RecentGroup? group;
+    int index = 0;
+    String? nextId;
+    for (final RecentGroup candidate in RecentGroup.values) {
+      final List<Arrangement> bucket = groups[candidate]!;
+      final int at = bucket.indexWhere((Arrangement a) => a.id == arrangement.id);
+      if (at >= 0) {
+        group = candidate;
+        index = at;
+        nextId = at + 1 < bucket.length ? bucket[at + 1].id : null;
+        break;
       }
     }
-    final String? eventId = entry.eventId;
-    if (eventId != null) {
-      final CalendarEvent? event = _calendar.eventById(eventId);
-      if (event != null) {
-        showEventDetailSheet(context, event);
-        return;
-      }
-    }
-    // 兜底：这一条在点之前被删掉了。退回任务列表，
-    // 至少给个反馈，而不是「点了没反应」。
-    _openWorkbench(WorkbenchTab.tasks);
+    _motion.toggle(
+      arrangement,
+      // 找不到落点（理论上不会发生：卡片就是从这些分组里画出来的）
+      // 时退回直接改状态，不硬塞一个假位置。
+      group: group ?? RecentGroup.today,
+      index: index,
+      nextId: nextId,
+      reduceMotion: context.reduceMotion || group == null,
+    );
   }
 
-  /// 概览页也能勾选：勾选圆环已经画在行上了，点了没反应比没有更糟。
-  ///
-  /// 完成后这一行会**立刻从板块消失**（已完成的任务不进「重点与今日安排」），
-  /// 所以下方必须同时给一条带「撤销」的提示——行没了却什么都不说，
-  /// 用户会怀疑自己点掉了什么。
-  void _toggleTask(String taskId) {
-    _store.toggle(taskId);
-    final TaskItem? latest = _store.byId(taskId);
-    AppFeedback.message(
-      context,
-      latest != null && latest.isCompleted ? '已标记完成 · 演示数据不保存' : '已恢复为待完成',
+  /// 完成反馈：短句 + 4 秒内可撤销（撤销动作由共享动效层给）。
+  void _showCompletionSnack(String message, VoidCallback? onUndo) {
+    final ScaffoldMessengerState? messenger =
+        ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) {
+      return;
+    }
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 4),
+        // 带 action 的 SnackBar 默认 persist = true，不显式关掉会一直挂着。
+        persist: false,
+        action: onUndo == null
+            ? null
+            : SnackBarAction(label: '撤销', onPressed: onUndo),
+      ),
     );
   }
 
@@ -158,14 +172,20 @@ class _DashboardPageState extends State<DashboardPage>
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
     final DateTime currentTime = now;
-    final DashboardSnapshot snapshot =
-        DashboardMockData.snapshot(currentTime, _store.items);
 
-    // 逾期条数：与任务页的「逾期」口径一致。只数今天这批任务里的过期项
-    // （进度环说的是「今天的任务里有几项已经过了截止时间」）。
-    final int overdueCount = snapshot.todayTasks
-        .where((TaskItem t) => t.status(currentTime) == TaskStatus.overdue)
-        .length;
+    final List<Arrangement> items = _items;
+    // 停留中的卡片已经不符合分组条件（勾完就不再是「今天」），但它还得
+    // 留在屏幕上把动画播完，所以先按 id 排掉、稍后再插回原组。
+    final Map<RecentGroup, List<Arrangement>> groups = groupRecentArrangements(
+      items.where((Arrangement a) => !_motion.contains(a.id)),
+      currentTime,
+    );
+    _motion.insertGhosts(groups);
+
+    final ({int completed, int pending, int overdue}) progress =
+        todayProgress(items, currentTime);
+    final bool hasAny = groups.values
+        .any((List<Arrangement> bucket) => bucket.isNotEmpty);
 
     return AppScaffold(
       showHeader: false,
@@ -180,65 +200,33 @@ class _DashboardPageState extends State<DashboardPage>
           _buildGreetingHeader(context, currentTime, palette),
           const SizedBox(height: AppSpacing.sectionGap),
 
-          // ② 今日任务进度环
+          // ② 今日进度（三类一起算：考试、任务、个人安排都有「今天」）
           TodayProgressCard(
-            completed: snapshot.todayCompleted,
-            pending: snapshot.todayPending,
-            overdue: overdueCount,
+            completed: progress.completed,
+            pending: progress.pending,
+            overdue: progress.overdue,
             onTap: () => _openWorkbench(WorkbenchTab.tasks),
           ),
           const SizedBox(height: AppSpacing.sectionGap),
 
-          // 统计条：与进度环同一份聚合结果，给的是原始计数。
-          const SectionHeader(
-            title: '今日概览',
-            subtitle: '一眼看清今天的节奏',
-          ),
-          const SizedBox(height: AppSpacing.m),
-          OverviewGrid(
-            snapshot: snapshot,
-            onOpenTasks: () => _openWorkbench(WorkbenchTab.tasks),
-            onOpenCalendar: () => _switchTab(AppTab.calendar),
-          ),
-          const SizedBox(height: AppSpacing.sectionGap),
-
-          // ③ 重点与今日安排（V2.5：三块合并成一块）
+          // ③ 近期安排：唯一一个安排列表，三类混排、五组
           SectionHeader(
-            title: '重点与今日安排',
-            subtitle: snapshot.focusEntries.isEmpty
-                ? '现在没有要赶的安排'
-                : '先处理逾期，再看今天',
-            actionLabel: '全部任务',
+            title: '近期安排',
+            subtitle: hasAny ? '先处理逾期，再看今天' : '现在没有要赶的安排',
+            actionLabel: '全部安排',
             onAction: () => _openWorkbench(WorkbenchTab.tasks),
           ),
           const SizedBox(height: AppSpacing.m),
-          FocusSection(
-            entries: snapshot.focusEntries,
-            onTap: _openFocusEntry,
-            onToggle: (FocusEntry entry) {
-              final String? taskId = entry.taskId;
-              if (taskId != null) {
-                _toggleTask(taskId);
-              }
-            },
+          RecentArrangementsSection(
+            groups: groups,
+            motion: _motion,
+            now: currentTime,
+            onTap: _openDetail,
+            onToggle: _toggle,
           ),
           const SizedBox(height: AppSpacing.sectionGap),
 
-          // ④ 待处理消息统计 → 跳消息 Tab 并自动应用「未处理」筛选
-          InboxStatCard(
-            pending: _inbox.countOf(InboxFilter.pending),
-            review: _inbox.countOf(InboxFilter.review),
-            analyzing: _inbox.countOf(InboxFilter.analyzing),
-            duplicate: _inbox.countOf(InboxFilter.duplicate),
-            converted: _inbox.countOf(InboxFilter.converted),
-            onOpenFilter: (InboxFilter filter) => _openWorkbench(
-              WorkbenchTab.messages,
-              messageFilter: filter,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.sectionGap),
-
-          // ⑤ 快捷操作
+          // ④ 快捷操作
           const SectionHeader(title: '快捷操作', subtitle: '常用动作一步到位'),
           const SizedBox(height: AppSpacing.m),
           // 四项对齐策划案 2.1：添加任务 / 添加考试 / 个人安排 / 导入消息。
@@ -264,10 +252,7 @@ class _DashboardPageState extends State<DashboardPage>
               QuickAction(
                 icon: Icons.mark_email_unread_outlined,
                 label: '导入消息',
-                onTap: () => _openWorkbench(
-                  WorkbenchTab.messages,
-                  messageFilter: InboxFilter.pending,
-                ),
+                onTap: () => _openWorkbench(WorkbenchTab.messages),
               ),
             ],
           ),

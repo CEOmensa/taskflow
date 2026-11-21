@@ -1,13 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
-import 'package:taskflow/features/dashboard/mock/dashboard_mock_data.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'package:taskflow/shared/models/arrangement.dart';
 import 'package:taskflow/shared/models/calendar_event.dart';
-import 'package:taskflow/shared/models/focus_entry.dart';
 import 'package:taskflow/shared/models/inbox_message.dart';
 import 'package:taskflow/shared/models/task_item.dart';
 
@@ -36,10 +34,10 @@ void main() {
     store.resetForTest();
   });
 
-  /// 概览页读的那份快照（与 `DashboardPage` 用的是同一个入口）。
-  List<FocusEntry> focusEntries() =>
-      DashboardMockData.snapshot(fixedNow, DemoTaskStore.instance.items)
-          .focusEntries;
+  /// 概览页读的那份列表（与 `DashboardPage` 用的是同一个入口）。
+  ///
+  /// B5 起概览不再有中间快照：它读的就是 [ArrangementStore.confirmedArrangements]。
+  List<Arrangement> overviewArrangements() => store.confirmedArrangements;
 
   // ---------------------------------------------------------------------------
   // ① 唯一数据源：写一次，四端同时看得到
@@ -74,10 +72,10 @@ void main() {
         reason: '15:00 截止、耗时 60 分钟 → 块的起点是 14:00');
 
     // 概览投影
-    final Iterable<FocusEntry> overviewMatches = focusEntries()
-        .where((FocusEntry e) => e.taskId == created.id);
+    final Iterable<Arrangement> overviewMatches = overviewArrangements()
+        .where((Arrangement a) => a.id == created.id);
     expect(overviewMatches, isNotEmpty, reason: '同一条安排必须出现在概览「近期安排」里');
-    expect(overviewMatches.first.title, 'B1 联调用例');
+    expect(overviewMatches.first.displayTitle, 'B1 联调用例');
   });
 
   test('日历挪了时间：清单与详情读到的就是新时间', () {

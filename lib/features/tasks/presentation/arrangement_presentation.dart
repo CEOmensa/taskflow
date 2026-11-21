@@ -107,3 +107,31 @@ String? arrangementDurationLabel(int? minutes) =>
 
 /// 类型的中文名；类型缺失（数据异常）时返回 null，**不猜「个人安排」**。
 String? arrangementTypeLabel(ArrangementType? type) => type?.label;
+
+/// 「已逾期 / 已过期」分组的组头措辞（B4 拍板，B5 抽成共享函数）。
+///
+/// 组头跟着这一组里**实际有什么**来说：
+/// - 全是任务 → 「已逾期」（该交没交）；
+/// - 全是考试 / 个人安排 → 「已过期」（时间过去了，没有「逾期」这回事）；
+/// - 三类混在一起 → 「已逾期／已过期」，谁都不得罪，也不骗人。
+///
+/// 卡片仍然显示自己的准确状态（[arrangementStatusLabel]），组头只是这一组的
+/// 概览，不替卡片改词。
+///
+/// 清单页与概览页共用这一个函数：两处各写一份，迟早一边改了措辞一边没改。
+String overdueGroupLabel(Iterable<Arrangement> bucket) {
+  final List<Arrangement> list = bucket.toList(growable: false);
+  if (list.isEmpty) {
+    return '已逾期／已过期';
+  }
+  final int taskCount =
+      list.where((Arrangement a) => a.arrangementType == ArrangementType.task)
+          .length;
+  if (taskCount == list.length) {
+    return '已逾期';
+  }
+  if (taskCount == 0) {
+    return '已过期';
+  }
+  return '已逾期／已过期';
+}

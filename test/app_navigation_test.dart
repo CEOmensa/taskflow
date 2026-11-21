@@ -34,7 +34,7 @@ void main() {
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('今日概览'), findsOneWidget);
+    expect(find.text('近期安排'), findsOneWidget);
     // 工作台的三个内部 Tab
     expect(find.byType(AppSegmentedControl), findsOneWidget);
     for (final String label in <String>['概览', '任务', '消息']) {
@@ -66,7 +66,7 @@ void main() {
     expect(find.textContaining('今天 ·'), findsWidgets);
 
     await openWorkbenchTab(tester, '概览');
-    expect(find.text('今日概览'), findsOneWidget);
+    expect(find.text('近期安排'), findsOneWidget);
 
     await openWorkbenchTab(tester, '任务');
     expect(find.textContaining('今天 ·'), findsWidgets);
@@ -89,7 +89,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.dashboard_outlined));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('今日概览'), findsNothing);
+    expect(find.text('近期安排'), findsNothing);
     expect(find.text('待处理'), findsOneWidget, reason: '仍然停在消息 Tab');
   });
 

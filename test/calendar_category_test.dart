@@ -12,9 +12,9 @@ import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
 import 'package:taskflow/features/calendar/presentation/calendar_page.dart';
 import 'package:taskflow/features/calendar/presentation/widgets/day_detail_sheet.dart';
 import 'package:taskflow/features/calendar/presentation/widgets/month_grid.dart';
-import 'package:taskflow/features/dashboard/mock/dashboard_mock_data.dart';
-import 'package:taskflow/features/inbox/presentation/widgets/convert_to_arrangement_sheet.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
+import 'package:taskflow/features/inbox/presentation/widgets/convert_to_arrangement_sheet.dart';
+import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'package:taskflow/shared/models/calendar_event.dart';
 import 'package:taskflow/shared/models/arrangement.dart';
 import 'package:taskflow/shared/models/inbox_message.dart';
@@ -149,16 +149,25 @@ void main() {
       );
     });
 
-    test('首页统计与日历读同一份数据（不是各算各的）', () {
-      final DashboardSnapshot snapshot = DashboardMockData.snapshot(
-        fixedNow,
-        DemoTaskStore.instance.items,
-      );
+    test('首页与日历读同一份数据（不是各算各的）', () {
+      final DateTime today = AppDateUtils.dateOnly(fixedNow);
+      final List<Arrangement> todayArrangements = ArrangementStore.instance
+          .confirmedArrangements
+          .where((Arrangement a) =>
+              a.dueAt != null && AppDateUtils.isSameDay(a.dueAt!, today))
+          .toList();
+      expect(todayArrangements, isNotEmpty, reason: '演示数据里今天应当有安排');
+
       final List<CalendarEvent> todayEvents =
           DemoCalendarStore.instance.onDay(today);
-
-      expect(snapshot.todayEventCount, todayEvents.length,
-          reason: '概览的「今日日程」必须等于日历今天的事件数');
+      // 今天的每条正式安排都必须能在日历今天的事件里找到：
+      // 任务派生事件 id 形如 task-<安排id>，独立事件直接用安排 id。
+      for (final Arrangement a in todayArrangements) {
+        final bool found = todayEvents.any((CalendarEvent e) =>
+            e.id == a.id || e.id == 'task-${a.id}' || e.sourceTaskId == a.id);
+        expect(found, isTrue,
+            reason: '「${a.displayTitle}」在概览里出现，日历今天就必须也有它');
+      }
       // 今天至少有考试 1、学习计划 1、任务若干，不写死具体数字：
       // 种子数据以后会调，写死会让这条用例变成「改数据就要改测试」。
       expect(
@@ -383,14 +392,18 @@ void main() {
       expect(find.textContaining('课程'), findsNothing);
     });
 
-    testWidgets('概览写「今日日程」而不是「今日课程」',
+    testWidgets('概览只剩「近期安排」一个入口，不再有「今日日程 / 今日课程」这类统计卡',
         (WidgetTester tester) async {
       await tester.pumpWidget(const TaskFlowApp());
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
 
-      expect(find.text('今日日程'), findsOneWidget);
+      // B5 删掉了「今日概览」四宫格（今日待办 / 已完成 / 今日日程 / 最近考试），
+      // 安排统一进「近期安排」。课程从来不是分类，这里一并守住。
+      expect(find.text('近期安排'), findsOneWidget);
+      expect(find.text('今日日程'), findsNothing);
       expect(find.text('今日课程'), findsNothing);
+      expect(find.text('今日概览'), findsNothing);
     });
   });
 }
