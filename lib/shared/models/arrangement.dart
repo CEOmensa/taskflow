@@ -443,6 +443,7 @@ class Arrangement {
     bool clearStartAt = false,
     bool clearDuration = false,
     bool clearDeletedAt = false,
+    bool clearLegacyCalendarType = false,
   }) {
     return Arrangement(
       id: id ?? this.id,
@@ -470,7 +471,9 @@ class Arrangement {
       legacyConvertedToTask: legacyConvertedToTask ?? this.legacyConvertedToTask,
       legacyPriority: legacyPriority ?? this.legacyPriority,
       legacyCategory: legacyCategory ?? this.legacyCategory,
-      legacyCalendarType: clearArrangement ? null : (legacyCalendarType ?? this.legacyCalendarType),
+      legacyCalendarType: (clearArrangement || clearLegacyCalendarType)
+          ? null
+          : (legacyCalendarType ?? this.legacyCalendarType),
     );
   }
 }

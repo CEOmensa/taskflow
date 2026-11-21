@@ -8,29 +8,26 @@ import '../../../../design_system/components/status_tag.dart';
 import '../../../../design_system/spacing.dart';
 import '../../../../design_system/typography.dart';
 import '../../../../navigation/navigation_config.dart';
+import '../../../../shared/data/arrangement_store.dart';
+import '../../../../shared/models/arrangement.dart';
 import '../../../../shared/models/calendar_event.dart';
-import '../../../../shared/models/task_item.dart';
-import '../../../tasks/data/demo_task_store.dart';
 
 /// 事件详情面板（日历与概览共用同一份）。
 ///
-/// 为什么抽出来：概览页的「今日学习安排」和日历的「事件列表」点开的是同一件事，
-/// 两处各写一个面板，迟早出现「这边有查看任务、那边没有」。
+/// B4 起它不再只服务任务：日历上的事件与清单里的安排**是同一条记录**，
+/// 三类都能在这里查看、标记完成，并跳进统一的安排详情页。
 ///
-/// 面板里有四个动作，对应验收清单 4.2「今日学习安排」的四条要求：
-/// 1. **查看关联任务** —— 任务派生的事件才有，直接进任务详情；
-/// 2. **启动专注** —— 项目一没有计时器，明确标注「后续版本」，不假装在计时；
-/// 3. **标记执行结果** —— 任务事件真的会改 [DemoTaskStore]（勾完成 / 取消）；
-///    考试与个人安排不是待办，不给这个按钮，也不解释成「已完成」；
-/// 4. **查看原文备注** —— 备注与地点都在面板里，不用再点一次。
+/// 定位记录的方式是 `sourceTaskId ?? id`：
+/// - 任务派生事件的 id 形如 `task-<安排id>`，而 `sourceTaskId` 就是原 id；
+/// - 考试 / 个人安排的 id 本身就是记录 id。
 Future<void> showEventDetailSheet(
   BuildContext context,
   CalendarEvent event,
 ) {
   final AppPalette palette = context.palette;
-  final TaskItem? task = event.sourceTaskId == null
-      ? null
-      : DemoTaskStore.instance.byId(event.sourceTaskId!);
+  final Arrangement? arrangement =
+      ArrangementStore.instance.byId(event.sourceTaskId ?? event.id);
+  final bool actionable = arrangement != null && arrangement.isActive;
 
   return AppBottomSheet.show<void>(
     context,
@@ -67,63 +64,63 @@ Future<void> showEventDetailSheet(
         ),
         const SizedBox(height: AppSpacing.l),
 
-        // ① 查看关联任务（只有任务派生的事件才有）
-        if (task != null) ...<Widget>[
+        if (actionable) ...<Widget>[
+          // ① 查看关联安排：三类都有同一个详情页
           OutlinedButton.icon(
             onPressed: () {
               Navigator.of(context).maybePop();
               Navigator.of(context).pushNamed(
-                AppRoutes.taskDetail,
-                arguments: TaskDetailArgs(task: task),
+                AppRoutes.arrangementDetail,
+                arguments: ArrangementDetailArgs(id: arrangement.id),
               );
             },
             icon: const Icon(Icons.open_in_new_rounded, size: 17),
-            label: const Text('查看关联任务'),
+            label: const Text('查看关联安排'),
           ),
           const SizedBox(height: AppSpacing.s),
-        ],
 
-        // ② 标记执行结果：只有任务能勾，且真的写回演示数据
-        if (task != null)
+          // ② 标记完成／取消完成：三类都能勾
           OutlinedButton.icon(
             onPressed: () {
-              DemoTaskStore.instance.toggle(task.id);
+              ArrangementStore.instance.toggle(arrangement.id);
               Navigator.of(context).maybePop();
               AppFeedback.message(
                 context,
-                task.isCompleted ? '已取消完成' : '已标记完成（演示数据）',
+                arrangement.isCompleted ? '已恢复为待完成' : '已标记完成（演示数据）',
               );
             },
             icon: Icon(
-              task.isCompleted
+              arrangement.isCompleted
                   ? Icons.undo_rounded
                   : Icons.check_circle_outline_rounded,
               size: 17,
             ),
-            label: Text(task.isCompleted ? '取消完成' : '标记完成'),
+            label: Text(arrangement.isCompleted ? '取消完成' : '标记完成'),
           ),
 
-        // ③ 启动专注：没有计时器，如实说没有
-        if (task != null) ...<Widget>[
-          const SizedBox(height: AppSpacing.s),
-          OutlinedButton.icon(
-            onPressed: () => AppFeedback.comingSoon(
-              context,
-              feature: '专注计时',
+          // ③ 启动专注：没有计时器，如实说没有。只给任务——考试与个人安排
+          // 不是「坐下来做两小时」的东西，摆一个计时器按钮只会误导。
+          if (event.type == EventType.task) ...<Widget>[
+            const SizedBox(height: AppSpacing.s),
+            OutlinedButton.icon(
+              onPressed: () => AppFeedback.comingSoon(
+                context,
+                feature: '专注计时',
+              ),
+              icon: const Icon(Icons.timer_outlined, size: 17),
+              label: const Text('启动专注（后续版本）'),
             ),
-            icon: const Icon(Icons.timer_outlined, size: 17),
-            label: const Text('启动专注（后续版本）'),
+          ],
+        ] else
+          Text(
+            // 事件还在、安排没了：说明白，不假装它还活着。
+            '这条安排已经不在清单里了（可能被删除了）。返回日历可以看到最新状态。',
+            style: AppTypography.body(context).copyWith(color: palette.textSecondary),
           ),
-        ],
 
         const SizedBox(height: AppSpacing.m),
         Text(
-          // 考试与个人安排没有「执行结果」这个概念：到点去考、到点去开会，
-          // 没有「完成」可言。所以这里只说清楚它们为什么没有那些按钮。
-          task == null
-              ? '${AppStrings.demoOnly}「${event.type.label}」不是待办，'
-                  '因此没有「标记完成」——它只需要你按时到场。'
-              : AppStrings.demoOnly,
+          AppStrings.demoOnly,
           style: AppTypography.caption(context).copyWith(color: palette.textHint),
         ),
       ],

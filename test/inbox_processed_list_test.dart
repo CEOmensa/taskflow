@@ -104,7 +104,7 @@ void main() {
     await tester.tap(find.widgetWithText(PrimaryButton, '查看关联安排'));
     await tester.pumpAndSettle();
 
-    expect(find.text('任务详情'), findsOneWidget);
+    expect(find.text('安排详情'), findsOneWidget);
     expect(find.text('高数作业要交'), findsWidgets);
   });
 

@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../../core/utils/app_clock.dart';
 import '../../../design_system/colors.dart';
 import '../../../design_system/spacing.dart';
+import '../../../shared/data/arrangement_store.dart';
+import '../../../shared/models/arrangement.dart';
 import '../../../shared/models/calendar_event.dart';
 import '../../../shared/models/task_item.dart';
 import '../../calendar/data/demo_calendar_store.dart';
@@ -69,12 +71,17 @@ class QuickAddFab extends StatelessWidget {
 /// 抽成顶层函数是因为入口不止一个：右下角 FAB、概览页的「快捷操作」宫格
 /// 都要开同一个面板。各写一份必然长歪，最后变成两个面板行为不一致。
 ///
-/// 三类结果的归宿不同，这是有意的：
-/// - **任务** → [DemoTaskStore]（进任务页、进概览进度环、也进日历）；
-/// - **考试 / 个人安排** → [DemoCalendarStore]（只进日历，**不进任务页**）。
+/// 三类结果的写入暂时各走各的适配器（两个适配器都在写中央 Store）：
+/// - **任务** → [DemoTaskStore]（B1 留下的任务投影）；
+/// - **考试 / 个人安排** → [DemoCalendarStore]（日历投影）。
 ///
-/// 考试不是待办：到了那天你要去考场，不需要「勾完成」。个人安排同理。
-/// 把它们塞进任务列表会让「待办」这个词失去意义。
+/// ⚠️ **V2.7 B4 起三类都会出现在清单里。** 清单页直接读中央
+/// `ArrangementStore` 的 active 安排，不再只认任务型——所以这段注释以前
+/// 写的「考试不进任务页」已经作废。考试进清单，只是它**不催你交东西**，
+/// 勾完成表示「考过了」。
+///
+/// 把两个适配器合并成一次 `createArrangement` 排到 B5 之后统一做：
+/// B4 已经动了清单页与详情页，再顺手改写入路径会把这次改动摊得太开。
 Future<bool> openQuickAdd(
   BuildContext context, {
   QuickAddKind kind = QuickAddKind.task,
@@ -212,8 +219,104 @@ Future<bool> openEditTask(BuildContext context, TaskItem task) async {
   return true;
 }
 
-void _addTask(String id, QuickAddResult result) {
-  DemoTaskStore.instance.add(
+/// 打开「编辑安排」面板，把结果写回中央 [ArrangementStore]（B4，三类通用）。
+///
+/// 与 [openEditTask] 的分工：
+/// - [openEditTask] 是任务详情页（`TaskDetailPage`）的旧入口，仍然吃 `TaskItem`；
+/// - 这个入口直接吃 [Arrangement]，**允许改类型**——清单里三类平权之后，
+///   把一场考试改成个人安排是正常操作，不该逼用户「删掉重建」。
+///
+/// 返回 `true` 表示确实保存了。清单页与详情页都订阅了中央 Store，不用手动刷新。
+Future<bool> openEditArrangement(
+  BuildContext context,
+  Arrangement arrangement,
+) async {
+  // 回数据源取最新值：调用方手里的可能是页面打开那一刻的副本。
+  final Arrangement? current = ArrangementStore.instance.byId(arrangement.id);
+  if (current == null || !current.isActive) {
+    if (context.mounted) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('这条安排已经不在清单里了，改动没有保存')),
+        );
+    }
+    return false;
+  }
+
+  final QuickAddResult? result = await QuickAddSheet.show(
+    context,
+    title: '编辑安排',
+    editingArrangement: current,
+  );
+  if (result == null || !context.mounted) {
+    return false;
+  }
+
+  final bool saved = ArrangementStore.instance.updateArrangement(
+    current.id,
+    type: _typeOf(result.kind),
+    title: result.title,
+    dueAt: result.dueAt,
+    dueHasTime: result.dueAt == null ? true : result.dueHasTime,
+    durationMinutes: result.durationMinutes,
+    note: result.note,
+  );
+  if (!saved) {
+    if (context.mounted) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('这条安排已经不在清单里了，改动没有保存')),
+        );
+    }
+    return false;
+  }
+
+  // 旧值是撤销的依据：类型也算在内，否则「把考试改成任务」撤销不回来。
+  final ArrangementType previousType =
+      current.arrangementType ?? _typeOf(result.kind);
+
+  final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger == null) {
+    return true;
+  }
+  messenger.hideCurrentSnackBar();
+  messenger.showSnackBar(
+    SnackBar(
+      content: Text('已保存「${result.title}」· 退出应用后不保存'),
+      duration: const Duration(seconds: 4),
+      // 带 action 的 SnackBar 默认 persist = true，不写这行会一直挂着。
+      persist: false,
+      action: SnackBarAction(
+        label: '撤销',
+        onPressed: () => ArrangementStore.instance.updateArrangement(
+          current.id,
+          type: previousType,
+          title: current.arrangementTitle ?? '',
+          dueAt: current.dueAt,
+          dueHasTime: current.dueHasTime,
+          durationMinutes: current.durationMinutes,
+          note: current.note,
+        ),
+      ),
+    ),
+  );
+  return true;
+}
+
+ArrangementType _typeOf(QuickAddKind kind) {
+  switch (kind) {
+    case QuickAddKind.task:
+      return ArrangementType.task;
+    case QuickAddKind.exam:
+      return ArrangementType.exam;
+    case QuickAddKind.personal:
+      return ArrangementType.personal;
+  }
+}
+
+void _addTask(String id, QuickAddResult result) {  DemoTaskStore.instance.add(
     TaskItem(
       id: id,
       title: result.title,

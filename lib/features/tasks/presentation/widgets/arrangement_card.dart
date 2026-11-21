@@ -1,0 +1,215 @@
+import 'package:flutter/material.dart';
+
+import '../../../../design_system/colors.dart';
+import '../../../../design_system/components/app_card.dart';
+import '../../../../design_system/components/check_circle.dart';
+import '../../../../design_system/components/message_origin_view.dart';
+import '../../../../design_system/components/status_tag.dart';
+import '../../../../design_system/components/swipe_confirm_card.dart';
+import '../../../../design_system/radius.dart';
+import '../../../../design_system/spacing.dart';
+import '../../../../design_system/typography.dart';
+import '../../../../shared/models/arrangement.dart';
+import '../arrangement_presentation.dart';
+
+/// 清单卡片（B4 起清单页用这张，不再吃 `TaskItem`）。
+///
+/// ## 为什么另起一张而不是改 `TaskCard`
+///
+/// 概览页的「今日待办」、日历的任务详情仍在用 [TaskCard]，而 B4 的边界是
+/// **只改清单页**；概览要到 B5 才统一。现在硬把 `TaskCard` 的入参换成
+/// [Arrangement]，等于顺手改了概览的行为与测试。两张卡片共用同一套设计
+/// 组件（[CheckCircle] / [StatusTag] / [SwipeConfirmCard] / [MessageOriginLine]），
+/// 差异只在「多一行类型标签」，B5 合并时不会长出第二套视觉语言。
+///
+/// ## 三类在这张卡片上怎么表现
+///
+/// - **标签**：类型标签永远显示（考试 / 任务 / 个人安排）——用户在清单里
+///   必须一眼分清「这件事要不要去考场」；类型缺失时**不补**「个人安排」，
+///   那一行直接不出现。
+/// - **时间**：任务说「截止 …」，考试与个人安排说「…」（它们是被占住的
+///   一段，没有截止语义）。
+/// - **完成**：三类都能勾。考试勾完表示「考过了」，个人安排表示「办完了」。
+/// - **来源**：来自消息的安排显示来源四件套中的可用字段，手动安排不显示。
+class ArrangementCard extends StatelessWidget {
+  const ArrangementCard({
+    super.key,
+    required this.arrangement,
+    required this.now,
+    this.onTap,
+    this.onToggle,
+    this.onConfirmDelete,
+    this.onDismissed,
+  });
+
+  final Arrangement arrangement;
+  final DateTime now;
+  final VoidCallback? onTap;
+  final VoidCallback? onToggle;
+
+  /// 左滑越过触发位时询问是否删除；返回 true 才继续滑出并移除。
+  final Future<bool> Function()? onConfirmDelete;
+
+  /// 确认删除、滑出动画播完后调用。
+  final VoidCallback? onDismissed;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppPalette palette = context.palette;
+    final ArrangementStatus status = arrangementStatusOf(arrangement, now);
+    final bool completed = status == ArrangementStatus.completed;
+    final bool overdue = status == ArrangementStatus.overdue;
+    final ArrangementType? type = arrangement.arrangementType;
+    final String? duration = arrangementDurationLabel(arrangement.durationMinutes);
+    // 任务说「预计」，考试与个人安排说「时长」：前者是估个工时，
+    // 后者是被占住的一段，说「预计」会让用户以为可以伸缩。
+    final String? durationText = duration == null
+        ? null
+        : (type == ArrangementType.task ? '预计 $duration' : '时长 $duration');
+
+    final Widget card = IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          // 勾选：48dp 触控区包住 24dp 圆环（WCAG 2.5.5）。
+          SizedBox(
+            width: 48,
+            height: 48,
+            child: Semantics(
+              button: true,
+              checked: completed,
+              label: completed ? '标记为未完成' : '标记为已完成',
+              child: InkResponse(
+                onTap: onToggle,
+                radius: 24,
+                child: Center(
+                  child: CheckCircle(
+                    checked: completed,
+                    color: palette.successInk,
+                    checkColor: palette.surface,
+                    borderColor: palette.divider,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: AppSpacing.s),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    arrangement.displayTitle,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.cardTitle(context).copyWith(
+                      decoration: completed
+                          ? TextDecoration.lineThrough
+                          : TextDecoration.none,
+                      color:
+                          completed ? palette.textHint : palette.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.s),
+                  Wrap(
+                    spacing: AppSpacing.s,
+                    runSpacing: AppSpacing.xs,
+                    children: <Widget>[
+                      if (type != null)
+                        StatusTag(
+                          label: type.label,
+                          tone: arrangementTypeTone(type),
+                        ),
+                      StatusTag(
+                        label: arrangementStatusLabel(arrangement, status),
+                        tone: arrangementStatusTone(status),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.s),
+                  Row(
+                    children: <Widget>[
+                      Icon(
+                        arrangement.dueAt != null
+                            ? Icons.schedule_rounded
+                            : Icons.event_busy_outlined,
+                        size: 14,
+                        color: overdue ? palette.dangerInk : palette.textHint,
+                      ),
+                      const SizedBox(width: 5),
+                      Expanded(
+                        child: Text(
+                          <String>[
+                            arrangementTimeLabel(arrangement, now),
+                            if (durationText != null) durationText,
+                          ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.caption(context).copyWith(
+                            color: overdue
+                                ? palette.dangerInk
+                                : palette.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  // 手动安排没有来源：这一行整块不出现，不写「来源未知」。
+                  if (arrangement.origin != null) ...<Widget>[
+                    const SizedBox(height: 4),
+                    MessageOriginLine(
+                      origin: arrangement.origin!,
+                      icon: Icons.forum_outlined,
+                      maxLines: 1,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final Widget cardBody = AppCard(
+      onTap: onTap,
+      padding: const EdgeInsets.all(AppSpacing.cardPadding),
+      child: card,
+    );
+
+    if (onDismissed == null || onConfirmDelete == null) {
+      return cardBody;
+    }
+
+    return SwipeConfirmCard(
+      key: ValueKey<String>(arrangement.id),
+      onConfirmEnd: onConfirmDelete,
+      onDismissed: onDismissed,
+      endBackground: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: AppSpacing.xl),
+        margin: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+        decoration: BoxDecoration(
+          color: palette.danger,
+          borderRadius: AppRadius.cardBorder,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(Icons.delete_outline_rounded, color: palette.onBrand),
+            const SizedBox(width: AppSpacing.s),
+            Text(
+              '删除',
+              style: AppTypography.bodyStrong(context)
+                  .copyWith(color: palette.onBrand, fontSize: 13),
+            ),
+          ],
+        ),
+      ),
+      child: cardBody,
+    );
+  }
+}

@@ -57,12 +57,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(card);
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsOneWidget);
+    expect(find.text('安排详情'), findsOneWidget);
   }
 
-  /// 点详情页的「编辑任务」，等面板出来。
+  /// 点详情页的「编辑安排」，等面板出来。
   Future<void> openEditSheet(WidgetTester tester) async {
-    final Finder entry = find.text('编辑任务');
+    final Finder entry = find.text('编辑安排');
     expect(entry, findsOneWidget, reason: '详情页必须有可用的编辑入口');
     // 详情页内容比 800×600 的测试画布高，按钮在折叠线以下，先滚到可见。
     await tester.ensureVisible(entry);
@@ -106,17 +106,17 @@ void main() {
       .descendant(of: find.byType(QuickAddSheet), matching: find.byType(TextField))
       .last;
 
-  testWidgets('打开编辑：原值全部带出来，且不显示「识别」与「类型」',
+  testWidgets('打开编辑：原值全部带出来，不给「识别」但可以改类型',
       (WidgetTester tester) async {
     await openTaskDetail(tester, '高等数学第 3 章习题');
     await openEditSheet(tester);
 
     // 标题在面板的 header 里（不在 QuickAddSheet 子树内），
-    // 详情页背后那个「编辑任务」按钮是同名文字，所以按面板祖先限定。
+    // 详情页背后那个「编辑安排」按钮是同名文字，所以按面板祖先限定。
     expect(
       find.descendant(
         of: find.byType(AppBottomSheet),
-        matching: find.text('编辑任务'),
+        matching: find.text('编辑安排'),
       ),
       findsOneWidget,
       reason: '面板标题要说清在做什么',
@@ -138,10 +138,13 @@ void main() {
     // 原任务没有预计耗时，面板不能擅自给它选一个 60 分钟。
     expect(sheetContaining('未设置预计耗时'), findsOneWidget);
 
-    // 编辑时不提供「识别」与「类型」：前者会用一句话覆盖已填字段，
-    // 后者是「新建成什么」的选择，编辑已有任务时没有意义。
+    // 编辑安排时**保留「类型」三选一**：B4 起三类平权，把任务改成考试
+    // 是正常操作，不该逼用户删掉重建。
+    expect(sheetText('类型'), findsOneWidget);
+    expect(sheetText('考试'), findsOneWidget);
+    expect(sheetText('个人安排'), findsOneWidget);
+    // 但「识别」仍然不给：一句话重跑会覆盖用户已经改好的字段。
     expect(sheetText('识别'), findsNothing);
-    expect(sheetText('类型'), findsNothing);
     expect(sheetText('加入任务列表'), findsNothing);
     expect(sheetText('保存修改'), findsOneWidget);
   });

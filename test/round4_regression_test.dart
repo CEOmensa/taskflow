@@ -4,8 +4,9 @@ import 'package:taskflow/app/app.dart';
 import 'package:taskflow/app/app_config.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
-import 'package:taskflow/design_system/components/task_card.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
+import 'package:taskflow/features/tasks/presentation/widgets/arrangement_card.dart';
+import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'support/workbench_nav.dart';
 
 /// 第四轮验收整改的回归测试。对应评审提出的三个问题：
@@ -53,6 +54,14 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   }
 
+  /// 清单页副标题的计数文案（B4 起三类混排，总数不再是固定的 9）。
+  String totalLabel() {
+    final int n = ArrangementStore.instance.arrangements
+        .where((a) => !a.isAiSuggested)
+        .length;
+    return '共 $n 项 · 演示数据';
+  }
+
   testWidgets('应用跨过午夜后，用户添加的任务与勾选状态都还在',
       (WidgetTester tester) async {
     DateTime fake = DateTime(2026, 11, 15, 23, 50);
@@ -61,20 +70,20 @@ void main() {
     await tester.pumpAndSettle();
     await openTab(tester, Icons.assignment_outlined);
 
-    expect(find.text('共 9 项 · 演示数据'), findsOneWidget);
+    expect(find.text(totalLabel()), findsOneWidget);
 
     // 用户在睡前加一条只存在于内存的演示任务
     await tester.enterText(find.byType(TextFormField), '睡前记的一笔');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('共 10 项 · 演示数据'), findsOneWidget);
+    expect(find.text(totalLabel()), findsOneWidget);
     await flushSnackBar(tester);
 
     // 再把一条今天的任务勾掉
     final Finder target = find.ancestor(
       of: find.text('英语四级词汇 List 5'),
-      matching: find.byType(TaskCard),
+      matching: find.byType(ArrangementCard),
     );
     await tester.ensureVisible(target);
     await tester.pumpAndSettle();
@@ -91,7 +100,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // 关键断言：用户的东西一件都不能少
-    expect(find.text('共 10 项 · 演示数据'), findsOneWidget,
+    expect(find.text(totalLabel()), findsOneWidget,
         reason: '跨天不应该重新播种整份列表');
     expect(find.text('睡前记的一笔'), findsOneWidget,
         reason: '用户添加的任务必须保留');
@@ -116,38 +125,38 @@ void main() {
 
     final Finder card = find.ancestor(
       of: find.text('高等数学第 3 章习题'),
-      matching: find.byType(TaskCard),
+      matching: find.byType(ArrangementCard),
     );
     await tester.ensureVisible(card);
     await tester.pumpAndSettle();
     await tester.tap(card);
     await tester.pumpAndSettle();
 
-    expect(find.text('任务详情'), findsOneWidget);
+    expect(find.text('安排详情'), findsOneWidget);
     // 旧文案「演示模式下不会真的删除数据」必须消失
     expect(find.textContaining('不会真的删除'), findsNothing);
 
-    await tester.ensureVisible(find.text('删除任务'));
+    await tester.ensureVisible(find.text('删除安排'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('删除任务'));
+    await tester.tap(find.text('删除安排'));
     await tester.pumpAndSettle();
 
     // 确认弹窗
-    expect(find.text('删除任务？'), findsOneWidget);
+    expect(find.text('删除安排？'), findsOneWidget);
     await tester.tap(find.text('删除'));
     await tester.pumpAndSettle();
 
     // 已经回到列表，而且这条真的没了
-    expect(find.text('任务详情'), findsNothing);
+    expect(find.text('安排详情'), findsNothing);
     expect(find.text('高等数学第 3 章习题'), findsNothing);
-    expect(find.text('共 8 项 · 演示数据'), findsOneWidget);
+    expect(find.text(totalLabel()), findsOneWidget);
     expect(find.textContaining('已删除「高等数学第 3 章习题」'), findsOneWidget);
 
     // 撤销路径与左滑删除完全一致
     await tester.tap(find.byType(SnackBarAction));
     await tester.pumpAndSettle();
     expect(find.text('高等数学第 3 章习题'), findsOneWidget);
-    expect(find.text('共 9 项 · 演示数据'), findsOneWidget);
+    expect(find.text(totalLabel()), findsOneWidget);
     await flushSnackBar(tester);
   });
 

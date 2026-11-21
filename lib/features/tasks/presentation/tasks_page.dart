@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_strings.dart';
-import '../../../core/utils/app_clock.dart';
 import '../../../core/utils/date_utils.dart';
 import '../../../core/utils/today_aware.dart';
 import '../../../design_system/colors.dart';
@@ -16,15 +15,20 @@ import '../../../design_system/components/confirm_dialog.dart';
 import '../../../design_system/components/filter_chip.dart';
 import '../../../design_system/components/state_views.dart';
 import '../../../design_system/components/status_tag.dart';
-import '../../../design_system/components/task_card.dart';
 import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
 import '../../../navigation/navigation_config.dart';
-import '../../../shared/models/task_item.dart';
+import '../../../shared/data/arrangement_store.dart';
+import '../../../shared/models/arrangement.dart';
 import '../../quick_add/presentation/quick_add_fab.dart';
-import '../data/demo_task_store.dart';
+import 'arrangement_presentation.dart';
+import 'widgets/arrangement_card.dart';
 
-/// 任务筛选维度。
+/// 清单筛选维度。
+///
+/// 这五个筛选项对三类安排**都成立**：考试也能「已完成」（考过了），
+/// 个人安排也能「已逾期」（约好的事时间过了）。所以 B4 没有按类型再加
+/// 一排筛选，那会让「今天要做什么」被拆成三个互不相看的抽屉。
 enum TaskFilter {
   all('全部'),
   today('今日'),
@@ -37,7 +41,7 @@ enum TaskFilter {
   final String label;
 }
 
-/// 任务列表的四个分组，顺序即渲染顺序。
+/// 清单的四个时间分组，顺序即渲染顺序。
 ///
 /// 抽成枚举是为了让「勾选后卡片原来在哪一组」这件事能被记录下来：
 /// 卡片收起的那几百毫秒里，它必须还待在**原分组**里，否则用户看到的是
@@ -52,8 +56,7 @@ enum _TaskGroup {
 
   /// 组头文字。
   ///
-  /// 拆成五组（原先是「接下来」一组）是验收清单 4.3 的明确要求：
-  /// 「已逾期 / 今日 / 即将到期 / 未来 / 无截止时间」。
+  /// 五组来自验收清单 4.3：「已逾期 / 今日 / 即将到期 / 未来 / 无截止时间」。
   /// 原来的「接下来」把「明天交」和「下个月再看」放在一起，
   /// 用户扫一遍分不出哪件事真的急。
   String get label => switch (this) {
@@ -66,22 +69,23 @@ enum _TaskGroup {
       };
 }
 
-/// 列表排序方式。
+/// 清单页（V2.7 B4 起直接读 [ArrangementStore]）。
 ///
-/// V2.5 删除了「按优先级」（优先级已从界面退役），只剩「按截止时间」一种，
-/// 而它本来就是默认规则——一个点了不会改变任何东西的按钮不如不要，
-/// 因此排序整行一并删除。组内规则固定写在 [_TasksPageState._compare]。
-
-/// 任务页。
+/// ## 数据源换了什么
 ///
-/// 项目一不接入真实任务数据库，但以下交互是**真的**：
+/// 以前读 `DemoTaskStore.items`，那只是「类型 = 任务」的投影——考试与
+/// 个人安排在日历里、在清单里没有。B4 起直接读中央 Store 的
+/// [ArrangementStore.arrangements]（active 三类），所以：
+/// - 清单里能看见考试和个人安排；
+/// - 三类都能勾完成、看详情、编辑、删除；
+/// - 不再经过 `TaskItem` 这层投影，考试不会被硬塞进「作业」分类。
+///
+/// ## 仍然是真的交互
+///
 /// - 搜索：只筛选，不创建任何东西；
-/// - 快速添加：写入共享演示数据源，首页会同步看到；
-/// - 勾选：真正改变内存中的完成状态，并走「原地确认 → 收起 → 归入已完成」三段动效；
-/// - 左滑：滑到触发位弹确认，确认后从列表移除，3 秒内可撤销。
-///
-/// 数据来自 [DemoTaskStore]（全应用唯一一份演示任务），
-/// 因此首页的「今日待办」和概览统计会跟着一起变。
+/// - 快速添加：写中央数据源，概览与日历同步；
+/// - 勾选：真正改完成状态，走「原地确认 → 收起 → 归入已完成」三段动效；
+/// - 左滑：滑到触发位弹确认，确认后从列表移除，提示条上可撤销。
 class TasksPage extends StatefulWidget {
   const TasksPage({super.key, this.embedded = false});
 
@@ -97,7 +101,7 @@ class TasksPage extends StatefulWidget {
 
 class _TasksPageState extends State<TasksPage>
     with TodayAwareMixin<TasksPage>, TickerProviderStateMixin {
-  final DemoTaskStore _store = DemoTaskStore.instance;
+  final ArrangementStore _store = ArrangementStore.instance;
   final TextEditingController _searchController = TextEditingController();
   final TextEditingController _quickAddController = TextEditingController();
   final FocusNode _quickAddFocus = FocusNode();
@@ -106,7 +110,7 @@ class _TasksPageState extends State<TasksPage>
   TaskFilter _filter = TaskFilter.all;
   bool _searching = false;
 
-  /// 勾选后「原地停留」的卡片。key 是任务 id。
+  /// 勾选后「原地停留」的卡片。key 是安排 id。
   ///
   /// 为什么要有这个东西：勾选会立刻改数据源，而分组是从数据源算出来的，
   /// 于是卡片会在**同一帧**里跳到「已完成」——用户根本来不及看见自己点中了。
@@ -129,12 +133,19 @@ class _TasksPageState extends State<TasksPage>
   /// 落进新分组时的展开时长。
   static const Duration _entranceDuration = Duration(milliseconds: 200);
 
-  List<TaskItem> get _tasks => _store.items;
+  /// 清单里的安排：active 的三类，**去掉还没被确认的 AI 建议**。
+  ///
+  /// 日历上那些虚线事件（`isAiSuggested`）是模型提的建议，用户还没点
+  /// 「确认加入」。把它们塞进清单等于替用户把建议当成了待办——而且
+  /// AI 与清单怎么协作是 B7 的题目，B4 不提前定这件事。
+  List<Arrangement> get _items => _store.arrangements
+      .where((Arrangement a) => !a.isAiSuggested)
+      .toList(growable: false);
 
   @override
   void initState() {
     super.initState();
-    // 首页/其他页面改了演示数据时，这里也要跟着重建。
+    // 消息页、详情页、日历改了数据时，这里也要跟着重建。
     _store.addListener(_onStoreChanged);
   }
 
@@ -166,7 +177,7 @@ class _TasksPageState extends State<TasksPage>
 
   /// 数据源被别处改动（详情页勾选、删除、撤销）时，把对不上的「停留卡片」丢掉。
   ///
-  /// 不清理会怎样：详情页把已经勾过的任务改回未完成，列表里那张停留卡还停在
+  /// 不清理会怎样：详情页把已经勾过的安排改回未完成，列表里那张停留卡还停在
   /// 「已完成」样式上，几百毫秒后才收起来——中间这段时间界面在说假话。
   void _reconcileHeld() {
     if (_held.isEmpty) {
@@ -174,8 +185,10 @@ class _TasksPageState extends State<TasksPage>
     }
     final List<String> stale = <String>[];
     _held.forEach((String id, _HeldCompletion entry) {
-      final TaskItem? current = _store.byId(id);
-      if (current == null || current.isCompleted != entry.task.isCompleted) {
+      final Arrangement? current = _store.byId(id);
+      if (current == null ||
+          !current.isActive ||
+          current.isCompleted != entry.item.isCompleted) {
         stale.add(id);
       }
     });
@@ -194,25 +207,28 @@ class _TasksPageState extends State<TasksPage>
     WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
   }
 
-  bool _matches(TaskItem task) {
-    final TaskStatus status = task.status(now);
+  bool _matches(Arrangement a) {
+    final ArrangementStatus status = arrangementStatusOf(a, now);
     switch (_filter) {
       case TaskFilter.all:
         break;
       case TaskFilter.today:
-        if (!task.isToday(now) || status == TaskStatus.completed) {
+        final DateTime? due = a.dueAt;
+        if (due == null ||
+            !AppDateUtils.isSameDay(due, now) ||
+            status == ArrangementStatus.completed) {
           return false;
         }
       case TaskFilter.pending:
-        if (status != TaskStatus.pending) {
+        if (status != ArrangementStatus.pending) {
           return false;
         }
       case TaskFilter.completed:
-        if (status != TaskStatus.completed) {
+        if (status != ArrangementStatus.completed) {
           return false;
         }
       case TaskFilter.overdue:
-        if (status != TaskStatus.overdue) {
+        if (status != ArrangementStatus.overdue) {
           return false;
         }
     }
@@ -220,25 +236,36 @@ class _TasksPageState extends State<TasksPage>
     if (q.isEmpty) {
       return true;
     }
-    // 搜索范围只有名称与备注：分类已从界面退役，界面上看不见的东西
-    // 不应该还能被搜到——那样用户会以为哪里藏着一个分类筛选。
-    return '${task.title} ${task.note}'
-        .toLowerCase()
-        .contains(q);
+    // 搜索范围：名称、备注、原文、来源四件套。
+    // 「这条是谁发的」是用户真实会用的检索线索，只搜名称会让他以为
+    // 消息转过来的安排不存在。
+    return <String>[
+      a.arrangementTitle ?? '',
+      a.messageSummary,
+      a.originalText,
+      a.note,
+      a.origin?.app?.label ?? '',
+      a.origin?.type?.label ?? '',
+      a.origin?.groupName ?? '',
+      a.origin?.sender ?? '',
+    ].join(' ').toLowerCase().contains(q);
   }
 
-  void _openDetail(TaskItem task) {
+  void _openDetail(Arrangement arrangement) {
     Navigator.of(context).pushNamed(
-      AppRoutes.taskDetail,
-      arguments: TaskDetailArgs(task: task),
+      AppRoutes.arrangementDetail,
+      arguments: ArrangementDetailArgs(id: arrangement.id),
     );
   }
 
-  /// 快速添加：只在内存里加一条演示任务，不写数据库。
+  /// 快速添加：只在内存里加一条任务，不写数据库。
   ///
   /// **不设置截止时间**：用户只输入了名称，我们没有任何理由替他编一个
-  /// 「一小时后」出来。这类任务会显示「未设置截止时间」，
-  /// 也不会被判成逾期（见 [TaskItem.dueAt] 的说明）。
+  /// 「一小时后」出来。这类安排会显示「未设置截止时间」，
+  /// 也不会被判成逾期。
+  ///
+  /// 快速路径固定建「任务」：输入框上写的就是「任务名称」。要建考试或
+  /// 个人安排走下面的「添加任务 · 设置时间等」，那里有三类选择。
   void _quickAdd() {
     final String text = _quickAddController.text.trim();
     if (text.isEmpty) {
@@ -246,20 +273,13 @@ class _TasksPageState extends State<TasksPage>
       AppFeedback.message(context, '先输入任务名称再添加');
       return;
     }
-    final TaskItem task = TaskItem(
-      id: 'demo-${AppClock.now().microsecondsSinceEpoch}',
+    final Arrangement created = _store.createArrangement(
+      type: ArrangementType.task,
       title: text,
-      // dueAt 留空 = 未设置截止时间。
-      // 分类不再让用户选，快捷路径一律归「个人计划」；这个值不会显示，
-      // 只是让底层字段有个确定值，不是「未知」。
-      category: TaskCategory.personal,
-      // 备注留空：这是「只填名称」的快捷路径，不塞系统文案占着备注位。
-      note: '',
     );
-    _store.add(task);
-    // 新任务加进来后若当前筛选/搜索看不到它，就一起清掉，
+    // 新安排加进来后若当前筛选/搜索看不到它，就一起清掉，
     // 保证「加了却看不见」这种事不会发生。
-    if (!_matches(task)) {
+    if (!_matches(created)) {
       setState(() {
         _filter = TaskFilter.all;
         _query = '';
@@ -276,8 +296,8 @@ class _TasksPageState extends State<TasksPage>
 
   /// 「添加任务」：打开全局统一快速添加面板，并带上输入栏里已经写好的名称。
   ///
-  /// 为什么复用 [openQuickAdd] 而不是另写一套表单：面板里已经有分类 / 截止 /
-  /// 优先级 / 耗时 / 备注，另建一套必然长出两套不一致的行为
+  /// 为什么复用 [openQuickAdd] 而不是另写一套表单：面板里已经有类型 / 截止 /
+  /// 耗时 / 备注，另建一套必然长出两套不一致的行为
   /// ——比如一处「只选日期 = 全天」，另一处补成 00:00。
   ///
   /// **取消时不清理输入栏**：用户写了名字、点开详细设置、发现要填的东西太多
@@ -288,15 +308,15 @@ class _TasksPageState extends State<TasksPage>
     final bool saved = await openQuickAdd(
       context,
       initialTitle: draft,
-      sheetTitle: '添加任务',
-      // 从「添加任务」进来就不问「这是任务吗」：省掉一行，主按钮回到首屏。
-      showKindSelector: false,
+      sheetTitle: '添加安排',
+      // 三类都能建，这一行不能省：从清单页进来的用户经常是要加考试。
+      showKindSelector: true,
     );
     if (!mounted || !saved) {
       return;
     }
-    // 面板里已经把这条任务写进共享数据源；这里只负责清空草稿、
-    // 并把可能挡住新任务的筛选条件撤掉（否则用户会以为没加成功）。
+    // 面板里已经把这条安排写进中央数据源；这里只负责清空草稿、
+    // 并把可能挡住它的筛选条件撤掉（否则用户会以为没加成功）。
     _quickAddController.clear();
     setState(() {
       _filter = TaskFilter.all;
@@ -308,31 +328,32 @@ class _TasksPageState extends State<TasksPage>
   /// 勾选 / 取消勾选：数据立即改，视图晚一步动。
   ///
   /// 三段节奏：
-  /// 1. 0ms：圆环弹一下（[TaskCard] 内部 200ms），卡片**留在原位**换成已完成样式；
+  /// 1. 0ms：圆环弹一下（[ArrangementCard] 内部 200ms），卡片留在原位换样式；
   /// 2. 600ms：高度压到 0 + 淡出，后面的卡片自然往上补位；
   /// 3. 840ms：落到「已完成」分组，200ms 展开淡入。
   ///
   /// 全程不碰滚动位置：用户在哪就在哪，不把他拽到列表底部。
-  void _toggle(TaskItem task) {
-    final _HeldCompletion? held = _held[task.id];
+  void _toggle(Arrangement arrangement) {
+    final _HeldCompletion? held = _held[arrangement.id];
     if (held != null) {
       // 停留期内再点一次 = 反悔，等同撤销；收起动画已经开始就忽略，
       // 避免半张卡片突然弹回来。
       if (held.timer != null) {
-        _cancelHeld(task.id, revert: true);
+        _cancelHeld(arrangement.id, revert: true);
       }
       return;
     }
 
-    final bool toCompleted = !task.isCompleted;
+    final bool toCompleted = !arrangement.isCompleted;
     // 记下切换前的落点，稍后把卡片放回同一位置。
-    final List<TaskItem> before = _tasks.where(_matches).toList(growable: false);
-    final _Anchor? anchor = _anchorOf(before, task.id);
+    final List<Arrangement> before =
+        _items.where(_matches).toList(growable: false);
+    final _Anchor? anchor = _anchorOf(before, arrangement.id);
 
     if (context.reduceMotion || anchor == null) {
       // 系统开了「减少动画」：跳过位移动效，但完成状态与文字反馈一样不少。
-      _store.toggle(task.id);
-      _showToggleSnack(task, toCompleted);
+      _store.toggle(arrangement.id);
+      _showToggleSnack(arrangement, toCompleted);
       return;
     }
 
@@ -342,25 +363,25 @@ class _TasksPageState extends State<TasksPage>
     );
     final _HeldCompletion entry = _HeldCompletion(
       // 用**切换后**的快照画卡片：停留期间它必须已经显示删除线与「已完成」。
-      task: task.copyWith(isCompleted: toCompleted),
+      item: arrangement.copyWith(isCompleted: toCompleted),
       group: anchor.group,
       index: anchor.index,
       nextId: anchor.nextId,
       collapse: collapse,
     );
 
-    setState(() => _held[task.id] = entry);
-    _store.toggle(task.id);
-    _showToggleSnack(task, toCompleted);
+    setState(() => _held[arrangement.id] = entry);
+    _store.toggle(arrangement.id);
+    _showToggleSnack(arrangement, toCompleted);
 
     entry.timer = Timer(_holdDuration, () {
-      if (!mounted || !identical(_held[task.id], entry)) {
+      if (!mounted || !identical(_held[arrangement.id], entry)) {
         return;
       }
       // 停留结束：从这里开始才允许「反悔按钮」失效，收起是不可逆的一小段。
       entry.timer = null;
       entry.collapse.forward().whenComplete(() {
-        if (!mounted || !identical(_held[task.id], entry)) {
+        if (!mounted || !identical(_held[arrangement.id], entry)) {
           return;
         }
         // 收起完成 → 交给新分组，并给它一段展开动画。
@@ -369,14 +390,14 @@ class _TasksPageState extends State<TasksPage>
           duration: _entranceDuration,
         );
         setState(() {
-          _held.remove(task.id);
-          _entering[task.id] = entrance;
+          _held.remove(arrangement.id);
+          _entering[arrangement.id] = entrance;
         });
         entrance.forward().whenComplete(() {
           if (!mounted) {
             return;
           }
-          setState(() => _entering.remove(task.id));
+          setState(() => _entering.remove(arrangement.id));
           _disposeAfterFrame(entrance);
         });
         _disposeAfterFrame(collapse);
@@ -384,13 +405,13 @@ class _TasksPageState extends State<TasksPage>
     });
   }
 
-  /// 撤销：把停留中的卡片直接取消，或把已经落进「已完成」的任务翻回去。
-  void _undoToggle(TaskItem task) {
-    if (_held.containsKey(task.id)) {
+  /// 撤销：把停留中的卡片直接取消，或把已经落进「已完成」的安排翻回去。
+  void _undoToggle(Arrangement arrangement) {
+    if (_held.containsKey(arrangement.id)) {
       // 还没走完动画：撤掉停留卡片 + 回滚数据，卡片原地复活，视觉上不跳。
-      _cancelHeld(task.id, revert: true);
+      _cancelHeld(arrangement.id, revert: true);
     } else {
-      _store.toggle(task.id);
+      _store.toggle(arrangement.id);
       AppFeedback.message(context, '已撤销 · 回到原来的分组');
     }
   }
@@ -411,7 +432,7 @@ class _TasksPageState extends State<TasksPage>
   }
 
   /// 勾选反馈：短句 + 4 秒内可撤销。
-  void _showToggleSnack(TaskItem task, bool completed) {
+  void _showToggleSnack(Arrangement arrangement, bool completed) {
     final ScaffoldMessengerState? messenger =
         ScaffoldMessenger.maybeOf(context);
     if (messenger == null) {
@@ -420,7 +441,7 @@ class _TasksPageState extends State<TasksPage>
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
-        content: Text(completed ? '任务已完成' : '已恢复为待完成'),
+        content: Text(completed ? '已标记完成' : '已恢复为待完成'),
         // 4 秒：够看清、够点「撤销」，又不至于挡着列表太久。
         duration: const Duration(seconds: 4),
         // ⚠️ 与删除撤销同一条坑：带 action 的 SnackBar 默认 `persist = true`，
@@ -428,7 +449,7 @@ class _TasksPageState extends State<TasksPage>
         persist: false,
         action: SnackBarAction(
           label: '撤销',
-          onPressed: () => _undoToggle(task),
+          onPressed: () => _undoToggle(arrangement),
         ),
       ),
     );
@@ -437,15 +458,18 @@ class _TasksPageState extends State<TasksPage>
   /// 左滑到触发位的二次确认。
   ///
   /// 返回 false 的三种情况都算取消：点「取消」、系统返回键、点弹窗外部。
-  /// 卡片由 [SwipeConfirmCard] 负责平滑滑回原位，这里只回答"删不删"。
-  ///
-  /// 文案按「任务」起草，不套用收集箱的「这条消息」——同一个动作在不同对象上
-  /// 说错名词比不说更让人困惑。
-  Future<bool> _confirmDelete(TaskItem task) async {
+  /// 卡片由 `SwipeConfirmCard` 自己平滑滑回原位，这里只回答"删不删"。
+  Future<bool> _confirmDelete(Arrangement arrangement) async {
+    final bool fromMessage = arrangement.hasMessage;
     final bool? confirmed = await ConfirmDialog.show(
       context,
-      title: '删除这条任务？',
-      message: '删除后将从任务列表移除。',
+      title: '删除这条安排？',
+      message: fromMessage
+          // 从消息转来的安排删掉后，原消息还在——这一点必须提前说，
+          // 否则用户会以为消息也没了，或者反过来以为安排还在。
+          ? '「${arrangement.displayTitle}」将从清单移除，原消息会保留并标注'
+              '「关联安排已删除」。'
+          : '「${arrangement.displayTitle}」将从清单移除。',
       footnote: '演示数据：只从当前列表移除，不会写入真实数据库。',
       confirmLabel: '删除',
       cancelLabel: '取消',
@@ -456,9 +480,14 @@ class _TasksPageState extends State<TasksPage>
   }
 
   /// 确认之后的真正删除：可撤销。
-  void _dismiss(TaskItem task) {
-    final int index = _store.removeById(task.id);
-    if (index < 0) {
+  ///
+  /// 用 [ArrangementStore.removeArrangementSnapshot] 而不是「先记 TaskItem
+  /// 再恢复」：考试与个人安排没有 `TaskItem` 形态，走那条路撤销回来会退化成
+  /// 任务型。快照里带着原样的类型、时间、来源和原文。
+  void _dismiss(Arrangement arrangement) {
+    final ({Arrangement snapshot, int index})? removed =
+        _store.removeArrangementSnapshot(arrangement.id);
+    if (removed == null) {
       return;
     }
     final ScaffoldMessengerState? messenger =
@@ -469,7 +498,7 @@ class _TasksPageState extends State<TasksPage>
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
-        content: Text('已删除「${task.title}」'),
+        content: Text('已删除「${arrangement.displayTitle}」'),
         // 3 秒：够看清、够点上「撤销」，又不至于挡着列表太久。
         duration: const Duration(seconds: 3),
         // ⚠️ 必须显式写 false：这个 Flutter 版本里 `SnackBar.persist`
@@ -478,9 +507,10 @@ class _TasksPageState extends State<TasksPage>
         persist: false,
         action: SnackBarAction(
           label: '撤销',
-          onPressed: () {
-            _store.restore(index, task);
-          },
+          onPressed: () => _store.restoreRemoved(
+            removed.snapshot,
+            index: removed.index,
+          ),
         ),
       ),
     );
@@ -499,8 +529,9 @@ class _TasksPageState extends State<TasksPage>
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
-    final List<TaskItem> all = _tasks;
-    final List<TaskItem> visible = all.where(_matches).toList(growable: false);
+    final List<Arrangement> all = _items;
+    final List<Arrangement> visible =
+        all.where(_matches).toList(growable: false);
     // 停留中的卡片已经不符合筛选条件（勾完就不再是「待完成」），但它还得
     // 留在屏幕上把动画播完，所以「空列表」要连它一起算。
     final bool showEmpty = visible.isEmpty && _held.isEmpty;
@@ -513,7 +544,7 @@ class _TasksPageState extends State<TasksPage>
             AppSearchField(
               controller: _searchController,
               autofocus: true,
-              hintText: '搜索任务名称或备注',
+              hintText: '搜索名称、备注、原文或来源',
               onChanged: (String value) => setState(() => _query = value),
               trailing: IconButton(
                 icon: Icon(Icons.close_rounded,
@@ -524,7 +555,7 @@ class _TasksPageState extends State<TasksPage>
             ),
             const SizedBox(height: AppSpacing.m),
           ],
-          // 第 12 节：通栏快速添加。这里只负责「新建」，不参与搜索。
+          // 第 12 节：通栏快速添加。这里只负责「新建任务」，不参与搜索。
           AppTextField(
             controller: _quickAddController,
             focusNode: _quickAddFocus,
@@ -539,12 +570,12 @@ class _TasksPageState extends State<TasksPage>
               onPressed: _quickAdd,
             ),
           ),
-          // 需求：除了「只填名称直接添加」，任务页还要有一个**看得见**的
+          // 需求：除了「只填名称直接添加」，清单页还要有一个**看得见**的
           // 详细入口。它打开的是全局统一的快速添加面板（同一个组件、同一套
-          // 截止时间语义），只是标题写成「添加任务」，并把输入栏里的名字带进去。
+          // 时间语义），只是标题写成「添加安排」，并把输入栏里的名字带进去。
           const SizedBox(height: AppSpacing.s),
           SecondaryButton(
-            label: '添加任务 · 设置截止时间等',
+            label: '添加安排 · 考试 / 任务 / 个人',
             icon: Icons.tune_rounded,
             onPressed: _openDetailedAdd,
           ),
@@ -552,10 +583,10 @@ class _TasksPageState extends State<TasksPage>
           Padding(
             padding: const EdgeInsets.only(left: 2),
             child: Text(
-              '回车 = 只记名称（显示「未设置截止时间」，不算逾期）；'
-              '点「添加任务」可以设截止日期、具体时间、耗时和备注。'
-              '演示模式：改动只存在内存（首页、日历会同步变化），退出应用后恢复初始数据；'
-              '一直开着跨过午夜不会清空。',
+              '回车 = 只记一条任务名称（显示「未设置截止时间」，不算逾期）；'
+              '点「添加安排」可以选考试 / 任务 / 个人安排，并设时间、耗时和备注。'
+              '清单里三类都会出现，卡片上标着类型。'
+              '演示模式：改动只存在内存（概览、日历会同步变化），退出应用后恢复初始数据。',
               style: AppTypography.caption(context),
             ),
           ),
@@ -575,9 +606,9 @@ class _TasksPageState extends State<TasksPage>
           if (showEmpty)
             EmptyState(
               icon: Icons.task_alt_rounded,
-              title: _query.isEmpty ? '没有符合条件的任务' : '没有找到「$_query」',
+              title: _query.isEmpty ? '没有符合条件的安排' : '没有找到「$_query」',
               message: _query.isEmpty
-                  ? '换个筛选条件，或在上方快速添加一条任务'
+                  ? '换个筛选条件，或在上方快速添加一条'
                   : '换个关键词试试，或清除筛选条件',
               actionLabel: '清除筛选条件',
               onAction: () => setState(() {
@@ -629,35 +660,37 @@ class _TasksPageState extends State<TasksPage>
     );
   }
 
-  /// 第 12 节：按时间分组——已逾期 / 今天 / 接下来；已完成单独成组，
-  /// 不再混进时间分组里（否则“今天”里躺着已完成任务会误导）。
+  /// 按时间分组——已逾期 / 今天 / 即将到期 / 未来 / 无截止时间；
+  /// 已完成单独成组，不再混进时间分组里（否则“今天”里躺着已完成安排会误导）。
   ///
-  /// 没有截止时间的任务归入「接下来」，不会被算成逾期。
+  /// 三类混排：考试、任务、个人安排按同一套时间桶归组，卡片上的类型标签
+  /// 负责区分。**不按类型分区**——「今天要做什么」被切成三个抽屉之后，
+  /// 用户还得自己把三张单子拼起来看。
   ///
-  /// 第 13 节：停留中的卡片按切换前的落点插回原分组，**不按当前状态重新分组**。
+  /// 停留中的卡片按切换前的落点插回原分组，**不按当前状态重新分组**。
   /// 否则勾完的那一帧它就被算进「已完成」，等于没做原地反馈。
-  Widget _buildGroupedList(BuildContext context, List<TaskItem> visible) {
+  Widget _buildGroupedList(BuildContext context, List<Arrangement> visible) {
     final AppPalette palette = context.palette;
-    final Map<_TaskGroup, List<TaskItem>> groups = _splitGroups(
-      visible.where((TaskItem t) => !_held.containsKey(t.id)),
+    final Map<_TaskGroup, List<Arrangement>> groups = _splitGroups(
+      visible.where((Arrangement a) => !_held.containsKey(a.id)),
     );
 
     // 按原来的下标排序后依次插回：同一分组里连点两张卡时，顺序不会颠倒。
     final List<_HeldCompletion> ghosts = _held.values.toList()
       ..sort((_HeldCompletion a, _HeldCompletion b) => a.index.compareTo(b.index));
     for (final _HeldCompletion ghost in ghosts) {
-      final List<TaskItem> bucket = groups[ghost.group]!;
+      final List<Arrangement> bucket = groups[ghost.group]!;
       // 用「原来跟在它后面的那张卡」定位，而不是用下标：
       // 期间若有别的卡片收起或被删掉，下标早就偏了。
       final int at = ghost.nextId == null
           ? bucket.length
-          : bucket.indexWhere((TaskItem t) => t.id == ghost.nextId);
-      bucket.insert(at < 0 ? bucket.length : at, ghost.task);
+          : bucket.indexWhere((Arrangement a) => a.id == ghost.nextId);
+      bucket.insert(at < 0 ? bucket.length : at, ghost.item);
     }
 
     final List<Widget> children = <Widget>[];
     for (final _TaskGroup group in _TaskGroup.values) {
-      final List<TaskItem> bucket = groups[group]!;
+      final List<Arrangement> bucket = groups[group]!;
       if (bucket.isEmpty) {
         continue;
       }
@@ -665,11 +698,15 @@ class _TasksPageState extends State<TasksPage>
         children.add(const SizedBox(height: AppSpacing.sectionGap));
       }
       children.add(
-        _groupHeader(context, _groupLabel(group), _groupColor(palette, group),
-            bucket.length),
+        _groupHeader(
+          context,
+          _groupLabel(group, bucket),
+          _groupColor(palette, group),
+          bucket.length,
+        ),
       );
-      for (final TaskItem task in bucket) {
-        children.add(_taskCard(context, task));
+      for (final Arrangement arrangement in bucket) {
+        children.add(_buildCard(context, arrangement));
       }
     }
 
@@ -679,56 +716,60 @@ class _TasksPageState extends State<TasksPage>
     );
   }
 
-  Map<_TaskGroup, List<TaskItem>> _splitGroups(Iterable<TaskItem> tasks) {
-    final Map<_TaskGroup, List<TaskItem>> groups = <_TaskGroup, List<TaskItem>>{
-      for (final _TaskGroup group in _TaskGroup.values) group: <TaskItem>[],
+  Map<_TaskGroup, List<Arrangement>> _splitGroups(Iterable<Arrangement> items) {
+    final Map<_TaskGroup, List<Arrangement>> groups =
+        <_TaskGroup, List<Arrangement>>{
+      for (final _TaskGroup group in _TaskGroup.values) group: <Arrangement>[],
     };
-    for (final TaskItem task in tasks) {
-      final TaskStatus status = task.status(now);
-      if (status == TaskStatus.completed) {
-        groups[_TaskGroup.completed]!.add(task);
+    for (final Arrangement a in items) {
+      final ArrangementStatus status = arrangementStatusOf(a, now);
+      if (status == ArrangementStatus.completed) {
+        groups[_TaskGroup.completed]!.add(a);
         continue;
       }
-      if (status == TaskStatus.overdue) {
-        groups[_TaskGroup.overdue]!.add(task);
+      if (status == ArrangementStatus.overdue) {
+        groups[_TaskGroup.overdue]!.add(a);
         continue;
       }
-      final DateTime? due = task.dueAt;
+      final DateTime? due = a.dueAt;
       if (due == null) {
-        // 没有截止时间的任务永远不会「逾期」，也不该混进「未来」——
+        // 没定时间的安排永远不会「过期」，也不该混进「未来」——
         // 它连"哪天做"都还没定。
-        groups[_TaskGroup.noDue]!.add(task);
+        groups[_TaskGroup.noDue]!.add(a);
         continue;
       }
-      if (task.isToday(now)) {
-        groups[_TaskGroup.today]!.add(task);
+      if (AppDateUtils.isSameDay(due, now)) {
+        groups[_TaskGroup.today]!.add(a);
         continue;
       }
-      final int days = AppDateUtils.daysUntil(now, due);
+      // ⚠️ 参数顺序是 (value, now)。B4 之前这里写反了（传的是 `now, due`），
+      // 得到的天数恒为负，「未来」分组永远是空的——所有远期安排都被塞进
+      // 「即将到期（3 天内）」。属于长期潜伏的显示错误，顺手修掉。
+      final int days = AppDateUtils.daysUntil(due, now);
       if (days <= 3) {
-        groups[_TaskGroup.soon]!.add(task);
+        groups[_TaskGroup.soon]!.add(a);
       } else {
-        groups[_TaskGroup.future]!.add(task);
+        groups[_TaskGroup.future]!.add(a);
       }
     }
-    // 组内排序：默认按截止时间，没有截止时间的排最后。
-    for (final List<TaskItem> bucket in groups.values) {
+    // 组内排序：默认按时间，没设时间的排最后。
+    for (final List<Arrangement> bucket in groups.values) {
       bucket.sort(_compare);
     }
     return groups;
   }
 
-  /// 组内排序：按截止时间升序，没有截止时间的排最后。
+  /// 组内排序：按时间升序，没设时间的排最后。
   ///
-  /// 没有截止时间的任务**永远排在后面**：它们没有"到点"的概念，
+  /// 没设时间的安排**永远排在后面**：它们没有"到点"的概念，
   /// 插在 08:00 和 09:00 之间会让用户以为它们是今天要做的。
-  /// 同一时刻按标题排，保证顺序稳定——否则新增一条任务就可能让
-  /// 两条同截止时间的卡片互换位置，看起来像列表在乱跳。
-  int _compare(TaskItem a, TaskItem b) {
+  /// 同一时刻按标题排，保证顺序稳定——否则新增一条就可能让两条同时间的
+  /// 卡片互换位置，看起来像列表在乱跳。
+  int _compare(Arrangement a, Arrangement b) {
     final DateTime? da = a.dueAt;
     final DateTime? db = b.dueAt;
     if (da == null && db == null) {
-      return a.title.compareTo(b.title);
+      return a.displayTitle.compareTo(b.displayTitle);
     }
     if (da == null) {
       return 1;
@@ -737,15 +778,15 @@ class _TasksPageState extends State<TasksPage>
       return -1;
     }
     final int byDue = da.compareTo(db);
-    return byDue != 0 ? byDue : a.title.compareTo(b.title);
+    return byDue != 0 ? byDue : a.displayTitle.compareTo(b.displayTitle);
   }
 
-  /// 找出某个任务在分组里的落点（哪一组、第几个、后面跟着谁）。
-  _Anchor? _anchorOf(List<TaskItem> tasks, String id) {
-    final Map<_TaskGroup, List<TaskItem>> groups = _splitGroups(tasks);
+  /// 找出某条安排分组里的落点（哪一组、第几个、后面跟着谁）。
+  _Anchor? _anchorOf(List<Arrangement> items, String id) {
+    final Map<_TaskGroup, List<Arrangement>> groups = _splitGroups(items);
     for (final _TaskGroup group in _TaskGroup.values) {
-      final List<TaskItem> bucket = groups[group]!;
-      final int index = bucket.indexWhere((TaskItem t) => t.id == id);
+      final List<Arrangement> bucket = groups[group]!;
+      final int index = bucket.indexWhere((Arrangement a) => a.id == id);
       if (index >= 0) {
         return _Anchor(
           group: group,
@@ -757,7 +798,17 @@ class _TasksPageState extends State<TasksPage>
     return null;
   }
 
-  String _groupLabel(_TaskGroup group) => group.label;
+  /// 组头文字。
+  ///
+  /// 「已逾期」这一组里如果全是考试 / 个人安排，改说「已过期」：
+  /// 一场考完的考试不是「逾期没交」，措辞要对得上卡片上的状态标签。
+  String _groupLabel(_TaskGroup group, List<Arrangement> bucket) {
+    if (group == _TaskGroup.overdue &&
+        bucket.every((Arrangement a) => a.arrangementType != ArrangementType.task)) {
+      return '已过期';
+    }
+    return group.label;
+  }
 
   Color _groupColor(AppPalette palette, _TaskGroup group) {
     switch (group) {
@@ -800,17 +851,17 @@ class _TasksPageState extends State<TasksPage>
     );
   }
 
-  Widget _taskCard(BuildContext context, TaskItem task) {
-    final _HeldCompletion? held = _held[task.id];
-    final AnimationController? entering = _entering[task.id];
+  Widget _buildCard(BuildContext context, Arrangement arrangement) {
+    final _HeldCompletion? held = _held[arrangement.id];
+    final AnimationController? entering = _entering[arrangement.id];
 
-    Widget card = TaskCard(
-      task: task,
+    Widget card = ArrangementCard(
+      arrangement: arrangement,
       now: now,
-      onTap: () => _openDetail(task),
-      onToggle: () => _toggle(task),
-      onConfirmDelete: () => _confirmDelete(task),
-      onDismissed: () => _dismiss(task),
+      onTap: () => _openDetail(arrangement),
+      onToggle: () => _toggle(arrangement),
+      onConfirmDelete: () => _confirmDelete(arrangement),
+      onDismissed: () => _dismiss(arrangement),
     );
 
     if (held != null) {
@@ -845,7 +896,7 @@ class _TasksPageState extends State<TasksPage>
   Widget _searchButton(BuildContext context, AppPalette palette) {
     return Semantics(
       button: true,
-      label: _searching ? '关闭搜索' : '搜索任务',
+      label: _searching ? '关闭搜索' : '搜索安排',
       child: InkWell(
         onTap: _toggleSearch,
         borderRadius: BorderRadius.circular(AppSpacing.s),
@@ -885,7 +936,7 @@ class _TasksPageState extends State<TasksPage>
 /// 勾选后的「原地停留」记录。
 class _HeldCompletion {
   _HeldCompletion({
-    required this.task,
+    required this.item,
     required this.group,
     required this.index,
     required this.nextId,
@@ -893,7 +944,7 @@ class _HeldCompletion {
   });
 
   /// 切换**之后**的快照（已带完成标记），用来画原位的已完成样式。
-  final TaskItem task;
+  final Arrangement item;
 
   /// 切换**之前**所在的分组，卡片必须回这一组停留。
   final _TaskGroup group;

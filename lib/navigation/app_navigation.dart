@@ -6,6 +6,7 @@ import '../features/inbox/presentation/import_message_page.dart';
 import '../features/inbox/presentation/processed_messages_page.dart';
 import '../features/profile/presentation/settings_pages.dart';
 import '../features/recycle/presentation/recycle_bin_page.dart';
+import '../features/tasks/presentation/arrangement_detail_page.dart';
 import '../features/tasks/presentation/task_detail_page.dart';
 import 'app_shell.dart';
 import 'navigation_config.dart';
@@ -41,6 +42,16 @@ class AppNavigation {
             : null;
         return _page<Object?>(
           TaskDetailPage(args: args),
+          settings,
+        );
+
+      case AppRoutes.arrangementDetail:
+        final ArrangementDetailArgs? args =
+            settings.arguments is ArrangementDetailArgs
+                ? settings.arguments! as ArrangementDetailArgs
+                : null;
+        return _page<Object?>(
+          ArrangementDetailPage(args: args),
           settings,
         );
 

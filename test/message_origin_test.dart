@@ -6,7 +6,7 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/design_system/components/message_origin_view.dart';
-import 'package:taskflow/design_system/components/task_card.dart';
+import 'package:taskflow/features/tasks/presentation/widgets/arrangement_card.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/inbox/presentation/inbox_page.dart';
 import 'package:taskflow/features/tasks/presentation/tasks_page.dart';
@@ -359,7 +359,7 @@ void main() {
     await settle(tester);
     final Finder taskCard = find.ancestor(
       of: find.text(taskTitle),
-      matching: find.byType(TaskCard),
+      matching: find.byType(ArrangementCard),
     );
     await tester.scrollUntilVisible(
       taskCard,
@@ -403,7 +403,7 @@ void main() {
 
     final Finder card = find.ancestor(
       of: find.text(manualTitle),
-      matching: find.byType(TaskCard),
+      matching: find.byType(ArrangementCard),
     );
     await tester.scrollUntilVisible(
       card,

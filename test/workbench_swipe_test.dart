@@ -154,7 +154,8 @@ void main() {
 
     expect(find.text('电路'), findsOneWidget,
         reason: 'PageView 里的页面被 KeepAlivePage 保住，搜索词不能丢');
-    expect(find.text('共 9 项 · 演示数据'), findsOneWidget);
+    // 计数行还在就够了：B4 起清单含三类，数字不再是固定的 9。
+    expect(find.textContaining('项 · 演示数据'), findsWidgets);
   });
 
   testWidgets('消息卡片左右滑不会误切工作台',

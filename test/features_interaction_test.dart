@@ -5,11 +5,12 @@ import 'package:taskflow/app/app_config.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/design_system/components/confirm_dialog.dart';
 import 'package:taskflow/design_system/components/status_tag.dart';
-import 'package:taskflow/design_system/components/task_card.dart';
+import 'package:taskflow/features/tasks/presentation/widgets/arrangement_card.dart';
 import 'package:taskflow/features/inbox/presentation/widgets/inbox_message_card.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
+import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'support/workbench_nav.dart';
 
 /// 交互验收：验证「用户真的看到了结果」，而不是只检查组件存在。
@@ -63,19 +64,30 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   }
 
+  /// 清单页副标题的计数文案。
+  ///
+  /// B4 起清单包含三类安排（去掉未确认的 AI 建议），总数不再是 9；
+  /// 直接读当前数据源，增删之后也自动对得上。
+  String totalLabel() {
+    final int n = ArrangementStore.instance.arrangements
+        .where((a) => !a.isAiSuggested)
+        .length;
+    return '共 $n 项 · 演示数据';
+  }
+
   testWidgets('快速添加真的把演示任务加进列表，空输入不新增',
       (WidgetTester tester) async {
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
     await openTab(tester, Icons.assignment_outlined);
 
-    expect(find.text('共 9 项 · 演示数据'), findsOneWidget);
+    expect(find.text(totalLabel()), findsOneWidget);
 
     // 空输入
     await tester.enterText(find.byType(TextFormField), '   ');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
-    expect(find.text('共 9 项 · 演示数据'), findsOneWidget);
+    expect(find.text(totalLabel()), findsOneWidget);
     await flushSnackBar(tester);
 
     // 正常输入
@@ -84,7 +96,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('共 10 项 · 演示数据'), findsOneWidget);
+    expect(find.text(totalLabel()), findsOneWidget);
     expect(find.text('复习电路第三章'), findsOneWidget);
     await flushSnackBar(tester);
   });
@@ -98,14 +110,13 @@ void main() {
     await tester.pumpAndSettle();
 
     // 分类已从界面退役，搜索范围只剩名称与备注。
-    expect(find.text('搜索任务名称或备注'), findsOneWidget);
+    expect(find.text('搜索名称、备注、原文或来源'), findsOneWidget);
 
     // 输入一个不存在的关键词：任务总数不变，列表进入空态
     await tester.enterText(find.byType(TextFormField).first, '不存在的任务xyz');
     await tester.pumpAndSettle();
-    expect(find.text('共 9 项 · 演示数据'), findsOneWidget);
-    expect(find.text('没有找到「不存在的任务xyz」'), findsOneWidget);
-  });
+    expect(find.text(totalLabel()), findsOneWidget);
+    expect(find.text('没有找到「不存在的任务xyz」'), findsOneWidget);  });
 
   testWidgets('勾选真的改变任务状态并进入「已完成」分组',
       (WidgetTester tester) async {
@@ -128,7 +139,7 @@ void main() {
 
     final Finder card = find.ancestor(
       of: find.text('高等数学第 3 章习题'),
-      matching: find.byType(TaskCard),
+      matching: find.byType(ArrangementCard),
     );
     expect(card, findsOneWidget);
     await tester.ensureVisible(card);
@@ -142,7 +153,7 @@ void main() {
     // 300ms：数据已改、卡片还在原位显示已完成样式
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('任务已完成'), findsOneWidget);
+    expect(find.text('已标记完成'), findsOneWidget);
     expect(find.text('今天 · 2'), findsOneWidget, reason: '停留期内还留在「今天」');
     expect(find.text('已完成 · 2'), findsOneWidget, reason: '还没归组');
 
@@ -179,7 +190,7 @@ void main() {
 
     final Finder card = find.ancestor(
       of: find.text('高等数学第 3 章习题'),
-      matching: find.byType(TaskCard),
+      matching: find.byType(ArrangementCard),
     );
     await tester.ensureVisible(card);
     await tester.pumpAndSettle();
@@ -187,7 +198,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // 第七轮起左滑先停在触发位弹确认，确认之后才真的移除
-    expect(find.text('删除这条任务？'), findsOneWidget);
+    expect(find.text('删除这条安排？'), findsOneWidget);
     expect(find.text('高等数学第 3 章习题'), findsOneWidget,
         reason: '确认窗口弹出时任务不得从列表消失');
 
@@ -196,14 +207,14 @@ void main() {
 
     expect(find.textContaining('已删除「高等数学第 3 章习题」'), findsOneWidget);
     expect(find.text('高等数学第 3 章习题'), findsNothing);
-    expect(find.text('共 8 项 · 演示数据'), findsOneWidget);
+    expect(find.text(totalLabel()), findsOneWidget);
 
     await tester.ensureVisible(find.byType(SnackBarAction));
     await tester.pumpAndSettle();
     await tester.tap(find.byType(SnackBarAction));
     await tester.pumpAndSettle();
     expect(find.text('高等数学第 3 章习题'), findsOneWidget);
-    expect(find.text('共 9 项 · 演示数据'), findsOneWidget);
+    expect(find.text(totalLabel()), findsOneWidget);
     await flushSnackBar(tester);
   });
 

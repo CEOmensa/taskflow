@@ -5,8 +5,9 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/design_system/components/app_card.dart';
-import 'package:taskflow/design_system/components/task_card.dart';
+import 'package:taskflow/features/tasks/presentation/widgets/arrangement_card.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
+import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'support/workbench_nav.dart';
 
 /// 第七轮：任务列表左滑删除的二次确认。
@@ -38,7 +39,7 @@ void main() {
   const String title = '高等数学第 3 章习题';
 
   Finder card() =>
-      find.ancestor(of: find.text(title), matching: find.byType(TaskCard));
+      find.ancestor(of: find.text(title), matching: find.byType(ArrangementCard));
 
   /// 位移发生在 SwipeConfirmCard 内部的 Transform 上，量外层 TaskCard 得不到
   /// 真实偏移，必须量卡片表面 AppCard。
@@ -46,7 +47,18 @@ void main() {
       find.descendant(of: card(), matching: find.byType(AppCard)).first;
 
   int cardCount(WidgetTester tester) =>
-      tester.widgetList(find.byType(TaskCard)).length;
+      tester.widgetList(find.byType(ArrangementCard)).length;
+
+  /// 清单页副标题的计数文案。
+  ///
+  /// B4 起清单包含三类安排（去掉未确认的 AI 建议），总数不再是 9，
+  /// 写死数字一改种子就挂；这里按真实数据算，[delta] 表示测试中途增删了几条。
+  String totalLabel([int delta = 0]) {
+    final int n =
+        ArrangementStore.instance.arrangements.where((a) => !a.isAiSuggested).length +
+            delta;
+    return '共 $n 项 · 演示数据';
+  }
 
   /// 左滑越过触发位并松手，返回静止后的卡片左边界。
   Future<double> swipeToTrigger(WidgetTester tester) async {
@@ -68,7 +80,7 @@ void main() {
 
     final double stuckX = await swipeToTrigger(tester);
 
-    expect(find.text('删除这条任务？'), findsOneWidget);
+    expect(find.text('删除这条安排？'), findsOneWidget);
     expect(cardCount(tester), before, reason: '弹窗期间任务不得从列表移除');
     expect(restX - stuckX, closeTo(88, 8),
         reason: '卡片应停在触发位，而不是像 Dismissible 那样先滑出屏幕');
@@ -78,8 +90,8 @@ void main() {
     await openTasks(tester);
     await swipeToTrigger(tester);
 
-    expect(find.text('删除这条任务？'), findsOneWidget);
-    expect(find.text('删除后将从任务列表移除。'), findsOneWidget);
+    expect(find.text('删除这条安排？'), findsOneWidget);
+    expect(find.textContaining('将从清单移除'), findsOneWidget);
     expect(find.widgetWithText(SecondaryButton, '取消'), findsOneWidget);
 
     final Finder deleteBtn = find.widgetWithText(PrimaryButton, '删除');
@@ -100,10 +112,11 @@ void main() {
     await tester.tap(find.widgetWithText(PrimaryButton, '删除'));
     await tester.pumpAndSettle();
 
-    expect(find.text('删除这条任务？'), findsNothing);
+    expect(find.text('删除这条安排？'), findsNothing);
     expect(cardCount(tester), before - 1);
     expect(find.text('高等数学第 3 章习题'), findsNothing);
-    expect(find.text('共 8 项 · 演示数据'), findsOneWidget);
+    // 读的是删除之后的数据源，所以不需要再减一。
+    expect(find.text(totalLabel()), findsOneWidget);
     expect(find.textContaining('已删除「$title」'), findsOneWidget);
 
     await tester.ensureVisible(find.byType(SnackBarAction));
@@ -170,7 +183,7 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
 
-    expect(find.text('删除这条任务？'), findsNothing);
+    expect(find.text('删除这条安排？'), findsNothing);
     expect(cardCount(tester), before);
     expect(tester.getTopLeft(surface()).dx, closeTo(restX, 0.5));
   });
@@ -188,7 +201,7 @@ void main() {
     await tester.tapAt(const Offset(8, 8));
     await tester.pumpAndSettle();
 
-    expect(find.text('删除这条任务？'), findsNothing);
+    expect(find.text('删除这条安排？'), findsNothing);
     expect(cardCount(tester), before);
     expect(tester.getTopLeft(surface()).dx, closeTo(restX, 0.5));
   });

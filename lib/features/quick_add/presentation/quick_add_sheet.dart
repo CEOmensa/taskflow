@@ -11,6 +11,7 @@ import '../../../design_system/components/status_tag.dart';
 import '../../../design_system/radius.dart';
 import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
+import '../../../shared/models/arrangement.dart';
 import '../../../shared/models/task_item.dart';
 import '../../inbox/domain/due_parser.dart';
 
@@ -93,6 +94,7 @@ class QuickAddSheet extends StatefulWidget {
     this.showKindSelector,
     this.submitLabel,
     this.editingTask,
+    this.editingArrangement,
   });
 
   /// 打开时预选的类型。
@@ -141,8 +143,18 @@ class QuickAddSheet extends StatefulWidget {
   /// 避免面板停留期间别处的改动被这个快照覆盖。
   final TaskItem? editingTask;
 
+  /// 非空表示**编辑这条安排**（B4 起三类通用）。
+  ///
+  /// 与 [editingTask] 的区别只有两点，其余全部共用：
+  /// 1. 预填值来自 [Arrangement]（有类型、有来源），不是 `TaskItem` 投影；
+  /// 2. **显示类型三选一**——B4 起清单里三类平权，「把这场考试改成个人安排」
+  ///    是一件正常的事，不该被藏起来。
+  ///
+  /// 两个字段互斥，同时传时以 [editingArrangement] 为准（它信息更全）。
+  final Arrangement? editingArrangement;
+
   /// 是否处于编辑模式。
-  bool get isEditing => editingTask != null;
+  bool get isEditing => editingArrangement != null || editingTask != null;
 
   /// 打开面板。返回 null 表示用户取消。
   static Future<QuickAddResult?> show(
@@ -154,14 +166,15 @@ class QuickAddSheet extends StatefulWidget {
     String? submitLabel,
     String? subtitle,
     TaskItem? editingTask,
+    Arrangement? editingArrangement,
   }) {
-    final bool editing = editingTask != null;
+    final bool editing = editingTask != null || editingArrangement != null;
     return AppBottomSheet.show<QuickAddResult>(
       context,
       title: title,
       subtitle: subtitle ??
           (editing
-              ? '改完点保存，任务列表、详情和日历会一起更新'
+              ? '改完点保存，清单、详情和日历会一起更新'
               : '一句话说清楚就行，识别不了的部分你还能手动改'),
       child: QuickAddSheet(
         initialKind: initialKind,
@@ -170,6 +183,7 @@ class QuickAddSheet extends StatefulWidget {
         showKindSelector: showKindSelector,
         submitLabel: submitLabel,
         editingTask: editingTask,
+        editingArrangement: editingArrangement,
       ),
     );
   }
@@ -179,32 +193,40 @@ class QuickAddSheet extends StatefulWidget {
 }
 
 class _QuickAddSheetState extends State<QuickAddSheet> {
-  /// 编辑模式下要改的那条任务；空表示新建。
+  /// 编辑模式下要改的那条任务；空表示不是在编辑任务。
   TaskItem? get _editing => widget.editingTask;
 
-  /// 类型三选一到底显不显示：显式传值优先，没传就按新建 / 编辑自动决定。
-  bool get _showKinds => widget.showKindSelector ?? !widget.isEditing;
+  /// 编辑模式下要改的那条安排（B4，三类通用）。
+  ///
+  /// 两者互斥；同时存在时以它为准——它带类型，能预选正确的类型胶囊。
+  Arrangement? get _editingArrangement => widget.editingArrangement;
+
+  /// 类型三选一到底显不显示。
+  ///
+  /// - 显式传值优先（回收站的「恢复到清单」传 true）；
+  /// - 编辑**安排**时显示：三类平权，改类型是正常操作；
+  /// - 编辑**任务**（旧入口）时隐藏：那条路径本来就是任务页进来的。
+  bool get _showKinds =>
+      widget.showKindSelector ??
+      (_editingArrangement != null ? true : !widget.isEditing);
 
   late final TextEditingController _text = TextEditingController(
-    text: _editing?.title ?? widget.initialTitle,
+    text: _editing?.title ??
+        _editingArrangement?.arrangementTitle ??
+        widget.initialTitle,
   );
   late final TextEditingController _note = TextEditingController(
-    text: _editing?.note ?? '',
+    text: _editing?.note ?? _editingArrangement?.note ?? '',
   );
 
-  late TaskCategory _category = _editing?.category ?? switch (widget.initialKind) {
-    QuickAddKind.task => TaskCategory.personal,
-    QuickAddKind.exam => TaskCategory.examReview,
-    QuickAddKind.personal => TaskCategory.personal,
-  };
-  late QuickAddKind _kind = widget.initialKind;
+  /// 打开时的类型：编辑安排就按它原来的类型，否则用调用方指定的。
+  late QuickAddKind _kind =
+      _kindOf(_editingArrangement?.arrangementType) ?? widget.initialKind;
 
-  /// 预计耗时（分钟）。**新建与编辑都默认为空**（V2.5）。
-  ///
-  /// 以前新建默认 60 分钟——用户没填，任务却带着「预计 1 小时」进日历，
-  /// 等于系统替他做了一个他没做过的决定。现在未填写就是 `null`：
-  /// 卡片不显示耗时、日历只标截止点，绝不偷偷写入固定时长。
-  late int? _duration = _editing?.durationMinutes;
+  late TaskCategory _category = _editing?.category ?? _categoryOf(_kind);
+
+  late int? _duration =
+      _editing?.durationMinutes ?? _editingArrangement?.durationMinutes;
 
   /// 是否展开了「小时 + 分钟」输入。
   bool _editingDuration = false;
@@ -215,8 +237,33 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
   late final TextEditingController _hoursController = TextEditingController();
   late final TextEditingController _minutesController = TextEditingController();
 
-  late DateTime? _dueAt = _editing?.dueAt;
-  late bool _dueHasTime = _editing?.dueHasTime ?? true;
+  late DateTime? _dueAt = _editing?.dueAt ?? _editingArrangement?.dueAt;
+  late bool _dueHasTime =
+      _editing?.dueHasTime ?? _editingArrangement?.dueHasTime ?? true;
+
+  static QuickAddKind? _kindOf(ArrangementType? type) {
+    switch (type) {
+      case ArrangementType.exam:
+        return QuickAddKind.exam;
+      case ArrangementType.task:
+        return QuickAddKind.task;
+      case ArrangementType.personal:
+        return QuickAddKind.personal;
+      case null:
+        return null;
+    }
+  }
+
+  static TaskCategory _categoryOf(QuickAddKind kind) {
+    switch (kind) {
+      case QuickAddKind.task:
+        return TaskCategory.personal;
+      case QuickAddKind.exam:
+        return TaskCategory.examReview;
+      case QuickAddKind.personal:
+        return TaskCategory.personal;
+    }
+  }
 
   /// 上一次识别用的原文。用来判断「原文变了但没重新识别」。
   String _parsedFrom = '';
@@ -430,7 +477,10 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
     if (title.isEmpty) {
       // 名称是唯一必填项。提示语不写「先写一句话」：从任务页的「添加任务」
       // 进来时用户面对的就是一个名称输入框，说「一句话」会让他以为走错了。
-      AppFeedback.message(context, '先填任务名称再保存');
+      AppFeedback.message(
+        context,
+        _kind == QuickAddKind.task ? '先填任务名称再保存' : '先填安排名称再保存',
+      );
       return;
     }
     // 耗时输入还开着就先校验：不通过就不保存——否则用户看到报错，
@@ -467,8 +517,8 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
       children: <Widget>[
         Text(
           widget.isEditing
-              ? '修改任务内容，保存后列表与日历一起更新'
-              // 三类都能建了，标题就别只写「任务或考试」——
+              ? '修改安排内容，保存后清单与日历一起更新'
+              // 三类都能建，标题就别只写「任务或考试」——
               // 用户看到什么就以为能建什么。
               : '一句话添加任务、考试或个人安排……',
           style: AppTypography.bodyStrong(context).copyWith(fontSize: 15),
@@ -481,7 +531,7 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
               child: AppTextField(
                 controller: _text,
                 hintText: widget.isEditing
-                    ? '任务名称'
+                    ? (_kind == QuickAddKind.task ? '任务名称' : '安排名称')
                     : '例如：明天下午 3 点交高数作业',
                 prefixIcon: Icons.edit_note_rounded,
                 textInputAction: TextInputAction.done,
@@ -566,7 +616,9 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
           const SizedBox(height: AppSpacing.l),
         ],
 
-        _label(context, '截止'),
+        // 任务说「截止」，考试与个人安排说「时间」：后者是被占住的一段，
+        // 没有「晚交」这回事，写「截止」会让用户以为要卡点交东西。
+        _label(context, _kind == QuickAddKind.task ? '截止' : '时间'),
         const SizedBox(height: AppSpacing.s),
         Wrap(
           spacing: AppSpacing.s,
@@ -574,7 +626,7 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
           children: <Widget>[
             _Choice(
               label: _dueAt == null
-                  ? '不设截止时间'
+                  ? (_kind == QuickAddKind.task ? '不设截止时间' : '不设时间')
                   : '${AppDateUtils.dayOnlyLabel(_dueAt!, AppClock.now())}'
                       '${_dueHasTime ? ' ${_two(_dueAt!.hour)}:${_two(_dueAt!.minute)}' : '（全天）'}',
               selected: _dueAt != null,
@@ -587,14 +639,25 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
         const SizedBox(height: AppSpacing.xs),
         // 三种状态各说一句话。用户最容易误解的是「只选了日期」会不会被
         // 当成当天零点——这里直接写清楚判断口径，而不是留他自己猜。
+        // 任务与「考试 / 个人安排」的判断口径不同：前者论逾期，后者论
+        // 「这段安排什么时候到」。
         Text(
           _dueAt == null
-              ? '不设截止时间：列表显示「未设置截止时间」，永远不会被判成逾期。'
+              ? (_kind == QuickAddKind.task
+                  ? '不设截止时间：清单显示「未设置截止时间」，永远不会被判成逾期。'
+                  : '不设时间：这条安排只留在清单里，不占日历的时间轴。')
               : _dueHasTime
-                  ? '保存后按 '
-                      '${AppDateUtils.dayOnlyLabel(_dueAt!, AppClock.now())} '
-                      '${_two(_dueAt!.hour)}:${_two(_dueAt!.minute)} 判断是否逾期。'
-                  : '只到日：显示「（全天）」，当天之内都算未逾期，过了这一天才变成「已逾期」。',
+                  ? (_kind == QuickAddKind.task
+                      ? '保存后按 '
+                          '${AppDateUtils.dayOnlyLabel(_dueAt!, AppClock.now())} '
+                          '${_two(_dueAt!.hour)}:${_two(_dueAt!.minute)} 判断是否逾期。'
+                      : '保存后按 '
+                          '${AppDateUtils.dayOnlyLabel(_dueAt!, AppClock.now())} '
+                          '${_two(_dueAt!.hour)}:${_two(_dueAt!.minute)} '
+                          '排在日历上，勾完成表示它已经过去了。')
+                  : (_kind == QuickAddKind.task
+                      ? '只到日：显示「（全天）」，当天之内都算未逾期，过了这一天才变成「已逾期」。'
+                      : '只到日：日历上按「全天」显示，不补一个 00:00。'),
           style: AppTypography.caption(context),
         ),
         const SizedBox(height: AppSpacing.l),
@@ -753,17 +816,18 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
         const SizedBox(height: AppSpacing.s),
         Text(
           widget.isEditing
-              ? '保存后立刻更新任务列表、详情和日历。改错了可以在提示条上撤销；'
+              ? '保存后立刻更新清单、详情和日历。改错了可以在提示条上撤销；'
                   '这些改动仍然只存在当前运行会话里，退出应用后恢复初始演示数据。'
               : switch (_kind) {
                   QuickAddKind.task =>
-                    '保存后只写入当前运行会话：任务页、概览统计、日历都会立刻变化，'
+                    '保存后只写入当前运行会话：清单、概览统计、日历都会立刻变化，'
                         '退出应用后恢复初始演示数据。',
                   QuickAddKind.exam =>
-                    '考试会写进日历（橙色事件）；它不进任务页，因为考试不是待办，'
-                        '到点要去考。退出应用后恢复初始演示数据。',
+                    '考试会同时进清单和日历（橙色事件）——清单里要能看到它，'
+                        '否则只剩日历时容易漏。勾完成表示这场已经考过。',
                   QuickAddKind.personal =>
-                    '个人安排会写进日历（绿色事件），不产生任务——私事不该被当成待办催你。',
+                    '个人安排会同时进清单和日历（绿色事件）。它是安排，不是催命符；'
+                        '清单里只提醒你「有这么件事」。',
                 },
           style: AppTypography.caption(context).copyWith(color: palette.textHint),
         ),

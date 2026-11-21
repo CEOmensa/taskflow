@@ -6,7 +6,6 @@ import '../../../navigation/navigation_config.dart';
 import '../../../shared/data/arrangement_store.dart';
 import '../../../shared/models/arrangement.dart';
 import '../../../shared/models/inbox_message.dart';
-import '../../../shared/models/task_item.dart';
 import 'widgets/convert_to_arrangement_sheet.dart';
 import 'widgets/message_detail_sheet.dart';
 
@@ -242,21 +241,23 @@ class InboxMessageActions {
 
   /// 查看关联安排。
   ///
-  /// 只有任务型安排有「清单详情」可看；考试 / 个人安排目前只画在日历上，
-  /// 清单页（B4）与日历页（B6）统一之前，这里如实说明去哪儿看，
-  /// 而不是推一个会显示「已删除」的详情页。
+  /// B4 起**三类统一进安排详情页**：清单里考试、任务、个人安排平权，
+  /// 三类都有同一个 `ArrangementDetailPage`。所以这里不再按类型分流，
+  /// 也不会再出现「考试，请在日历中查看」这种让用户以为点不动的提示。
+  ///
+  /// 前提是这条记录真的还挂着有效安排；调用方（详情面板）只在 `active`
+  /// 时给这个入口，这里再判一次是防御——门禁必须落在真正导航的地方。
   static Future<void> openArrangement(
     BuildContext context,
     Arrangement item,
   ) async {
-    final TaskItem? task = item.toTask();
-    if (task == null || item.arrangementType != ArrangementType.task) {
-      AppFeedback.message(context, '这条安排不在清单里，可以在日历中查看');
+    if (!item.isActive) {
+      AppFeedback.message(context, '关联安排已删除，原消息仍然保留');
       return;
     }
     await Navigator.of(context).pushNamed(
-      AppRoutes.taskDetail,
-      arguments: TaskDetailArgs(task: task),
+      AppRoutes.arrangementDetail,
+      arguments: ArrangementDetailArgs(id: item.id),
     );
   }
 }

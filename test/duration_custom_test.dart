@@ -64,7 +64,7 @@ void main() {
     await tester.enterText(find.byType(TextField).first, name);
     await tester.pump();
 
-    final Finder entry = find.text('添加任务 · 设置截止时间等');
+    final Finder entry = find.text('添加安排 · 考试 / 任务 / 个人');
     await tester.ensureVisible(entry);
     await tester.pumpAndSettle();
     await tester.tap(entry);

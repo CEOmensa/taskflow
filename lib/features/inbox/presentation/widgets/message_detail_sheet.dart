@@ -63,8 +63,8 @@ class MessageDetailSheet extends StatelessWidget {
         message.messageState == MessageState.pending &&
         message.arrangementState == ArrangementState.none;
     final bool hasArrangement = message.isActive;
-    final bool canOpenArrangement =
-        hasArrangement && message.arrangementType == ArrangementType.task;
+    // B4 起三类安排都有同一个详情页，不再只对任务型开放。
+    final bool canOpenArrangement = hasArrangement;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -146,11 +146,13 @@ class MessageDetailSheet extends StatelessWidget {
               const SizedBox(width: AppSpacing.xs),
               Expanded(
                 child: Text(
-                  canOpenArrangement
+                  // 类目要写在行里：同一条消息转成考试还是任务，
+                  // 决定用户接下来去哪儿找它。B4 起三类都能点进详情页，
+                  // 所以不再有「请在日历中查看」这种半截提示。
+                  message.arrangementType == null
                       ? '关联安排：${message.displayTitle}'
                       : '关联安排：${message.displayTitle}'
-                          '（${message.arrangementType?.label ?? '安排在日历里'}，'
-                          '请在日历中查看）',
+                          '（${message.arrangementType!.label}）',
                   style: AppTypography.caption(context)
                       .copyWith(color: palette.textSecondary),
                 ),

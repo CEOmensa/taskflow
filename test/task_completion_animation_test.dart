@@ -4,7 +4,8 @@ import 'package:taskflow/app/app.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/filter_chip.dart';
-import 'package:taskflow/design_system/components/task_card.dart';
+import 'package:taskflow/features/tasks/presentation/widgets/arrangement_card.dart';
+import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'support/workbench_nav.dart';
 
@@ -53,13 +54,20 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
   }
 
-  /// 卡片上 48dp 触控区里的圆环（[TaskCard] 里唯一的 InkResponse）。
+  /// 清单里应该出现的卡片数：三类 active 安排，去掉未确认的 AI 建议。
+  ///
+  /// B4 起清单不再只有任务，写死 9 会一改种子就挂；这里按真实数据算。
+  int cardCount() => ArrangementStore.instance.arrangements
+      .where((a) => !a.isAiSuggested)
+      .length;
+
+  /// 卡片上 48dp 触控区里的圆环（[ArrangementCard] 里唯一的 InkResponse）。
   Finder circleOf(String title) {
     return find
         .descendant(
           of: find.ancestor(
             of: find.text(title),
-            matching: find.byType(TaskCard),
+            matching: find.byType(ArrangementCard),
           ),
           matching: find.byType(InkResponse),
         )
@@ -67,7 +75,7 @@ void main() {
   }
 
   Finder cardOf(String title) {
-    return find.ancestor(of: find.text(title), matching: find.byType(TaskCard));
+    return find.ancestor(of: find.text(title), matching: find.byType(ArrangementCard));
   }
 
   /// 让 SnackBar 与各类计时器走完，避免测试结束时留下 pending timer。
@@ -88,7 +96,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     // 关键点一：数据已经改了（首页统计同步），但卡片没动。
-    expect(find.text('任务已完成'), findsOneWidget);
+    expect(find.text('已标记完成'), findsOneWidget);
     expect(
       tester.getTopLeft(cardOf('高等数学第 3 章习题')),
       before,
@@ -199,11 +207,11 @@ void main() {
     expect(find.text('今天 · 2'), findsOneWidget);
     expect(find.text('已完成 · 2'), findsOneWidget);
     // 只有一张卡片，没有「幽灵」和真身同时出现
-    expect(find.byType(TaskCard), findsNWidgets(9));
+    expect(find.byType(ArrangementCard), findsNWidgets(cardCount()));
 
     await tester.pump(const Duration(milliseconds: 1200));
     expect(find.text('今天 · 2'), findsOneWidget);
-    expect(find.byType(TaskCard), findsNWidgets(9));
+    expect(find.byType(ArrangementCard), findsNWidgets(cardCount()));
 
     await flush(tester);
   });
@@ -223,7 +231,7 @@ void main() {
     expect(DemoTaskStore.instance.byId('task-001')!.isCompleted, isTrue);
     expect(find.text('今天 · 1'), findsOneWidget);
     expect(find.text('已完成 · 3'), findsOneWidget);
-    expect(find.byType(TaskCard), findsNWidgets(9), reason: '不能出现重复卡片');
+    expect(find.byType(ArrangementCard), findsNWidgets(cardCount()), reason: '不能出现重复卡片');
 
     await flush(tester);
   });
@@ -242,9 +250,9 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    // 没有停留、没有收起：直接归组，但「任务已完成」照常出现。
+    // 没有停留、没有收起：直接归组，但「已标记完成」照常出现。
     expect(DemoTaskStore.instance.byId('task-001')!.isCompleted, isTrue);
-    expect(find.text('任务已完成'), findsOneWidget);
+    expect(find.text('已标记完成'), findsOneWidget);
     expect(find.text('今天 · 1'), findsOneWidget);
     expect(find.text('已完成 · 3'), findsOneWidget);
     expect(find.byType(SizeTransition), findsNothing);

@@ -23,7 +23,7 @@ import 'support/workbench_nav.dart';
 /// 分类跟着筛选走（V2.5 起筛选已删）、备注是系统文案。
 /// 用户想设截止时间只能去概览页的 FAB 或者日历页找一个「快速添加」。
 ///
-/// 现在任务页有一个明确的「添加任务 · 设置截止时间等」入口，打开的是
+/// 现在任务页有一个明确的「添加安排 · 考试 / 任务 / 个人」入口，打开的是
 /// **同一个** `QuickAddSheet`（需求明确要求复用统一组件），并把输入栏里
 /// 已经写好的名字带进去。
 ///
@@ -75,9 +75,9 @@ void main() {
     await tester.pump();
   }
 
-  /// 点「添加任务 · 设置截止时间等」，打开详细面板。
+  /// 点「添加安排 · 考试 / 任务 / 个人」，打开详细面板。
   Future<void> openDetailed(WidgetTester tester) async {
-    final Finder entry = find.text('添加任务 · 设置截止时间等');
+    final Finder entry = find.text('添加安排 · 考试 / 任务 / 个人');
     await tester.ensureVisible(entry);
     await tester.pumpAndSettle();
     await tester.tap(entry);
@@ -173,15 +173,16 @@ void main() {
     expect(find.byType(Dialog), findsNothing, reason: '点了确定，时间对话框应当关闭');
   }
 
-  testWidgets('任务页有明确的「添加任务」入口，已输入的名称自动带入',
+  testWidgets('任务页有明确的「添加安排」入口，已输入的名称自动带入',
       (WidgetTester tester) async {
     await openTasksTab(tester);
     await typeName(tester, '写高数作业');
 
     await openDetailed(tester);
 
-    // 标题是「添加任务」而不是「快速添加」：用户点的是哪件事，面板就该叫什么。
-    expect(find.text('添加任务'), findsOneWidget);
+    // 标题是「添加安排」而不是「快速添加」：用户点的是哪件事，面板就该叫什么。
+    // B4 起三类都能从这里建，标题不再写死「添加任务」。
+    expect(find.text('添加安排'), findsOneWidget);
     final TextField field = tester.widget<TextField>(
       find
           .descendant(
@@ -329,7 +330,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(createdCard);
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsOneWidget);
+    expect(find.text('安排详情'), findsOneWidget);
     expect(find.text('今天 21:30'), findsOneWidget);
     expect(find.text('预计耗时'), findsOneWidget);
     expect(find.text('1 小时 30 分'), findsOneWidget);

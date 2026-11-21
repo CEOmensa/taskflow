@@ -216,6 +216,135 @@ class ArrangementStore extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
+  // 写：安排（B4 清单页直连，三类通用）
+  // ---------------------------------------------------------------------------
+
+  /// 新建一条**手动安排**：清单页快速添加、详细添加、三类都走这里。
+  ///
+  /// 与 [addTask] 的分工：
+  /// - [addTask] 是 B1 留下的兼容入口，吃 `TaskItem`、带 `messageId` 门禁、
+  ///   只能产出任务型安排，给旧页面用；
+  /// - 这个入口直接吃 [ArrangementType]，考试与个人安排不必再绕一圈
+  ///   「先变成任务、再投影成日历事件」——那条弯路正是 B4 要拆掉的东西。
+  ///
+  /// 仍然守同一条底线：`messageId == null`，手动安排绝不冒充消息记录。
+  Arrangement createArrangement({
+    required ArrangementType type,
+    required String title,
+    DateTime? dueAt,
+    bool dueHasTime = true,
+    int? durationMinutes,
+    String? note,
+    String? location,
+    String? id,
+  }) {
+    _ensureSeeded();
+    final Arrangement arrangement = Arrangement(
+      id: id ?? _nextManualId(),
+      messageId: null,
+      messageState: MessageState.processed,
+      arrangementType: type,
+      arrangementTitle: title,
+      dueAt: dueAt,
+      // 没有时刻就没有「精确到分钟」可言，统一置 true，避免投影成「全天 00:00」。
+      dueHasTime: dueAt == null ? true : dueHasTime,
+      durationMinutes: durationMinutes,
+      arrangementState: ArrangementState.active,
+      note: note ?? '',
+      location: location ?? '',
+    );
+    add(arrangement);
+    return arrangement;
+  }
+
+  /// 编辑一条安排的可改字段：三类通用，**允许改类型**。
+  ///
+  /// 为什么另开一个方法而不是复用 [updateTask]：
+  /// - [updateTask] 吃 `TaskItem`，那个模型里没有「类型」这个维度；
+  /// - 改类型必须顺带清掉 [Arrangement.legacyCalendarType]。
+  ///   一条老「学习计划」（历史第四类）改成任务后若不清，日历仍会按
+  ///   紫色虚线画它，而清单里写的是任务——两边又对不上。
+  bool updateArrangement(
+    String id, {
+    required ArrangementType type,
+    required String title,
+    DateTime? dueAt,
+    bool dueHasTime = true,
+    int? durationMinutes,
+    String? note,
+  }) {
+    _ensureSeeded();
+    final int index = _indexOf(id);
+    if (index < 0) {
+      return false;
+    }
+    final Arrangement a = _items![index];
+    if (!a.isActive) {
+      return false;
+    }
+    _items![index] = a.copyWith(
+      arrangementType: type,
+      arrangementTitle: title,
+      dueAt: dueAt,
+      clearDueAt: dueAt == null,
+      dueHasTime: dueAt == null ? true : dueHasTime,
+      durationMinutes: durationMinutes,
+      clearDuration: durationMinutes == null,
+      note: note ?? '',
+      clearLegacyCalendarType: true,
+    );
+    notifyListeners();
+    return true;
+  }
+
+  /// 删除一条安排，并把「删除前的快照 + 它在清单里的下标」交给调用方。
+  ///
+  /// 撤销删除必须能原样回来：考试与个人安排没有 `TaskItem` 这个中间形态，
+  /// 走 [restoreArrangement] 会被重建为任务型。这里直接留整条快照，
+  /// 类型、来源、原文、完成态一个都不丢。
+  ///
+  /// 返回 null 表示找不到，或它本来就不是 active（没有可删的东西）。
+  ({Arrangement snapshot, int index})? removeArrangementSnapshot(String id) {
+    _ensureSeeded();
+    final int found = _indexOf(id);
+    if (found < 0) {
+      return null;
+    }
+    final Arrangement before = _items![found];
+    if (!before.isActive) {
+      return null;
+    }
+    final int listIndex =
+        arrangements.indexWhere((Arrangement a) => a.id == id);
+    if (!removeArrangement(id)) {
+      return null;
+    }
+    return (snapshot: before, index: listIndex < 0 ? 0 : listIndex);
+  }
+
+  /// 撤销删除：按快照原样放回。
+  ///
+  /// 有消息来源的安排在 [removeArrangement] 里只是软删除（`deleted`），
+  /// 这里原地复活；手动安排是真删掉了，按 [index] 插回清单原位。
+  bool restoreRemoved(Arrangement snapshot, {int? index}) {
+    _ensureSeeded();
+    final Arrangement restored = snapshot.copyWith(
+      arrangementState: ArrangementState.active,
+      clearDeletedAt: true,
+    );
+    final int existing = _indexOf(snapshot.id);
+    if (existing >= 0) {
+      _items![existing] = restored;
+      notifyListeners();
+      return true;
+    }
+    final int at = (index ?? 0).clamp(0, arrangements.length);
+    _items!.insert(_centralIndexOfActiveSlot(at), restored);
+    notifyListeners();
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
   // 写：清单 / 日历（适配器入口）
   // ---------------------------------------------------------------------------
 
@@ -873,6 +1002,40 @@ class ArrangementStore extends ChangeNotifier {
       return indices[messageIndex];
     }
     return indices.isEmpty ? 0 : indices.last + 1;
+  }
+
+  /// 生成一个不冲突的手动安排 id。
+  ///
+  /// 只用微秒时间戳不够：同一微秒里连建两条（批量导入、测试里的固定时钟）
+  /// 会撞主键，而 [add] 在撞主键时是**覆盖**——第二条会悄悄吃掉第一条。
+  String _nextManualId() {
+    final String base = 'manual-${AppClock.now().microsecondsSinceEpoch}';
+    if (_indexOf(base) < 0) {
+      return base;
+    }
+    int suffix = 2;
+    while (_indexOf('$base-$suffix') >= 0) {
+      suffix++;
+    }
+    return '$base-$suffix';
+  }
+
+  /// 清单视图里的第 [activeIndex] 个位置，对应中央列表的哪个下标。
+  ///
+  /// 手动删除的安排是物理移除，撤销时要把 id 与顺序都还原；
+  /// 只记下标不够——中间只要少了一条就偏，所以这里每次按当时的
+  /// active 序列重算。
+  int _centralIndexOfActiveSlot(int activeIndex) {
+    final List<int> indices = <int>[];
+    for (int i = 0; i < _items!.length; i++) {
+      if (_items![i].isActive) {
+        indices.add(i);
+      }
+    }
+    if (activeIndex < indices.length) {
+      return indices[activeIndex];
+    }
+    return indices.isEmpty ? _items!.length : indices.last + 1;
   }
 
   /// 任务投影里的第 [taskIndex] 个位置，对应中央列表的哪个下标。

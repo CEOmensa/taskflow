@@ -6,6 +6,7 @@ import '../radius.dart';
 import '../spacing.dart';
 import '../typography.dart';
 import 'app_card.dart';
+import 'check_circle.dart';
 import 'message_origin_view.dart';
 import 'status_tag.dart';
 import 'swipe_confirm_card.dart';
@@ -82,7 +83,7 @@ class TaskCard extends StatelessWidget {
                 onTap: onToggle,
                 radius: 24,
                 child: Center(
-                  child: _CheckCircle(
+                  child: CheckCircle(
                     checked: task.isCompleted,
                     // 用 successInk 作实心底：浅色下白勾 5.5:1，
                     // 深色下深色勾 9.6:1，圆形边界本身也对卡片有 4.9:1+。
@@ -219,75 +220,4 @@ class TaskCard extends StatelessWidget {
   }
 }
 
-/// 空心圆环复选框：视觉 24dp，选中时 200ms 缩放弹跳（规范第 12/19 节）。
-class _CheckCircle extends StatefulWidget {
-  const _CheckCircle({
-    required this.checked,
-    required this.color,
-    required this.checkColor,
-    required this.borderColor,
-  });
-
-  final bool checked;
-  final Color color;
-  final Color checkColor;
-  final Color borderColor;
-
-  @override
-  State<_CheckCircle> createState() => _CheckCircleState();
-}
-
-class _CheckCircleState extends State<_CheckCircle>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 200),
-    lowerBound: 0.85,
-    upperBound: 1.0,
-    value: 1.0,
-  );
-
-  @override
-  void didUpdateWidget(covariant _CheckCircle oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.checked != oldWidget.checked && widget.checked) {
-      // 勾选时触发缩放弹跳：先缩小再回弹。减少动画偏好下跳过。
-      if (!context.reduceMotion) {
-        _controller.forward(from: 0);
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 24,
-      height: 24,
-      child: ScaleTransition(
-        scale: CurvedAnimation(
-          parent: _controller,
-          curve: Curves.easeOutBack,
-        ),
-        child: Container(
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: widget.checked ? widget.color : Colors.transparent,
-            border: Border.all(
-              color: widget.checked ? widget.color : widget.borderColor,
-              width: 1.6,
-            ),
-          ),
-          child: widget.checked
-              ? Icon(Icons.check_rounded, size: 16, color: widget.checkColor)
-              : null,
-        ),
-      ),
-    );
-  }
-}
+/// 圆环复选框已抽到 [CheckCircle]（B4 起清单卡片与它共用同一视觉）。

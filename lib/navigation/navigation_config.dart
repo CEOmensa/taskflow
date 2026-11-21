@@ -79,6 +79,7 @@ class AppRoutes {
   static const String shell = '/';
   static const String placeholder = '/placeholder';
   static const String taskDetail = '/tasks/detail';
+  static const String arrangementDetail = '/arrangements/detail';
   static const String importMessage = '/inbox/import';
   static const String processedMessages = '/inbox/processed';
   static const String themeSettings = '/settings/theme';
@@ -118,4 +119,15 @@ class TaskDetailArgs {
   const TaskDetailArgs({required this.task});
 
   final TaskItem task;
+}
+
+/// 路由参数：安排详情页（B4，三类通用）。
+///
+/// 只传 id，不传整条记录：页面自己去中央 Store 取最新值。
+/// 传快照会带来一个已知的坑——安排被删掉后页面还在拿旧副本画，
+/// 用户看到一条「已经不存在」的安排，点删除才发现没反应。
+class ArrangementDetailArgs {
+  const ArrangementDetailArgs({required this.id});
+
+  final String id;
 }

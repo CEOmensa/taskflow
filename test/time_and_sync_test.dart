@@ -5,7 +5,7 @@ import 'package:taskflow/app/app_config.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
-import 'package:taskflow/design_system/components/task_card.dart';
+import 'package:taskflow/features/tasks/presentation/widgets/arrangement_card.dart';
 import 'package:taskflow/features/dashboard/presentation/dashboard_page.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/features/inbox/presentation/inbox_page.dart';
@@ -93,7 +93,7 @@ void main() {
     await openTab(tester, Icons.assignment_outlined);
     final Finder card = find.ancestor(
       of: find.text('英语四级词汇 List 5'),
-      matching: find.byType(TaskCard),
+      matching: find.byType(ArrangementCard),
     );
     await tester.ensureVisible(card);
     await tester.pumpAndSettle();
@@ -126,7 +126,7 @@ void main() {
     await openTab(tester, Icons.assignment_outlined);
     final Finder card = find.ancestor(
       of: find.text('英语四级词汇 List 5'),
-      matching: find.byType(TaskCard),
+      matching: find.byType(ArrangementCard),
     );
     await tester.ensureVisible(card);
     await tester.pumpAndSettle();

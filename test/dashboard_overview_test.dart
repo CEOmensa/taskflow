@@ -5,7 +5,7 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/app_card.dart';
 import 'package:taskflow/design_system/components/progress_ring.dart';
-import 'package:taskflow/design_system/components/task_card.dart';
+import 'package:taskflow/features/tasks/presentation/widgets/arrangement_card.dart';
 import 'package:taskflow/app/app_theme.dart';
 import 'package:taskflow/features/dashboard/presentation/dashboard_page.dart';
 import 'package:taskflow/features/dashboard/presentation/widgets/focus_section.dart';
@@ -114,7 +114,7 @@ void main() {
         .descendant(
           of: find.ancestor(
             of: find.text('高等数学第 3 章习题'),
-            matching: find.byType(TaskCard),
+            matching: find.byType(ArrangementCard),
           ),
           matching: find.byType(InkResponse),
         )

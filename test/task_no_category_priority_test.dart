@@ -87,7 +87,7 @@ void main() {
 
     await tester.tap(card);
     await tester.pumpAndSettle();
-    expect(find.text('任务详情'), findsOneWidget);
+    expect(find.text('安排详情'), findsOneWidget);
     expect(find.text('高优先级'), findsNothing);
     expect(find.text('作业'), findsNothing, reason: '详情页不再显示分类标签');
     // 与优先级无关的状态仍然展示。
@@ -98,7 +98,7 @@ void main() {
       (WidgetTester tester) async {
     await openTasks(tester);
 
-    final Finder entry = find.text('添加任务 · 设置截止时间等');
+    final Finder entry = find.text('添加安排 · 考试 / 任务 / 个人');
     await tester.ensureVisible(entry);
     await tester.pumpAndSettle();
     await tester.tap(entry);
