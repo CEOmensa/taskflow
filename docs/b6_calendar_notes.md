@@ -239,7 +239,7 @@ build」，而且旧的实现正是踩了这个坑，导致「切后台后块还
 
 ```
 flutter test
-00:33 +473: All tests passed!
+00:33 +474: All tests passed!
 ```
 
 B6 相关文件（全部通过）：
@@ -247,7 +247,7 @@ B6 相关文件（全部通过）：
 | 文件 | 条数 | 对应第八节 |
 |---|---|---|
 | `test/calendar_category_test.dart` | 20（类型体系 6 / 数据口径 7 / 日历界面 7） | 数据源、类型体系 |
-| `test/calendar_block_drag_test.dart` | 21 | 时间块 10 条全部覆盖，另加点击/滑动误触、减少动画、边界夹取、抖动 |
+| `test/calendar_block_drag_test.dart` | 22 | 时间块 10 条全部覆盖，另加点击/滑动误触、减少动画、边界夹取、抖动 |
 | `test/calendar_view_switch_test.dart` | 10（新增） | 视图切换 7 条 |
 | `test/calendar_adaptation_test.dart` | 6（新增） | 适配 6 条 |
 | `test/calendar_swipe_month_test.dart` | 7 | 跨月 / 跨年 / 闰年 / 速度阈值 |

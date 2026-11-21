@@ -502,6 +502,38 @@ void main() {
           reason: '抬起手指也不能补一次提交');
     });
 
+    testWidgets('拖到一半切视图 / 翻页：同样回原位，不写数据',
+        (WidgetTester tester) async {
+      await openCalendar(tester);
+      await switchTo(tester, '日视图');
+
+      final Finder block = blockOf('高等数学第 3 章随堂测验');
+      final Offset origin = tester.getTopLeft(block);
+
+      final TestGesture gesture = await longPress(tester, block);
+      await gesture.moveBy(const Offset(0, 168));
+      await tester.pump();
+
+      // 第二根手指去点视图切换：拖动那一下还没松手。
+      await tester.tap(find.text('周视图'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(store.eventById('exam-001')!.startLabel, '08:00',
+          reason: '切视图不能顺手把手里的块提交掉');
+
+      // 切回日视图：块必须还在原位，而不是歪在 11:00。
+      await switchTo(tester, '日视图');
+      expect(tester.getTopLeft(block), origin,
+          reason: '切视图 / 翻页会下发取消令牌，块要回到原位置');
+
+      await gesture.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(store.eventById('exam-001')!.startLabel, '08:00',
+          reason: '松手也不能补一次提交');
+    });
+
     testWidgets('跨日期拖动暂不支持，页面上有明确提示',
         (WidgetTester tester) async {
       await openCalendar(tester);
