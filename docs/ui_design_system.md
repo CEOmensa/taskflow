@@ -1,5 +1,24 @@
 # TaskFlow UI 设计规范
 
+> ## ⚠️ 当前版本（V2.7，`2.7.0+21`）现状摘要 —— 读本文前先看这一段
+>
+> 本文成文于更早的版本，**有些口径已经被 V2.7 改掉**。当前真实情况以
+> [`docs/v2.7_final_delivery.md`](docs/v2.7_final_delivery.md) 与
+> [`docs/acceptance_checklist_v2.7.md`](docs/acceptance_checklist_v2.7.md) 为准：
+>
+> - **安排只有三类**：考试 / 任务 / 个人安排。第四类「学习计划」已在 B6 删除
+>   （`EventType`、紫色色板、`legacyCalendarType` 全部移除）。
+> - **消息没有六态七筛选**：只剩「待处理 / 已处理 / 回收站」三条轴，
+>   每条消息三条去路（转为清单 / 转化为已处理 / 删除）。
+> - **数据源唯一**：`ArrangementStore`（`lib/shared/data/arrangement_store.dart`），
+>   清单 / 概览 / 日历 / 消息关联全部是它的只读投影。
+> - **AI 接管**：本地关键词规则，不联网、不读通知、不申请权限，
+>   设置与草稿只在本次运行会话内有效。
+> - **仍然没有**：真实数据库与持久化、真实通知监听、本地 AI 模型、云同步。
+>
+> 本文中凡与上述五条冲突的描述，属于**历史版本**，不要当成当前行为。
+
+
 > 依据《TaskFlow Offline 1.0 UI/UX 视觉与交互设计规范 V1.0》落地的实施文档。
 > 视觉定位：**「理性科技，温和效率」**（Rational Tech, Gentle Efficiency）。
 > 方向：**现代模块化卡片风（Modern Card-UI）+ 品牌专属「深蓝紫」科技色**。

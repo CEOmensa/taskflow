@@ -1753,3 +1753,90 @@ SHA-256：F738FD8889F5FBF76D4ACF7875A7A784A509F44B5C655B11A74312B92DEC2A38
   这是「三处一致」的必然结果。
 - 演示数据只存在内存，退出应用即恢复（包括本次拖动）。
 - 拖动中的块提到最上层，但底下的块仍可能被压住一角；没有「目标位置高亮框」。
+
+---
+
+# 附录：V2.7 最终一轮（B8，2026-11-21）
+
+> 本附录是**当前版本**的测试结果。上面一到八章是 V2.6 的记录，保留历史事实。
+
+## 一、环境
+
+```bash
+env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
+  "C:/Users/Mensa/dev/toolchain/flutter/bin/flutter.bat" analyze lib test
+env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
+  "C:/Users/Mensa/dev/toolchain/flutter/bin/flutter.bat" test
+```
+
+摘代理是必须的：本机 `HTTP_PROXY` 常驻，会让 `flutter_tester` 连不上
+127.0.0.1 的 WebSocket，表现为**所有用例在 loading 阶段失败**（一行都没跑）。
+
+## 二、静态分析
+
+```
+Analyzing 2 items...
+No issues found! (ran in 5.5s)
+```
+
+## 三、全量测试
+
+```
+00:38 +533: All tests passed!
+```
+
+| 阶段 | 条数 | 文件数 |
+|---|---|---|
+| V2.6 交付 | 335 | 约 35 |
+| B6 后 | 474 | — |
+| B7 后 | 527 | 52 |
+| **B8（最终）** | **533** | **53** |
+
+B8 唯一新增文件：`test/final_consistency_test.dart`（6 条，端到端一致性）。
+
+## 四、B8 新增用例
+
+| 用例 | 守的是什么 |
+|---|---|
+| 场景一：消息转为考试 → 已处理 / 清单 / 概览 / 日历四处同一 id | 四端同一行记录，原文与来源不变 |
+| 场景一续：三类各转一条，日历投影的 id 与类型都对得上 | 三类都能落库、投影不重不丢 |
+| 场景二：消息进回收站 → 安排仍在；永久删除后成为无来源安排 | 两条状态轴互不牵连 |
+| 场景三：清单勾选完成 → 概览 / 日历 / 消息关联安排同步 | 完成态只有一个来源 |
+| 场景四：日历拖动改时间 → 三处时间一致，原文 / 来源 / 完成态不变 | 改时间不撤销完成 |
+| 场景四续：详情里改时间 → 清单 / 概览 / 日历同步，原文与来源不变 | 改标题后旧标题在概览消失（没有第二份记录） |
+
+## 五、这一轮踩到的坑（写给下一次）
+
+1. **测试视口 800×600 里，底部按钮会「静默点空」**。`AppBottomSheet` 与导入页都是
+   `SingleChildScrollView`，按钮文字中心正好压在 y=600 的边界上，`tester.tap`
+   只产生 warning 不报错 → 用例看似通过、数据没变。统一先
+   `ensureVisible` / `scrollUntilVisible` 再点。
+2. **`ClockLabel.of` 输出补零的「09:00」**，不是「9:00」。断言写错会白跑一轮。
+3. **`store.convert` 是幂等的**：同一条消息第二次调用返回原记录、不覆盖类型。
+   要测「三类都能转」必须用三条不同的消息。
+4. **`find.byType(TextField)` 只返回当前路由的**（下层路由 offstage 被跳过），
+   所以弹面板后拿到的仍是 3 个：内容 / 群名 / 发送人。
+5. **模拟器同时在跑会拖慢测试**：本轮先跑完测试再启模拟器，没有出现
+   `did not complete`。
+
+## 六、这一轮改过的既有断言（只有一条）
+
+`test/time_and_sync_test.dart` 里原有一条「消息页不含任何 AI 字样」——
+B7 新增了「AI 接管」入口，原断言的对象已经不存在。改成了**逐条点名** 7 个旧过程态
+文案（待识别 / 待确认消息 / AI 提取中 / AI 已识别 / AI 已转化 / 疑似重复 / 已生成任务），
+比原来更严格。**没有任何业务断言被删除或放宽。**
+
+## 七、APK 与设备
+
+| 项 | 值 |
+|---|---|
+| 产物 | `dist/TaskFlow-v2.7.0-internal.apk`（54,308,046 字节） |
+| SHA-256 | `B9A89278E2C54885DD7BC5B2909AD7DFBAD223015B268830922C0708FD78FA00` |
+| versionName / Code | `2.7.0` / `21` |
+| 签名 | debug 证书，APK Signature v2 |
+| 权限 | 仅 `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，**无 INTERNET** |
+| 设备 | Android 14 模拟器（API 34，1080×2400 / 420dpi，AVD `tf_test`） |
+| 安装 | `adb install -r` → `Success`；2.6.0 → 2.7.0 覆盖升级成功 |
+| 截图 | 25 张（`docs/screenshots/b8_*.png`） |
+
+**物理真机仍未验证**，原因与补做计划见 `docs/v2.7_final_delivery.md` 第十四节。

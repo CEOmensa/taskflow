@@ -13,8 +13,9 @@
 > - 上一个提交 `177894f`（B6 补测），本批次未回退它。
 > - B7 的提交信息以「V2.7 B7」开头，见 `git log`。
 >
-> **真机走查与 APK 两项仍未完成**，见第九、十一节。这两项是 B5 / B6 遗留 +
-> B7 新增的同一批真机工作，不能因为「测试都过了」当作已完成。
+> **真机走查当时仍未完成**（APK 已在 B8 补出），见第九节。真机走查是 B5 / B6 遗留 +
+> B7 新增的同一批工作，不能因为「测试都过了」当作已完成；B8 在模拟器上补做了
+> 其中能做的部分，物理真机仍欠着。
 
 ---
 
@@ -471,11 +472,22 @@ No issues found! (ran in 3.7s)
 
 ## 十一、APK
 
-**未构建。** `pubspec.yaml` 仍是 `version: 2.6.0+20`；版本号统一在 B8 改为
-`2.7.0+21`，届时一次出包并记录路径 / 版本 / 签名类型 / SHA-256
-（流程见 `docs/release_signing.md`，脚本 `tools/build_apk.sh --internal`）。
+**B7 执行当时未构建**（`pubspec.yaml` 还是 `2.6.0+20`，版本统一留给 B8）。
+这一条按当时的实际情况保留，不改写成「已完成」。
 
-本批次因此**没有**新的 APK 路径与哈希可填，原因写在上一段，不编造。
+B8 已补上出包，实际产物：
+
+| 项 | 值 |
+|---|---|
+| 路径 | `dist/TaskFlow-v2.7.0-internal.apk`（归档 `历史版本/V2.7.0.apk`） |
+| 大小 | 54,308,046 字节（51.8 MB） |
+| 版本 | `versionName 2.7.0` / `versionCode 21` |
+| 签名 | `CN=Android Debug`，APK Signature v2（内部测试，不对外） |
+| SHA-256 | `B9A89278E2C54885DD7BC5B2909AD7DFBAD223015B268830922C0708FD78FA00` |
+| 权限 | 仅 `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，**无 INTERNET / 无通知监听** |
+
+完整的核对过程（badging、权限、覆盖升级、安装）见
+[`v2.7_final_delivery.md`](v2.7_final_delivery.md) 第十一、十二节。
 
 ---
 
