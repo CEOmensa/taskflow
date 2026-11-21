@@ -16,7 +16,7 @@
 | Android SDK | compile 36 / min 24 / target 36 |
 | 第三方依赖 | **0 个**（只用 Flutter SDK 自带包） |
 | 交付产物 | `dist/TaskFlow-v2.7.0-internal.apk`（51.8 MB / 54,308,046 字节） |
-| SHA-256 | `B9A89278E2C54885DD7BC5B2909AD7DFBAD223015B268830922C0708FD78FA00` |
+| SHA-256 | `1DA1F71CF3F4120F20B987C11B702C94455BEBC3EB09558A8A0D3F9BC2E3E755` |
 | 签名 | Android debug 证书 + APK Signature v2（内部测试用，正式方案见 `docs/release_signing.md`） |
 | 自动化测试 | **572 条全部通过**（55 个测试文件）；`flutter analyze lib test` 无问题 |
 | 设备验证 | Android 14 模拟器（1080×2400 / 420dpi，AVD `tf_test`）实装跑通，25 张走查截图见 `docs/screenshots/b8_*.png`；**物理真机仍未验证** |
@@ -613,7 +613,7 @@ adb install -r dist/TaskFlow-v2.7.0-internal.apk
 sha256sum dist/TaskFlow-v2.7.0-internal.apk
 ```
 
-应为 `B9A89278E2C54885DD7BC5B2909AD7DFBAD223015B268830922C0708FD78FA00`。对不上就不要安装。
+应为 `1DA1F71CF3F4120F20B987C11B702C94455BEBC3EB09558A8A0D3F9BC2E3E755`。对不上就不要安装。
 
 ### 5. 关于升级
 

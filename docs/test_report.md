@@ -1831,7 +1831,7 @@ B7 新增了「AI 接管」入口，原断言的对象已经不存在。改成�
 | 项 | 值 |
 |---|---|
 | 产物 | `dist/TaskFlow-v2.7.0-internal.apk`（54,308,046 字节） |
-| SHA-256 | `B9A89278E2C54885DD7BC5B2909AD7DFBAD223015B268830922C0708FD78FA00` |
+| SHA-256 | `1DA1F71CF3F4120F20B987C11B702C94455BEBC3EB09558A8A0D3F9BC2E3E755` |
 | versionName / Code | `2.7.0` / `21` |
 | 签名 | debug 证书，APK Signature v2 |
 | 权限 | 仅 `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，**无 INTERNET** |
