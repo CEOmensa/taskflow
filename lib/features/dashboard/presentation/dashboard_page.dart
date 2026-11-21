@@ -205,7 +205,7 @@ class _DashboardPageState extends State<DashboardPage>
             completed: progress.completed,
             pending: progress.pending,
             overdue: progress.overdue,
-            onTap: () => _openWorkbench(WorkbenchTab.tasks),
+            onTap: () => _openWorkbench(WorkbenchTab.checklist),
           ),
           const SizedBox(height: AppSpacing.sectionGap),
 
@@ -214,7 +214,7 @@ class _DashboardPageState extends State<DashboardPage>
             title: '近期安排',
             subtitle: hasAny ? '先处理逾期，再看今天' : '现在没有要赶的安排',
             actionLabel: '全部安排',
-            onAction: () => _openWorkbench(WorkbenchTab.tasks),
+            onAction: () => _openWorkbench(WorkbenchTab.checklist),
           ),
           const SizedBox(height: AppSpacing.m),
           RecentArrangementsSection(

@@ -13,12 +13,15 @@ import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
 import '../../../shared/models/arrangement.dart';
 import '../../../shared/models/task_item.dart';
-import '../../inbox/domain/due_parser.dart';
+import '../../ai_takeover/domain/arrangement_classifier.dart';
 
 /// 快速添加能创建的三类东西。
 ///
 /// V2.0 初版只开放「任务」，考试标成「未开放」；验收判定这不符合策划案
 /// 第八章「任务、考试、个人安排均可通过统一面板创建」。现在三类都真实可写。
+///
+/// **「任务」只是三类中的一类**，和工作台顶部那个叫「清单」的入口不是一件事：
+/// 清单里三类平权，任务只是其中一类。
 enum QuickAddKind {
   task('任务'),
   exam('考试'),
@@ -201,14 +204,24 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
   /// 两者互斥；同时存在时以它为准——它带类型，能预选正确的类型胶囊。
   Arrangement? get _editingArrangement => widget.editingArrangement;
 
+  /// 「识别判不了类型」时必须把三选一露出来。
+  ///
+  /// 判不了就不保存——不能拿默认的「任务」当兜底，那正是旧实现的毛病：
+  /// 「明天晚上和同学吃饭」被写成任务，用户以为系统判错了，其实系统
+  /// 根本没判。现在宁可多问一句。
+  bool get _needsKindChoice =>
+      !widget.isEditing && _result != null && _kind == null;
+
   /// 类型三选一到底显不显示。
   ///
+  /// - 判不了类型时**强制显示**（否则用户没法保存，也没有「其他」可选）；
   /// - 显式传值优先（回收站的「恢复到清单」传 true）；
   /// - 编辑**安排**时显示：三类平权，改类型是正常操作；
   /// - 编辑**任务**（旧入口）时隐藏：那条路径本来就是任务页进来的。
   bool get _showKinds =>
-      widget.showKindSelector ??
-      (_editingArrangement != null ? true : !widget.isEditing);
+      _needsKindChoice ||
+      (widget.showKindSelector ??
+          (_editingArrangement != null ? true : !widget.isEditing));
 
   late final TextEditingController _text = TextEditingController(
     text: _editing?.title ??
@@ -220,10 +233,26 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
   );
 
   /// 打开时的类型：编辑安排就按它原来的类型，否则用调用方指定的。
-  late QuickAddKind _kind =
+  ///
+  /// **可空**：识别判不了类型时置空，界面会要求用户自己选一个。
+  ///
+  /// 默认值（[QuickAddSheet.initialKind]，通常是「任务」）只是**起点**，
+  /// 不等于用户的选择——见 [_kindPicked]。
+  late QuickAddKind? _kind =
       _kindOf(_editingArrangement?.arrangementType) ?? widget.initialKind;
 
-  late TaskCategory _category = _editing?.category ?? _categoryOf(_kind);
+  /// 用户是否**亲手点过**类型胶囊（或从「添加考试」这类入口带着类型进来）。
+  ///
+  /// 这条标志是「用户手动选择优先」的唯一依据：
+  /// - `false`：识别结果可以覆盖类型（默认的「任务」不算选择）；
+  /// - `true`：识别结果**不能**静默覆盖，只在提示里说明分歧。
+  ///
+  /// 从概览「添加考试」这类入口进来时算 `true`——用户点的按钮就写着
+  /// 「考试」，那不是默认值，是他已经选过的。
+  late bool _kindPicked = widget.initialKind != QuickAddKind.task;
+
+  late TaskCategory _category =
+      _editing?.category ?? _categoryOf(_kind ?? widget.initialKind);
 
   late int? _duration =
       _editing?.durationMinutes ?? _editingArrangement?.durationMinutes;
@@ -267,7 +296,15 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
 
   /// 上一次识别用的原文。用来判断「原文变了但没重新识别」。
   String _parsedFrom = '';
-  DueGuess? _guess;
+
+  /// 上一次识别的完整结果（类型 + 时间 + 理由）。
+  ///
+  /// 面板**不再自己解析一遍**：类型、时间、耗时全部来自
+  /// [ArrangementClassifier]。AI 接管用的是同一个分类器——两套规则迟早会
+  /// 分叉，分叉之后同一条消息在消息页判成任务、在快速添加判成个人安排，
+  /// 用户没有任何办法解释这件事。
+  ClassificationResult? _result;
+
   String _guessNote = '还没有识别：点右侧「识别」，或者自己选日期。';
 
   @override
@@ -359,35 +396,63 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
     return true;
   }
 
+  /// 跑一次识别：类型、时间、耗时一起出来。
+  ///
+  /// 三件事的优先级是固定的：
+  /// 1. **用户亲手选过类型** → 识别只解释，不改类型；
+  /// 2. 没选过 → 类型跟着识别走（识别判不了就清空，交给用户选）；
+  /// 3. 时间永远是识别结果覆盖——面板没有「用户手选的截止时间」这种
+  ///    需要保护的状态，用户改过时间再点识别，就是想让识别重新给一次。
   void _parse() {
     final String raw = _text.text.trim();
     if (raw.isEmpty) {
       AppFeedback.message(context, '先写一句话，例如「明天下午 3 点交高数作业」');
       return;
     }
-    final DueGuess guess = DueParser.parse(
-      raw,
-      receivedAt: AppClock.now(),
-      now: AppClock.now(),
+    final DateTime now = AppClock.now();
+    final ClassificationResult result = ArrangementClassifier.classify(
+      text: raw,
+      summary: raw,
+      receivedAt: now,
+      now: now,
     );
     setState(() {
       _parsedFrom = raw;
-      _guess = guess;
-      _category = _guessCategory(raw);
-      if (guess.recognized) {
-        _dueAt = guess.dueAt;
-        _dueHasTime = guess.hasTime;
-        _guessNote = guess.evidence == null
+      _result = result;
+      _category = _categoryFor(raw, result.type);
+
+      if (result.dueAt != null) {
+        _dueAt = result.dueAt;
+        _dueHasTime = result.dueHasTime;
+        _guessNote = result.timeEvidence == null
             ? '识别到时间，已填进下面的日期/时间。'
-            : '识别到「${guess.evidence}」，已填进下面的日期/时间，请核对。';
-        if (guess.note != null) {
-          _guessNote = '$_guessNote ${guess.note}';
+            : '识别到「${result.timeEvidence}」，已填进下面的日期/时间，请核对。';
+        if (result.timeNote != null) {
+          _guessNote = '$_guessNote ${result.timeNote}';
         }
       } else {
-        _guessNote = guess.note ??
+        _guessNote = result.timeNote ??
             '这句话里没有能落到具体某一天的时间，日期先留空——我不会替你编一个。';
       }
+
+      // 类型：只有用户没亲手选过，识别才有权改。
+      if (!_kindPicked) {
+        _kind = _kindOf(result.type);
+      }
     });
+  }
+
+  /// 按识别出的类型决定要不要写的旧分类（只存数据，界面不再展示）。
+  TaskCategory _categoryFor(String text, ArrangementType? type) {
+    switch (type) {
+      case ArrangementType.exam:
+        return TaskCategory.examReview;
+      case ArrangementType.task:
+        return _guessCategory(text);
+      case ArrangementType.personal:
+      case null:
+        return TaskCategory.personal;
+    }
   }
 
   /// 按关键词猜分类。猜错代价很小（只是标签），所以用简单规则即可。
@@ -474,12 +539,19 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
 
   void _submit() {
     final String title = _text.text.trim();
+    final QuickAddKind? kind = _kind;
+    if (kind == null) {
+      // 识别判不了类型时必须让用户自己选：三类是写进中央 Store 的
+      // `arrangementType`，没有第四种「未分类」可写。
+      AppFeedback.message(context, '先选一个类型：考试 / 任务 / 个人安排');
+      return;
+    }
     if (title.isEmpty) {
-      // 名称是唯一必填项。提示语不写「先写一句话」：从任务页的「添加任务」
+      // 名称是唯一必填项。提示语不写「先写一句话」：从清单页的「添加安排」
       // 进来时用户面对的就是一个名称输入框，说「一句话」会让他以为走错了。
       AppFeedback.message(
         context,
-        _kind == QuickAddKind.task ? '先填任务名称再保存' : '先填安排名称再保存',
+        kind == QuickAddKind.task ? '先填任务名称再保存' : '先填安排名称再保存',
       );
       return;
     }
@@ -493,7 +565,7 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
         title: title,
         category: _category,
         durationMinutes: _duration,
-        kind: _kind,
+        kind: kind,
         dueAt: _dueAt,
         dueHasTime: _dueAt == null ? true : _dueHasTime,
         note: _note.text.trim(),
@@ -501,15 +573,45 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
     );
   }
 
+  /// 类型那一行的说明。null = 还没识别过，不占地方。
+  ///
+  /// 三种情形说三句不同的话，别让用户猜「为什么它没变」：
+  /// 1. 判不了 → 明确写「无法确定类型，请手动选择」；
+  /// 2. 用户手选过、识别想改 → 说明分歧，并写清「保留你的选择」；
+  /// 3. 没手选过 → 写识别结论 + 依据。
+  String? _kindNote() {
+    final ClassificationResult? result = _result;
+    if (result == null) {
+      return null;
+    }
+    if (_kindPicked && _kind != null) {
+      if (result.type == null) {
+        return '识别判不了类型，保留你选的「${_kind!.label}」。想改就点上面的胶囊。';
+      }
+      if (_kindOf(result.type) != _kind) {
+        return '识别更倾向「${result.type!.label}」，你手动选了「${_kind!.label}」，'
+            '保留你的选择（想换就点「${result.type!.label}」）。';
+      }
+      return '识别结果和你选的「${_kind!.label}」一致：${result.reason}';
+    }
+    if (result.type == null) {
+      return '无法确定类型，请手动选择：考试 / 任务 / 个人安排。';
+    }
+    return '识别为「${result.type!.label}」：${result.reason}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
     // 识别过、但用户又改了原文 —— 此时结果已经对不上了，必须明确告诉用户
     // 去重新识别，而不是让旧结果静静躺在那儿冒充新结果。
-    final bool stale = _guess != null && _parsedFrom != _text.text.trim();
+    final bool stale = _result != null && _parsedFrom != _text.text.trim();
     final String note = stale
         ? '原文已修改，点「识别」按新内容重新识别（当前结果仍按上一次的原文）。'
         : _guessNote;
+    // 原文一变，类型的判断依据也过期了：这时只留「请重新识别」这一条，
+    // 不再显示上一次的类型理由，否则用户会以为类型已经按新原文更新过。
+    final String? kindNote = stale ? null : _kindNote();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -591,6 +693,30 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
 
         if (_showKinds) ...<Widget>[
           _label(context, '类型'),
+          if (kindNote != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.xs),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(
+                  _kind == null
+                      ? Icons.error_outline_rounded
+                      : Icons.check_circle_outline_rounded,
+                  size: 15,
+                  color: _kind == null ? palette.dangerInk : palette.brandInk,
+                ),
+                const SizedBox(width: AppSpacing.xs),
+                Expanded(
+                  child: Text(
+                    kindNote,
+                    style: AppTypography.caption(context).copyWith(
+                      color: _kind == null ? palette.dangerInk : null,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: AppSpacing.s),
           Wrap(
             spacing: AppSpacing.s,
@@ -602,6 +728,9 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
                   selected: _kind == kind,
                   onTap: () => setState(() {
                     _kind = kind;
+                    // 点过就算「用户选的」：之后再点识别，结果只解释、
+                    // 不覆盖。默认的「任务」不走这里，所以它仍然可被覆盖。
+                    _kindPicked = true;
                     // 换类型时把分类带过去，少让用户点一次：
                     // 建考试默认就是「考试复习」，个人安排默认「个人计划」。
                     if (kind == QuickAddKind.exam) {
@@ -798,8 +927,9 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
             // 任务不再标「分类：个人计划」——V2.5 起分类从界面退役。
             // 考试 / 个人安排仍要标类型：它决定这条记录写进日历的哪一类，
             // 是用户能看懂的实质信息，不是内部分类标签。
-            if (_kind != QuickAddKind.task)
-              StatusTag(label: '类型：${_kind.label}', tone: StatusTone.brand),
+            // `_kind == null` 时不标：那时还没选，标「类型：null」既没意义又难看。
+            if (_kind != null && _kind != QuickAddKind.task)
+              StatusTag(label: '类型：${_kind!.label}', tone: StatusTone.brand),
             const StatusTag(label: '演示数据 · 退出后不保存', tone: StatusTone.neutral),
           ],
         ),
@@ -809,7 +939,13 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
           label: widget.submitLabel ??
               (widget.isEditing
                   ? '保存修改'
-                  : (_kind == QuickAddKind.task ? '加入任务列表' : '加入日历')),
+                  : switch (_kind) {
+                      // 判不了类型时按钮直接写下一步该做什么，
+                      // 比「加入日历」诚实——点了也保存不了。
+                      null => '先选类型再保存',
+                      QuickAddKind.task => '加入任务列表',
+                      QuickAddKind.exam || QuickAddKind.personal => '加入日历',
+                    }),
           icon: widget.isEditing ? Icons.check_rounded : Icons.add_rounded,
           onPressed: _submit,
         ),
@@ -819,6 +955,9 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
               ? '保存后立刻更新清单、详情和日历。改错了可以在提示条上撤销；'
                   '这些改动仍然只存在当前运行会话里，退出应用后恢复初始演示数据。'
               : switch (_kind) {
+                  null =>
+                    '类型还没定：先在上面选一个，三类都会写进清单、概览和日历。'
+                        '我不替你默认成任务——猜错了你反而要去改两遍。',
                   QuickAddKind.task =>
                     '保存后只写入当前运行会话：清单、概览统计、日历都会立刻变化，'
                         '退出应用后恢复初始演示数据。',

@@ -62,7 +62,7 @@ void main() {
     addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
   }
 
   /// 任务页顶部那行「只填名称」的输入框。

@@ -17,17 +17,27 @@ import 'support/workbench_nav.dart';
 ///
 /// | 消息 | 内容要点 | 结果 |
 /// |---|---|---|
-/// | msg-002 | 高数作业 | 任务（高）|
+/// | msg-002 | 高数作业明天交 | 任务（高）|
 /// | msg-006 | 四级模拟考 | 考试（高）|
-/// | msg-009 | 实验报告 | 任务（高）|
-/// | msg-010 | 预习报告 | 任务（高）|
-/// | msg-001 | 课程调整 | 判不了 |
-/// | msg-004 | 研讨间到期 | 判不了 |
-/// | msg-007 | 社团 + 活动 | 判不了（两类冲突）|
-/// | msg-008 | 奖学金材料 | 判不了 |
+/// | msg-007 | 社团部长要活动策划 | 任务（高）|
+/// | msg-008 | 辅导员要奖学金材料 | 任务（高）|
+/// | msg-009 | 帮我带一份实验报告 | 任务（高）|
+/// | msg-010 | 预习报告交到 3 号楼 | 任务（高）|
+/// | msg-001 | 课程调整（没有要做的事）| 判不了 |
+/// | msg-004 | 研讨间到期（地点 + 时间）| 判不了 |
 ///
-/// 所以「全自动」会转 4 条、留 4 条。这个数字不是巧合，是种子与规则一起
+/// 所以「全自动」会转 6 条、留 2 条。这个数字不是巧合，是种子与规则一起
 /// 决定的；改种子或改词表时它应该跟着变，测试会立刻告诉你。
+///
+/// **B9 变化**：原来 msg-007 / msg-008 判不了（「社团 + 活动」两类冲突、
+/// 「材料」不在词表里），msg-009 靠一个「报告」硬判成任务。规则改成
+/// 「按信号强度、要能看到谁要求 / 承担了什么」之后：
+/// - msg-007 有「部长要我交策划」→ 任务，正是指令里点名的那一类；
+/// - msg-008 有「辅导员 + 材料 + 交到」→ 任务；
+/// - msg-009 有「帮我…」这个明确的请求 → 任务；
+/// - msg-001 / msg-004 仍然判不了（一条通知、一条到期提醒，没有要做的事）。
+/// 这不是放宽断言，是把判错的改对：冲突情形改由
+/// `type_rule_engine_test.dart` 用构造出来的句子覆盖。
 void main() {
   final DateTime fixedNow = DateTime(2026, 11, 21, 9, 30);
 
@@ -54,14 +64,14 @@ void main() {
   const List<String> highConfidenceIds = <String>[
     'msg-002',
     'msg-006',
+    'msg-007',
+    'msg-008',
     'msg-009',
     'msg-010',
   ];
   const List<String> lowConfidenceIds = <String>[
     'msg-001',
     'msg-004',
-    'msg-007',
-    'msg-008',
   ];
 
   group('全自动模式', () {
@@ -69,7 +79,7 @@ void main() {
       final ({int drafted, int converted}) result =
           AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
 
-      expect(result.converted, 4);
+      expect(result.converted, 6);
       for (final String id in highConfidenceIds) {
         final Arrangement arrangement =
             ArrangementStore.instance.byMessageId(id)!;
@@ -95,7 +105,7 @@ void main() {
           a.messageId!,
       };
       expect(pending, containsAll(lowConfidenceIds));
-      expect(pending.length, 4, reason: '8 条里转了 4 条');
+      expect(pending.length, 2, reason: '8 条里转了 6 条');
 
       for (final String id in lowConfidenceIds) {
         final AiDraft? draft = AiTakeoverStore.instance.draftOf(id);
@@ -106,15 +116,17 @@ void main() {
         expect(ArrangementStore.instance.byMessageId(id)!.isActive, isFalse);
       }
 
-      // 两种「判不了」的原因要能分辨：一个是题材不认识，一个是两类冲突。
-      expect(
-        AiTakeoverStore.instance.draftOf('msg-007')!.reason,
-        contains('无法只归一类'),
-      );
-      expect(
-        AiTakeoverStore.instance.draftOf('msg-004')!.reason,
-        contains('不做猜测'),
-      );
+      // 剩下的两条都是「原文里没有要做的事」，理由必须说清是「不做猜测」，
+      // 而不是含糊地写一句「无法识别」。
+      // （「两类冲突」的用例不在这批种子里了，改由 type_rule_engine_test
+      //   用构造句子覆盖——种子里每一条现在都能判出确定的类型。）
+      for (final String id in lowConfidenceIds) {
+        expect(
+          AiTakeoverStore.instance.draftOf(id)!.reason,
+          contains('不做猜测'),
+          reason: '$id 的说明要讲清为什么判不了',
+        );
+      }
     });
 
     test('自动转换后进入已处理二级列表', () {
@@ -124,10 +136,10 @@ void main() {
         for (final Arrangement a in ArrangementStore.instance.processedMessages)
           a.messageId!,
       };
-      // 原来的 msg-003 / msg-005 已经在已处理里，加上新转的 4 条。
+      // 原来的 msg-003 / msg-005 已经在已处理里，加上新转的 6 条。
       expect(processed, containsAll(highConfidenceIds));
-      expect(processed.length, 6);
-      expect(ArrangementStore.instance.pendingMessageCount, 4);
+      expect(processed.length, 8);
+      expect(ArrangementStore.instance.pendingMessageCount, 2);
     });
 
     test('清单、概览、日历同步出现', () {
@@ -206,7 +218,7 @@ void main() {
 
       await tester.pumpWidget(const TaskFlowApp());
       await tester.pumpAndSettle();
-      await openWorkbenchTab(tester, '任务');
+      await openWorkbenchTab(tester, '清单');
       await tester.pump(const Duration(milliseconds: 400));
 
       expect(

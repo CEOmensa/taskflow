@@ -257,7 +257,7 @@ void main() {
     await tester.pump();
     await tapSheetButton(tester, '加入任务列表');
 
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
     expect(find.text('给工作台看的任务'), findsWidgets);
   });
 }

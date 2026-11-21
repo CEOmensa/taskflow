@@ -50,7 +50,7 @@ void main() {
     addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
 
     final Finder card = find.text(title).first;
     await tester.ensureVisible(card);

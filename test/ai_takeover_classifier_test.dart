@@ -80,20 +80,35 @@ void main() {
     test('个人参加的竞赛 / 比赛 → 个人安排', () {
       expect(classify('我报名了校数学竞赛，周日上午。').type,
           ArrangementType.personal);
-      expect(classify('校园歌手比赛初赛在周五晚上。').type,
+      // B9 起要能看出「谁报的名」：只写「比赛」不说明是考试、学校派发
+      // 还是个人报名，判不了（见「低置信度」一组）。
+      expect(classify('我报名参加校园歌手比赛，周五晚上初赛。').type,
           ArrangementType.personal);
     });
   });
 
   group('低置信度', () {
-    test('同时命中两类 → 低置信度，不静默选择', () {
-      // 「社团」是任务线索，「活动」是个人安排线索：两边都成立。
+    test('两类线索都只有名词、都不足以定类型 → 不静默选择', () {
+      // 「社团」是任务侧的角色词，「活动」是个人侧的活动词——两个都只是
+      // 名词，既没有「谁要求」，也没有「我报名」，所以判不了。
       final ClassificationResult result =
-          classify('社团部长：下周的活动策划要交，顺便约个时间讨论。');
+          classify('社团活动：下周三下午在活动室。');
 
       expect(result.type, isNull, reason: '不能替用户在两类里挑一个');
       expect(result.isHighConfidence, isFalse);
       expect(result.confidence, lessThan(ArrangementClassifier.highConfidence));
+      expect(result.reason, contains('不做猜测'));
+      expect(result.matched.length, 2);
+    });
+
+    test('一边是工作、一边是个人安排 → 也算判不了', () {
+      // 「提交活动策划」确实是工作，「约饭」确实是个人安排，
+      // 两边都够强，谁也不能压过谁 → 交给人选。
+      final ClassificationResult result =
+          classify('提交活动策划，晚上和室友约饭。');
+
+      expect(result.type, isNull);
+      expect(result.confidence, ArrangementClassifier.ambiguousConfidence);
       expect(result.reason, contains('无法只归一类'));
       expect(result.matched.length, 2);
     });

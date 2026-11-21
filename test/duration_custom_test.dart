@@ -59,7 +59,7 @@ void main() {
     addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
 
     // 先在任务页的输入栏写名称；打开面板时会带进去。
     await tester.enterText(find.byType(TextField).first, name);

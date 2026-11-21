@@ -31,7 +31,7 @@ void main() {
   Future<void> openTasks(WidgetTester tester) async {
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
   }

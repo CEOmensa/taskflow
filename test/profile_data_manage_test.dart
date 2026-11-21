@@ -162,7 +162,7 @@ void main() {
     }
   });
 
-  testWidgets('点「任务」格：跳到工作台的任务 Tab', (WidgetTester tester) async {
+  testWidgets('点「任务」格：跳到工作台的清单 Tab', (WidgetTester tester) async {
     await openProfile(tester);
 
     await tester.tap(

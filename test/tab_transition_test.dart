@@ -172,7 +172,7 @@ void main() {
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
 
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
 
     // 任务页顶部第一个输入框是搜索框（点搜索图标后才出现的那一个，
     // 这里直接输入名称搜索）。

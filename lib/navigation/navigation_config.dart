@@ -12,9 +12,17 @@ import '../shared/models/task_item.dart';
 enum AppTab { workbench, calendar, aiAssistant, profile }
 
 /// 工作台内部的三个 Tab（策划案 2.1-A）。
+///
+/// **V2.7 B9 起第二个入口叫「清单」，不叫「任务」。**
+/// 清单页从 B4 起就是三类平权（考试 / 任务 / 个人安排同屏），把它叫「任务」
+/// 会让用户以为考试不在里面；而「任务」本身仍然是一类安排的**类型名**，
+/// 这个词在类型胶囊、类型标签、详情页里照旧使用。
+///
+/// 枚举名也跟着从 `tasks` 改成 `checklist`：留着一个叫 tasks 的枚举值
+/// 去渲染「清单」，下次改文案的人一定会把它改回去。
 enum WorkbenchTab {
   overview('概览'),
-  tasks('任务'),
+  checklist('清单'),
   messages('消息');
 
   const WorkbenchTab(this.label);

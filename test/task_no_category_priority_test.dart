@@ -41,7 +41,7 @@ void main() {
     addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
   }
 
   testWidgets('任务页：分类筛选行与排序行都不再出现',

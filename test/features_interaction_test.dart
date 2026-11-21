@@ -43,7 +43,7 @@ void main() {
   /// 其余图标（日历、我的）仍然直接点底部栏目。
   Future<void> openTab(WidgetTester tester, IconData icon) async {
     if (icon == Icons.assignment_outlined) {
-      await openWorkbenchTab(tester, '任务');
+      await openWorkbenchTab(tester, '清单');
       return;
     }
     if (icon == Icons.inbox_outlined) {

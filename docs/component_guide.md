@@ -206,19 +206,20 @@ AppBottomSheet / EmptyState / PrimaryButton` 等都在 **≥3 个页面**使用�
 
 `design_system/components/segmented_control.dart`
 
-工作台顶部「概览 / 任务 / 消息」的切换器。`AnimatedPositioned` 滑动指示器，
+工作台顶部「概览 / 清单 / 消息」的切换器（V2.7 B9 起；此前「清单」叫「任务」，
+只是入口改名，三类安排里的「任务」类型标签不变）。`AnimatedPositioned` 滑动指示器，
 220ms `easeOutCubic`；每个分段包 `Semantics(button: true, selected: ...)`。
 
 ```dart
 AppSegmentedControl(
-  labels: const <String>['概览', '任务', '消息'],
+  labels: const <String>['概览', '清单', '消息'],
   selectedIndex: index,
   onChanged: (int i) => setState(() => index = i),
 )
 ```
 
 > 测试里要点某个 Tab，必须用 `find.descendant(of: find.byType(AppSegmentedControl),
-> matching: find.text('任务'))` 限定——页面正文里也有「任务」这两个字。
+> matching: find.text('清单'))` 限定——页面正文里也有「清单」「任务」这些字。
 
 ### 5.2 `ProgressRing` / `ProgressRingSummary`（进度环）
 

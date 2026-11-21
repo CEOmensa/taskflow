@@ -71,6 +71,10 @@ enum _TaskGroup {
 
 /// 清单页（V2.7 B4 起直接读 [ArrangementStore]）。
 ///
+/// **类名保留 `TasksPage` 是历史包袱**：B9 把入口与标题改成「清单」，
+/// 但类名被 20 多个测试文件按类型查找（`find.byType(TasksPage)`），
+/// 改名要牵动一整批断言，收益为零。看到 `TasksPage` 就理解成「清单页」。
+///
 /// ## 数据源换了什么
 ///
 /// 以前读 `DemoTaskStore.items`，那只是「类型 = 任务」的投影——考试与
@@ -509,7 +513,7 @@ class _TasksPageState extends State<TasksPage>
     return AppScaffold(
       showHeader: !widget.embedded,
       useSafeArea: !widget.embedded,
-      title: AppStrings.tasks,
+      title: AppStrings.checklist,
       subtitle: '共 ${all.length} 项 · ${AppStrings.demoBadge}',
       trailing: _searchButton(context, palette),
       body: widget.embedded

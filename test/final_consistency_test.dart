@@ -189,7 +189,7 @@ void main() {
     expect(store.pendingMessages.any((Arrangement m) => m.id == saved.id), isFalse);
 
     // ③ 清单：卡片绑定的就是这条记录。
-    await openTab(tester, '任务');
+    await openTab(tester, '清单');
     await revealInTasks(tester, planTitle);
     expect(inTasks(planTitle), findsOneWidget);
     expect(cardIdOf(tester, inTasks(planTitle)), saved.id);
@@ -272,7 +272,7 @@ void main() {
     expect(store.byId(saved.id)!.isActive, isTrue);
 
     // 清单 / 概览 / 日历三处照旧能看到它。
-    await openTab(tester, '任务');
+    await openTab(tester, '清单');
     await revealInTasks(tester, title);
     expect(inTasks(title), findsOneWidget);
     await openTab(tester, '概览');
@@ -289,7 +289,7 @@ void main() {
     expect(after.arrangementType, ArrangementType.task);
     expect(after.isActive, isTrue);
 
-    await openTab(tester, '任务');
+    await openTab(tester, '清单');
     await revealInTasks(tester, title);
     expect(inTasks(title), findsOneWidget);
     await openTab(tester, '概览');
@@ -303,7 +303,7 @@ void main() {
     final Arrangement saved = await convertByUi(tester, ArrangementType.task);
     final String title = saved.arrangementTitle!;
 
-    await openTab(tester, '任务');
+    await openTab(tester, '清单');
     await revealInTasks(tester, title);
 
     // 勾选圆环（卡片里唯一的 InkResponse）。
@@ -401,7 +401,7 @@ void main() {
     expect(event.date, DateTime(2026, 11, 18));
 
     // 清单与概览都读这一行，标题与时间一起换掉。
-    await openTab(tester, '任务');
+    await openTab(tester, '清单');
     await revealInTasks(tester, '改过时间的期中考试');
     expect(inTasks('改过时间的期中考试'), findsOneWidget);
     await openTab(tester, '概览');

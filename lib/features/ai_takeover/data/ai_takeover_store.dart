@@ -347,6 +347,10 @@ class AiTakeoverStore extends ChangeNotifier {
       summary: message.messageSummary,
       receivedAt: message.receivedAt ?? now,
       now: now,
+      // 群名与发送人传进去只是为了在理由里说清「我们看过来源、但没拿它
+      // 替你决定类型」——判定本身只认原文。见分类器的文档注释。
+      sender: message.origin?.sender,
+      groupName: message.origin?.groupName,
     );
     return AiDraft.fromResult(message.messageId ?? message.id, result);
   }

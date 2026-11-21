@@ -73,7 +73,7 @@ void main() {
         expect(tester.takeException(), isNull,
             reason: '${screen.width.toInt()}x${screen.height.toInt()} 布局溢出');
       }
-      for (final String label in <String>['任务', '消息', '概览']) {
+      for (final String label in <String>['清单', '消息', '概览']) {
         await openWorkbenchTab(tester, label);
         expect(tester.takeException(), isNull,
             reason: '${screen.width.toInt()}x${screen.height.toInt()} 工作台「$label」布局溢出');

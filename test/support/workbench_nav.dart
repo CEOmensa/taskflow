@@ -2,16 +2,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:taskflow/design_system/components/segmented_control.dart';
 
-/// 打开工作台的某个内部 Tab（概览 / 任务 / 消息）。
+/// 打开工作台的某个内部 Tab（概览 / 清单 / 消息）。
 ///
-/// 导航重构后，「任务」「消息」不再是底部栏目，而是工作台里的胶囊 Tab。
+/// 导航重构后，「清单」「消息」不再是底部栏目，而是工作台里的胶囊 Tab。
 /// 测试统一走这个入口，避免每个文件各写一套点击顺序。
+///
+/// ⚠️ V2.7 B9 起第二个 Tab 的文案是「清单」，不是「任务」。
+/// **「任务」仍然是一类安排的类型名**：卡片标签、类型胶囊、详情页里都还在，
+/// 所以这里用 `AppSegmentedControl` 作祖先限定——否则 `find.text('任务')`
+/// 会同时命中页面正文里的类型标签。
 ///
 /// 顺序说明：
 /// 1. 若当前不在工作台（底部第一个图标是未选中的 `dashboard_outlined`），
 ///    先点它切回来；已经选中时该图标不存在，直接跳过。
-/// 2. 再点胶囊分段控件里的文字。用 `AppSegmentedControl` 作为祖先限定，
-///    避免和页面正文里的同名文字（例如任务卡片的「任务」标签）撞车。
+/// 2. 再点胶囊分段控件里的文字。
 Future<void> openWorkbenchTab(WidgetTester tester, String label) async {
   final Finder workbenchEntry = find.byIcon(Icons.dashboard_outlined);
   if (workbenchEntry.evaluate().isNotEmpty) {

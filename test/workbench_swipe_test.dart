@@ -202,7 +202,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(AppSegmentedControl),
-        matching: find.text('任务'),
+        matching: find.text('清单'),
       ),
     );
     // 只给一帧：若还在滑动，这里会是几百像素的偏移。

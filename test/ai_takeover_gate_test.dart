@@ -172,7 +172,7 @@ void main() {
           AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
 
       // msg-002 本来是高置信度的「作业」，但它在回收站：一个字都不能动。
-      expect(result.converted, 3, reason: '本该转 4 条，回收站那条要跳过');
+      expect(result.converted, 5, reason: '本该转 6 条，回收站那条要跳过');
       final Arrangement after = store.byMessageId('msg-002')!;
       expect(after.messageState, MessageState.recycle);
       expect(after.arrangementState, ArrangementState.none);

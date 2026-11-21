@@ -1840,3 +1840,19 @@ B7 新增了「AI 接管」入口，原断言的对象已经不存在。改成�
 | 截图 | 25 张（`docs/screenshots/b8_*.png`） |
 
 **物理真机仍未验证**，原因与补做计划见 `docs/v2.7_final_delivery.md` 第十四节。
+
+
+---
+
+## 附录：V2.7 B9（入口改名 + 快速添加识别，2026-11-21）
+
+- 环境：`env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY flutter test`
+- 静态分析：`flutter analyze lib test` → No issues found
+- 全量：`00:40 +572: All tests passed!`（55 个测试文件；B8 的 533 → 572，净增 39 条）
+- 新增 `test/type_rule_engine_test.dart`（22 条）：指令第八节 12 条必测 + 优先级 /
+  上下文 / 歧义 / 来源 / 时间字段。
+- 新增 `test/b9_quick_add_and_naming_test.dart`（8 条）：三类按识别结果落库、
+  三端同条、原文来源不伪造、手选优先、入口文案与语义标签、任务类型标签保留。
+- 既有测试更新：工作台 Tab 文案批量改「清单」（`openWorkbenchTab` 辅助函数统一），
+  AI 种子分类预期按更准的规则更新（全自动转 4 → 6 条，理由写进测试注释），
+  未放宽任何业务断言。

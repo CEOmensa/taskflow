@@ -29,7 +29,9 @@ class QuickAddFab extends StatelessWidget {
       padding: EdgeInsets.only(bottom: bottom),
       child: Semantics(
         button: true,
-        label: '快速添加任务',
+        // 不写「快速添加任务」：这个面板能建三类，写死「任务」会让读屏用户
+        // 以为只能记待办（清单三类的说法见 ArrangementType）。
+        label: '快速添加安排',
         child: Material(
           color: Colors.transparent,
           child: InkWell(
@@ -315,7 +317,8 @@ ArrangementType _typeOf(QuickAddKind kind) {
   }
 }
 
-void _addTask(String id, QuickAddResult result) {  DemoTaskStore.instance.add(
+void _addTask(String id, QuickAddResult result) {
+  DemoTaskStore.instance.add(
     TaskItem(
       id: id,
       title: result.title,

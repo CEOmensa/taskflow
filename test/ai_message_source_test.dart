@@ -91,13 +91,13 @@ void main() {
     AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
     await openInbox(tester);
 
-    // 种子里 4 条高置信度已经转走，剩 4 条判不了的。
-    expect(store.pendingMessageCount, 4);
+    // 种子里 6 条高置信度已经转走，剩 2 条判不了的。
+    expect(store.pendingMessageCount, 2);
     await tester.tap(find.byKey(const Key('inbox-simulate')));
     await settle(tester);
 
     expect(store.messages.length, 11);
-    expect(store.pendingMessageCount, 4, reason: '新来的那条被自动转走了');
+    expect(store.pendingMessageCount, 2, reason: '新来的那条被自动转走了');
 
     final List<Arrangement> created = store.confirmedArrangements
         .where((Arrangement a) =>

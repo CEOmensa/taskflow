@@ -6,7 +6,13 @@ class AppStrings {
   static const String calendar = '日历';
   static const String aiAssistant = 'AI 助手';
   static const String inbox = '消息';
-  static const String tasks = '任务';
+
+  /// 清单页的名字（V2.7 B9 起）。
+  ///
+  /// 原来这里叫 `tasks`、值是「任务」——那是 V2.6 及以前「清单 = 任务列表」
+  /// 的遗留。B4 起清单里三类平权，页面再叫「任务」就等于把考试与个人安排
+  /// 藏起来了。类型名「任务」仍由 ArrangementType.task 提供，两件事分开。
+  static const String checklist = '清单';
   static const String profile = '我的';
 
   static const String search = '搜索';

@@ -355,7 +355,7 @@ void main() {
         reason: '任务上的来源必须与消息同源，不能字段级搬运出偏差');
 
     // 任务页：卡片上的来源行
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
     await settle(tester);
     final Finder taskCard = find.ancestor(
       of: find.text(taskTitle),
@@ -390,7 +390,7 @@ void main() {
   testWidgets('手动创建的任务：卡片与详情都不出现任何来源文案',
       (WidgetTester tester) async {
     await openInbox(tester);
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
     await settle(tester);
 
     // 用任务页顶部的快速添加输入框建一条，和消息没有任何关系。

@@ -215,9 +215,13 @@ class _ProfilePageState extends State<ProfilePage> {
             cells: <DataManageCell>[
               DataManageCell(
                 icon: Icons.task_alt_rounded,
+                // 这里写「任务」不是入口名，而是**数据类型**：
+                // 数字是「类型 = 任务」的安排条数（`DemoTaskStore.total`），
+                // 清单里还有考试与个人安排。改成「清单」会让「清单 12 条」
+                // 与清单页的「共 25 项」对不上。入口名见工作台顶部的「清单」。
                 label: '任务',
                 value: '${_tasks.total} 条',
-                onTap: () => _openWorkbench(WorkbenchTab.tasks),
+                onTap: () => _openWorkbench(WorkbenchTab.checklist),
               ),
               DataManageCell(
                 icon: Icons.quiz_outlined,

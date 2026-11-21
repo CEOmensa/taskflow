@@ -133,7 +133,7 @@ void main() {
       (WidgetTester tester) async {
     final Arrangement a = recycleWithArrangement();
     await openApp(tester);
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
 
     expect(inTasks(a.arrangementTitle!), findsOneWidget);
     // 清单读的是正式安排口径，本来就不该按消息状态过滤。
@@ -228,7 +228,7 @@ void main() {
     expect(find.textContaining('来源未知'), findsNothing);
 
     // 清单
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
     expect(inTasks(title), findsOneWidget);
 
     // 日历
@@ -275,7 +275,7 @@ void main() {
     expect(cardIdOf(tester, recent(title)), a.id);
 
     // 清单卡片同样。
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
     expect(cardIdOf(tester, inTasks(title)), a.id);
 
     // 日历事件的 id 就是同一条安排，且只有一条（没有第二份副本）。

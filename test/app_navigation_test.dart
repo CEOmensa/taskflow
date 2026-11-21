@@ -35,9 +35,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('近期安排'), findsOneWidget);
-    // 工作台的三个内部 Tab
+    // 工作台的三个内部 Tab（V2.7 B9 起第二个叫「清单」）
     expect(find.byType(AppSegmentedControl), findsOneWidget);
-    for (final String label in <String>['概览', '任务', '消息']) {
+    for (final String label in <String>['概览', '清单', '消息']) {
       expect(
         find.descendant(
           of: find.byType(AppSegmentedControl),
@@ -58,17 +58,17 @@ void main() {
     expect(find.byIcon(Icons.inbox_outlined), findsNothing);
   });
 
-  testWidgets('工作台内部切到任务页，切回来状态还在', (WidgetTester tester) async {
+  testWidgets('工作台内部切到清单页，切回来状态还在', (WidgetTester tester) async {
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
 
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
     expect(find.textContaining('今天 ·'), findsWidgets);
 
     await openWorkbenchTab(tester, '概览');
     expect(find.text('近期安排'), findsOneWidget);
 
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
     expect(find.textContaining('今天 ·'), findsWidgets);
   });
 
@@ -110,7 +110,7 @@ void main() {
   testWidgets('筛选栏切换会改变任务列表展示数量', (WidgetTester tester) async {
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
-    await openWorkbenchTab(tester, '任务');
+    await openWorkbenchTab(tester, '清单');
 
     // 全部筛选下展示过期分组标题（带数量的分组头）。
     // B4 起组头措辞按组内类型定：已逾期 / 已过期 / 已逾期／已过期，
