@@ -56,9 +56,7 @@ void main() {
 
   /// 清单页副标题的计数文案（B4 起三类混排，总数不再是固定的 9）。
   String totalLabel() {
-    final int n = ArrangementStore.instance.arrangements
-        .where((a) => !a.isAiSuggested)
-        .length;
+    final int n = ArrangementStore.instance.confirmedArrangements.length;
     return '共 $n 项 · 演示数据';
   }
 

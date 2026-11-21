@@ -215,4 +215,55 @@ void main() {
     expect(list.map((a) => a.arrangementType).toSet(),
         containsAll(ArrangementType.values));
   });
+
+  test('正式安排口径：未确认的 AI 建议不进清单，但仍在日历口径里', () {
+    // 种子里本来就带未确认的 AI 学习计划建议。
+    final List<Arrangement> suggestions = store.aiSuggestions;
+    expect(suggestions, isNotEmpty, reason: '这条用例需要至少一条未确认的 AI 建议');
+
+    final List<Arrangement> confirmed = store.confirmedArrangements;
+    for (final Arrangement a in confirmed) {
+      expect(a.isActive, isTrue);
+      expect(a.isAiSuggested, isFalse,
+          reason: '正式安排里不能有未确认的 AI 建议：模型不能替用户认下待办');
+    }
+    expect(
+      confirmed.map((Arrangement a) => a.id).toSet()
+          .intersection(suggestions.map((Arrangement a) => a.id).toSet()),
+      isEmpty,
+      reason: '两个口径不能重叠',
+    );
+
+    // `arrangements` 是日历口径：建议必须留着，否则日历上的虚线块会消失。
+    expect(
+      store.arrangements.map((Arrangement a) => a.id).toSet(),
+      containsAll(suggestions.map((Arrangement a) => a.id)),
+      reason: 'AI 建议要留在日历建议区等 B7 处理，不能被一刀切掉',
+    );
+    expect(
+      confirmed.length + suggestions.length,
+      store.arrangements.length,
+      reason: 'active ≈ 正式 + 建议，不能有第三条路',
+    );
+
+    // 三类正式安排都还在（不是把考试 / 个人安排顺手过滤掉了）。
+    expect(confirmed.map((Arrangement a) => a.arrangementType).toSet(),
+        containsAll(ArrangementType.values));
+  });
+
+  test('确认 AI 建议后它才进正式清单（B7 确认动作的数据前提）', () {
+    final Arrangement suggestion = store.aiSuggestions.first;
+    expect(store.confirmedArrangements.map((Arrangement a) => a.id),
+        isNot(contains(suggestion.id)));
+
+    expect(store.confirmStudyPlan(suggestion.id), isTrue);
+
+    expect(
+      store.confirmedArrangements.map((Arrangement a) => a.id),
+      contains(suggestion.id),
+      reason: '用户点过确认之后，它才算正式安排，清单才能显示',
+    );
+    expect(store.aiSuggestions.map((Arrangement a) => a.id),
+        isNot(contains(suggestion.id)));
+  });
 }

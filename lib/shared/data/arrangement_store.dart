@@ -48,11 +48,48 @@ class ArrangementStore extends ChangeNotifier {
     return List<Arrangement>.unmodifiable(_items!);
   }
 
-  /// 清单 / 概览 / 日历要显示的安排（不含已删除、不含待处理消息）。
+  /// 全部 active 记录（含未确认的 AI 建议）。
+  ///
+  /// 这个口径给**日历**用：模型提的学习计划必须继续出现在日历的建议区
+  /// （虚线 + 「待确认」），所以不能在这里过滤掉。清单与概览要用
+  /// [confirmedArrangements]。
   List<Arrangement> get arrangements {
     _ensureSeeded();
     return List<Arrangement>.unmodifiable(
       _items!.where((Arrangement a) => a.isActive),
+    );
+  }
+
+  /// **正式安排**：清单与概览要显示的安排。
+  ///
+  /// = active 且**不是未确认的 AI 建议**（`isAiSuggested == false`）。
+  ///
+  /// ## 为什么要单独开一个口径（B4 验收第 1 条拍板）
+  ///
+  /// AI 生成的「学习计划」在用户点确认之前只是**建议**，不是他认下的安排。
+  /// 直接摊进清单，等于模型替他决定了「今天要自习两小时」——这是越权，
+  /// 而不是帮忙。
+  ///
+  /// 三类正式安排（考试 / 任务 / 个人安排）都可能来自 AI，但**只有在被
+  /// 转成三类之一并确认之后**才算正式：B7 的接管流程要把确认动作落成
+  /// 「转成考试 / 任务 / 个人安排」，然后清单、概览、日历同步显示。
+  ///
+  /// 这个判断只在这里写一次：页面各写一份 `.where(...)` 迟早会漏掉一处，
+  /// 于是同一件事在两个页面上「在 / 不在」。
+  List<Arrangement> get confirmedArrangements {
+    _ensureSeeded();
+    return List<Arrangement>.unmodifiable(
+      _items!.where((Arrangement a) => a.isActive && !a.isAiSuggested),
+    );
+  }
+
+  /// 未确认的 AI 建议（日历上那些虚线块）。
+  ///
+  /// 只出现在日历的建议区，不进清单、不进概览；B7 决定怎么确认它们。
+  List<Arrangement> get aiSuggestions {
+    _ensureSeeded();
+    return List<Arrangement>.unmodifiable(
+      _items!.where((Arrangement a) => a.isActive && a.isAiSuggested),
     );
   }
 

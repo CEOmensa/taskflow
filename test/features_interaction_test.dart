@@ -66,12 +66,10 @@ void main() {
 
   /// 清单页副标题的计数文案。
   ///
-  /// B4 起清单包含三类安排（去掉未确认的 AI 建议），总数不再是 9；
-  /// 直接读当前数据源，增删之后也自动对得上。
+  /// B4 起清单包含三类安排（不含未确认的 AI 建议），总数不再是 9；
+  /// 直接读正式安排口径，增删之后也自动对得上。
   String totalLabel() {
-    final int n = ArrangementStore.instance.arrangements
-        .where((a) => !a.isAiSuggested)
-        .length;
+    final int n = ArrangementStore.instance.confirmedArrangements.length;
     return '共 $n 项 · 演示数据';
   }
 

@@ -51,12 +51,11 @@ void main() {
 
   /// 清单页副标题的计数文案。
   ///
-  /// B4 起清单包含三类安排（去掉未确认的 AI 建议），总数不再是 9，
+  /// B4 起清单包含三类安排（不含未确认的 AI 建议），总数不再是 9，
   /// 写死数字一改种子就挂；这里按真实数据算，[delta] 表示测试中途增删了几条。
   String totalLabel([int delta = 0]) {
     final int n =
-        ArrangementStore.instance.arrangements.where((a) => !a.isAiSuggested).length +
-            delta;
+        ArrangementStore.instance.confirmedArrangements.length + delta;
     return '共 $n 项 · 演示数据';
   }
 

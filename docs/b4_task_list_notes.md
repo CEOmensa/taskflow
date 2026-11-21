@@ -23,9 +23,9 @@
 
 | 文件 | 变化 |
 |---|---|
-| `lib/shared/data/arrangement_store.dart` | 新增 B4 三段写入口：`createArrangement`（手动三类，`messageId = null`）、`updateArrangement`（允许改类型，并清 `legacyCalendarType`）、`removeArrangementSnapshot` + `restoreRemoved`（快照式删除/撤销）。新增 `_nextManualId()`：微秒时间戳撞车时加 `-2/-3` 后缀，避免 `add` 撞主键静默覆盖 |
+| `lib/shared/data/arrangement_store.dart` | 新增 B4 三段写入口：`createArrangement`（手动三类，`messageId = null`）、`updateArrangement`（允许改类型，并清 `legacyCalendarType`）、`removeArrangementSnapshot` + `restoreRemoved`（快照式删除/撤销）。新增两个只读口径：`confirmedArrangements`（正式安排，清单 / 概览用）与 `aiSuggestions`（未确认建议，只在日历）。新增 `_nextManualId()`：微秒时间戳撞车时加 `-2/-3` 后缀，避免 `add` 撞主键静默覆盖 |
 | `lib/shared/models/arrangement.dart` | `copyWith` 增加 `clearLegacyCalendarType`，改类型时能真正把历史「学习计划」类型清掉 |
-| `lib/features/tasks/presentation/tasks_page.dart` | 重写。数据源从 `DemoTaskStore.items` 改成 `ArrangementStore.arrangements`（并排除未确认的 AI 建议）；卡片换 `ArrangementCard`；点卡片进 `arrangementDetail`；左滑删文案改「删除这条安排？」；勾选提示改「已标记完成」；添加入口改「添加安排 · 考试 / 任务 / 个人」；顺手修 `daysUntil` 参数顺序 bug（见第四节） |
+| `lib/features/tasks/presentation/tasks_page.dart` | 重写。数据源从 `DemoTaskStore.items` 改成 `ArrangementStore.confirmedArrangements`（**页面不再自己写 `.where((a) => !a.isAiSuggested)`**）；组头按组内实际类型给「已逾期 / 已过期 / 已逾期／已过期」；卡片换 `ArrangementCard`；点卡片进 `arrangementDetail`；左滑删文案改「删除这条安排？」；勾选提示改「已标记完成」；添加入口改「添加安排 · 考试 / 任务 / 个人」；顺手修 `daysUntil` 参数顺序 bug（见第四节） |
 | `lib/features/quick_add/presentation/quick_add_sheet.dart` | 新增 `editingArrangement`；编辑安排时显示类型三选一；时间字段标签按类型（截止 / 时间）、空值文案（不设截止时间 / 不设时间）、底部说明三类分别重写 |
 | `lib/features/quick_add/presentation/quick_add_fab.dart` | 新增 `openEditArrangement`：回 Store 取最新 → 面板 → `updateArrangement` → 提示条「撤销」按旧值（含旧类型）回滚 |
 | `lib/features/inbox/presentation/inbox_message_actions.dart` | `openArrangement` 三类统一进 `arrangementDetail`，不再按类型分流；`!isActive` 时提示「关联安排已删除，原消息仍然保留」 |
@@ -57,8 +57,20 @@
 | 出现在日历 | 是（有 `dueAt` 时） | 是 | 是 |
 
 > 「已逾期 / 已过期」分开写不是措辞洁癖：一场考完的考试不是「逾期没交」，
-> 用「逾期」会让用户以为自己还欠着什么。组头也跟着变——「已逾期」这一组
-> 里如果全是考试与个人安排，组头改说「已过期」。
+> 用「逾期」会让用户以为自己还欠着什么。
+>
+> **组头也跟着变（B4 验收第 2 条拍板，2026-11-21）**：这一组的措辞取决于组里
+> 实际有什么，而不是固定写「已逾期」——
+>
+> | 组内构成 | 组头 |
+> |---|---|
+> | 全是任务 | `已逾期` |
+> | 全是考试 / 个人安排 | `已过期` |
+> | 三类混在一起 | `已逾期／已过期` |
+>
+> 卡片仍然显示自己的准确状态（考试「已过期」、任务「已逾期」），组头只是这一组
+> 的概览，不替卡片改词。实现见 `tasks_page.dart` 的 `_groupLabel`，证据见
+> `test/arrangement_overdue_group_label_test.dart` 三条用例。
 
 ### 2.2 分组与排序
 
@@ -72,7 +84,9 @@
 
 ```
 ArrangementStore（唯一可写数据源）
-   ├─ 清单页        arrangements（排除 isAiSuggested）
+   ├─ 清单页        confirmedArrangements（正式安排，不含未确认 AI 建议）
+   ├─ 概览页        confirmedArrangements（B5 起改；现阶段仍读 DemoTaskStore）
+   ├─ 日历页        arrangements（含 AI 建议，建议区要画虚线）+ aiSuggestions
    ├─ 安排详情页    byId(id)
    ├─ 编辑面板      updateArrangement(id, type: …)
    ├─ 消息「查看关联安排」 → /arrangements/detail
@@ -90,6 +104,27 @@ ArrangementStore（唯一可写数据源）
 **删除为什么用快照**：B3 之前「先记 `TaskItem` 再恢复」，而考试与个人安排根本没有
 `TaskItem` 形态，撤销回来会退化成任务型。快照里带着原样的类型、时间、来源和原文。
 
+### 2.4 未确认的 AI 建议不进清单（B4 验收第 1 条拍板，2026-11-21）
+
+**规则**：清单只显示**正式的 active 安排**；`isAiSuggested == true` 且未被用户确认的
+记录不进入清单。
+
+- 清单 / 概览 → `ArrangementStore.confirmedArrangements`（`isActive && !isAiSuggested`）
+- 日历建议区 → `ArrangementStore.aiSuggestions`（继续虚线 + 「待确认」，等 B7 接管流程）
+- **不要在页面里散落 `.where((a) => !a.isAiSuggested)`**：这条口径只允许有一个出处，
+  否则迟早漏一处，同一件事在两个页面上「在 / 不在」
+
+**为什么**：AI 提的「学习计划」在用户点确认之前只是建议，不是他认下的安排。直接摊进
+清单等于模型替他决定了「今天要自习两小时」——那是越权，不是帮忙。
+
+**B7 的接口约束**：用户确认 AI 建议时，必须把它**转成三类正式安排之一**
+（考试 / 任务 / 个人安排），转换后清单、概览、日历三处同步显示。不允许新增
+「第四类」或让 `isAiSuggested == true` 的记录直接出现在清单里。
+
+**证据**：`test/arrangement_list_three_types_test.dart` 第 8 条（未确认建议不进清单、
+不计入总数）、`test/arrangement_type_change_test.dart` 第 4 条（改成考试后立即被
+`confirmedArrangements` 收录）。
+
 ---
 
 ## 三、测试清单
@@ -98,9 +133,11 @@ ArrangementStore（唯一可写数据源）
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
-| `test/arrangement_three_types_test.dart` | 8 | 数据层：三类都能建且不混进消息域、同微秒连建两条不覆盖、编辑可改类型且清 `legacyCalendarType`、清空时间/耗时是真清空、三类都能勾完成、删除+撤销三类原样回来、消息派生安排删除后原消息显示「关联安排已删除」且撤销复活、清单查询只给 active 三类 |
+| `test/arrangement_three_types_test.dart` | 10 | 数据层：三类都能建且不混进消息域、同微秒连建两条不覆盖、编辑可改类型且清 `legacyCalendarType`、清空时间/耗时是真清空、三类都能勾完成、删除+撤销三类原样回来、消息派生安排删除后原消息显示「关联安排已删除」且撤销复活、清单查询只给 active 三类；**新增 2 条**：正式口径与建议口径不重叠且相加等于 `arrangements`、确认建议后才进正式清单（B7 的数据前提） |
 | `test/arrangement_list_three_types_test.dart` | 8 | 界面层：三类同屏 + 类型标签 + 时间文案按类型分开、三类都能在清单上勾完成、点考试进安排详情（「时间」而非「截止时间」）、消息派生考试详情有来源与原消息、编辑面板能改类型（任务→考试）、详情页删除 + 撤销后类型不丢、左滑删文案说「安排」、未确认 AI 建议不进清单且不计入总数 |
 | `test/arrangement_entry_points_test.dart` | 4 | 第二入口：消息「查看关联安排」考试/个人安排都进安排详情、已删除安排的消息不给入口、日历事件详情三类都能标记完成（只有任务给「启动专注」）、日历 →「查看关联安排」考试进安排详情页 |
+| `test/arrangement_type_change_test.dart` | 4 | 第 3 条拍板的六项约束：改类型清 `legacyCalendarType`、更新 `arrangementType`、任务→考试离开任务投影并进日历、考试→任务进任务投影按任务规则显示、标题/来源/原文/时间/耗时/完成态全保留、不新增记录且 `messageId` 不变 |
+| `test/arrangement_overdue_group_label_test.dart` | 3 | 第 2 条拍板的组头三态：全任务「已逾期」、全考试/个人「已过期」、混排「已逾期／已过期」，同时断言卡片仍各说各的准确状态 |
 
 ### 改写（13 个既有文件）
 
@@ -118,8 +155,8 @@ ArrangementStore（唯一可写数据源）
 ### 结果
 
 - `flutter analyze`：**No issues found**（lib + test）
-- `flutter test`：**418 条全绿**（B3 结束时 398 条；新增 3 个文件 +20 条）
-- 单独跑 B4 三个新文件：**20 条全绿**
+- `flutter test`：**427 条全绿**（B3 结束时 398；B4 主体 +20，验收拍板 +9）
+- 单独跑 B4 五个文件：**29 条全绿**
 
 > ⚠️ 一个测试写法坑（本次真的踩到了）：`ArrangementStore get store => …;` 必须写在
 > **顶层**。写进 `main()` 里会被当成名为 `get` 的局部变量，于是所有 `store.xxx`
@@ -161,8 +198,8 @@ B3 保留的兼容项继续保留，B4 新增两条。**清理的前提都是先
 
 1. **概览页还是只认任务型**。它读 `DemoTaskStore.items`，所以「今日待办」里看不到
    考试与个人安排。B5 的题目，本批次不动。
-2. **清单不显示未确认的 AI 建议**。日历上那些虚线块（`isAiSuggested`）是模型提的建议，
-   还没被用户确认。塞进清单等于替用户把建议当成待办；而 AI 与清单怎么协作是 B7 的题目。
+2. **清单不显示未确认的 AI 建议**——这是**已拍板的正式规则**（见 2.4 与第七节第 1 条），
+   不是权宜之计。日历上的虚线块继续保留，等 B7 接管流程把它们转成正式安排。
 3. **日历仍按四类渲染**（含历史「学习计划」）。B6 统一。
 4. **没有新增排序 / 按类型筛选**。三类混排 + 类型标签是刻意的：排序与筛选是 B5 概览
    与 B6 日历统一之后才好定口径。
@@ -170,37 +207,73 @@ B3 保留的兼容项继续保留，B4 新增两条。**清理的前提都是先
 
 ---
 
-## 七、需要你确认的三处判断
+## 七、三处拍板结果（2026-11-21 已定，已落进代码与测试）
 
-### 1. 清单排除未确认的 AI 建议（可能是最需要拍板的一条）
+> 本节原名「需要你确认的三处判断」。三条都已由用户拍板，下面是**最终口径**，
+> 代码、测试、文档三处一致；后续批次不得偏离。
 
-指令要求「清单页直接读取中央 `ArrangementStore` 的 active 安排」。实现读的是
-`arrangements`（active 三类），但**额外排除了 `isAiSuggested == true`** 的记录。
+### 1. 未确认的 AI 建议：继续排除（已正式成规则）
 
-理由：那三条是「AI 建议 · 待确认」的学习计划，用户没点过「确认加入」。直接摊进清单，
-等于模型替用户决定了「今天要自习两小时」。如果你的口径是「active 就该全显示」，
-把 `tasks_page.dart` 里 `_items` 的 `.where((a) => !a.isAiSuggested)` 去掉即可，一行。
+| 规则 | 落点 |
+|---|---|
+| 清单只显示正式的 active 安排 | `ArrangementStore.confirmedArrangements` |
+| `isAiSuggested == true` 且未确认的内容不进清单 | 同上（`isActive && !isAiSuggested`） |
+| 这类建议继续留在日历建议区，等 B7 接管流程 | `ArrangementStore.aiSuggestions` + 日历虚线渲染 |
+| 不许在多个页面散落 `.where((a) => !a.isAiSuggested)` | 口径只允许一个出处；`tasks_page.dart` 已改为直读 `confirmedArrangements` |
+| B7 确认建议时必须转成三类正式安排之一 | 转换后清单 / 概览 / 日历同步显示，不允许第四类 |
 
-### 2. 组头在「逾期组全是考试/个人」时说「已过期」
+为什么：AI 提的学习计划在用户点「确认加入」之前只是建议。摊进清单等于模型替他
+决定了「今天要自习两小时」，是越权。理由与接口约束写在 2.4。
 
-指令没有规定组头措辞。实现按卡片上的状态标签对齐：整组都不是任务时说「已过期」。
-若要求组头固定写「已逾期」，改 `_groupLabel` 一处。
+证据：`test/arrangement_list_three_types_test.dart` 第 8 条；
+`test/arrangement_type_change_test.dart` 第 4 条（改成考试后立刻进 `confirmedArrangements`）。
 
-### 3. 编辑面板允许「改类型」
+### 2. 组头措辞：按组内实际类型动态给
 
-指令写了「三类都要能编辑」，没有说能不能改类型。实现允许（任务 → 考试是真实场景：
-一开始当成作业记下，后来发现是要去考场的考试）。
+| 组内构成 | 组头 |
+|---|---|
+| 全是任务 | `已逾期` |
+| 全是考试 / 个人安排 | `已过期` |
+| 三类混在一起 | `已逾期／已过期` |
 
-代价是编辑面板多了一行「类型」三选一，且改类型时必须清掉 `legacyCalendarType`，
-否则日历会按旧类型（紫色虚线）画一条已经是考试的记录——这条已经写进测试。
+具体卡片仍显示自己的准确状态与时间含义——组头是概览，不改卡片的词。
+落地：`tasks_page.dart` 的 `_groupLabel`；证据：`test/arrangement_overdue_group_label_test.dart`
+（3 条，分别覆盖三种构成，并交叉断言卡片文案）。
+
+### 3. 编辑允许修改类型（六个「必须」）
+
+允许改类型（真实场景：一开始记成任务，后来发现是考试或班会的安排）。改类型时必须：
+
+1. 清除旧的 `legacyCalendarType`；
+2. 更新 `arrangementType`；
+3. 任务 → 考试 / 个人安排：从任务投影中消失，并出现在日历；
+4. 考试 / 个人安排 → 任务：进入清单并按任务规则显示；
+5. 保留标题、来源、原文、时间、耗时和完成状态；
+6. 不创建第二条记录，不改变 `messageId`。
+
+落地：`ArrangementStore.updateArrangement(..., type: ...)` + `Arrangement.copyWith(clearLegacyCalendarType: true)`。
+证据：`test/arrangement_type_change_test.dart` 4 条用例逐项对应上述六条，
+其中第 1 条同时验证「先勾完成再改类型，完成态不被洗掉」，第 3 条验证往返改类型
+不产生第二条记录。
 
 ---
 
-## 八、真机走查：**未完成（磁盘空间不足，非代码问题）**
+## 八、验收状态：**代码通过，真机视觉待补**（2026-11-21）
 
-安装方式与 B3 一致（`flutter build apk --debug` + `adb install -r`），但这一轮**没能跑起来**。
+### 8.1 结论
 
-### 卡在哪里
+用户口径：**B4 代码验收通过，真机视觉验收待补。**
+
+已确认符合要求：三类安排平权、统一详情、编辑、删除、来源同步，以及「未来」分组修复
+（`daysUntil` 参数顺序 bug）。
+
+不能判定为完整真机验收通过的原因——三条都要在补测里消掉：
+
+1. 模拟器没有启动；
+2. 没有完成 8 张 B4 真机截图；
+3. 没有验证三类清单卡片在真实屏幕上的布局与操作。
+
+### 8.2 当时的磁盘阻塞（已解除）
 
 ```
 INFO  | Checking: hasSufficientDiskSpace
@@ -208,26 +281,37 @@ INFO  |   Error: Your device does not have enough disk space to run avd: `tf_tes
 FATAL | Your device does not have enough disk space to run avd: `tf_test`.
 ```
 
-真实的磁盘状态（走查前实测）：
+| 项 | 走查当时 | 现在 |
+|---|---|---|
+| C: 可用空间 | **1.44 GB**（324 GB 用掉 322 GB） | **97 GB**（清回收站 84.7 G + 缓存，WorkBuddy 数据迁 D） |
+| `taskflow/build` | 3.8 GB（`flutter clean` 删过，可用空间反而降到 1.44 G） | 可随时重建 |
+| `~/.android/avd` | 4.2 GB（B3 走查留下的 userdata，**未删**，可复用） | 未动 |
 
-| 项 | 值 |
-|---|---|
-| C: 可用空间 | **1.44 GB**（324 GB 已用 322 GB） |
-| `taskflow/build` | 3.8 GB（已用 `flutter clean` 删掉，但可用空间只从 1.9 GB 变成 1.44 GB，说明机器上有别的写入在同时吃空间） |
-| `~/.android/avd` | 4.2 GB（B3 走查留下的 userdata，未删） |
+结论：**阻塞是磁盘空间，不是代码。** 空间已在 13:33 解决，因此 B4 只剩「跑一遍、
+截图」这一步，不需要再改任何代码。
 
-模拟器在 `hasSufficientDiskSpace` 这一步就被拦下，进程直接 FATAL 退出，`adb devices`
-始终为空，因此**一张截图都没产出**，`docs/screenshots/` 下没有 `b4_*.png`。
-这一节因此不写「逐项结果」，不拿代码推演冒充走查。
+### 8.3 补测执行顺序
 
-### 补做方式（腾出 3 GB 后一条命令跑完）
+1. `emulator -avd tf_test -no-snapshot-load &`，等 `adb shell getprop sys.boot_completed` 为 1；
+2. `flutter build apk --debug` → `adb install -r build/app/outputs/flutter-apk/app-debug.apk`；
+3. 按 8.4 逐项验证，按 8.5 截图（坐标取 `uiautomator dump` 的 bounds，别目测换算）。
 
-1. 腾空间：清 `~/.gradle/caches` 与 Pub 缓存（可再生），或删掉 AVD 里不需要的快照；
-2. `emulator -avd tf_test -no-snapshot-load &`，等 `adb shell getprop sys.boot_completed` 为 1；
-3. `flutter build apk --debug` → `adb install -r build/app/outputs/flutter-apk/app-debug.apk`；
-4. 按下面清单顺序截图（坐标用 `uiautomator dump` 的语义框取，别目测）。
+### 8.4 补测清单（用户指定的 10 项）
 
-### 截图清单（待补，`docs/screenshots/`）
+| # | 验证项 | 自动化测试已覆盖 | 真机仍需确认 |
+|---|---|---|---|
+| 1 | 清单同时显示考试、任务、个人安排 | `arrangement_list_three_types_test` 第 1 条 | 三类同屏的视觉密度、要不要滚动 |
+| 2 | 三类标签颜色和文字正确 | 同上第 1 条（文案）+ `arrangementTypeTone`（色调） | 真实屏幕色差、深色主题对比度 |
+| 3 | 三类安排都能完成 | 同上第 2 条 | 勾选动画、触控热区 |
+| 4 | 三类安排详情都能打开 | 同上第 3 条 + `arrangement_entry_points_test` | 转场动画、返回栈 |
+| 5 | 三类编辑与改类型后投影正确 | `arrangement_type_change_test` 4 条 | 编辑面板在 360dp 下的换行 |
+| 6 | 删除后撤销不把考试 / 个人退化成任务 | 同上第 6 条 + 数据层第 6 条 | SnackBar 3 秒窗口内的真实操作节奏 |
+| 7 | 来源和原文显示正确 | 同上第 4 条 | 长来源折行、原文块高度 |
+| 8 | 长标题 / 长来源 / 字体放大 / 深色主题不溢出 | 既有 `screen_adaptation_test`、`inbox_processed_list_test` | 1.35 倍字体 + 深色同开的极端组合 |
+| 9 | 未来安排不再全部错误归入「即将到期」 | 无专属用例，靠 `daysUntil(due, now)` 修复 | 一周后的安排确实落在「未来」组 |
+| 10 | 消息关联安排、日历详情、清单详情用同一条数据 | `arrangement_entry_points_test` | 三入口来回跳转后状态仍一致 |
+
+### 8.5 截图清单（待补，`docs/screenshots/`）
 
 | 文件 | 内容 |
 |---|---|
@@ -240,17 +324,42 @@ FATAL | Your device does not have enough disk space to run avd: `tf_test`.
 | `b4_07_calendar_event_exam.png` | 日历事件详情（考试）：查看关联安排 / 标记完成，没有「启动专注」 |
 | `b4_08_message_open_arrangement.png` | 消息「查看关联安排」→ 考试安排详情页（不再是「请在日历中查看」） |
 
-### 走查项与测试的对应关系（截图补齐前，先这样交叉核对）
+> 8.4 的「自动化测试已覆盖」一列只证明逻辑，不证明视觉。`b4_*.png` 生成之前，
+> B4 的验收状态就停在「代码通过 / 视觉待补」。
 
-| 检查项 | 目前由谁保证 |
-|---|---|
-| 清单同屏三类 + 类型标签 | `arrangement_list_three_types_test.dart` 第 1 条 |
-| 三类勾完成 | 同上第 2 条 |
-| 考试详情字段名「时间」 | 同上第 3 条 |
-| 来源与原消息块 | 同上第 4 条 |
-| 编辑改类型（任务→考试） | 同上第 5 条 |
-| 删除 + 撤销类型不丢 | 同上第 6 条 + 数据层第 6 条 |
-| 消息「查看关联安排」三类 | `arrangement_entry_points_test.dart` 第 1 条 |
-| 日历事件详情三类标记完成 | 同上第 3 条 |
-| 深色 / 1.35 倍字体 / 360dp | 既有 `screen_adaptation_test.dart` 与 `inbox_processed_list_test.dart`（B4 未新增专属用例） |
+---
+
+## 九、B5 开工前的硬前置：概览必须换数据源
+
+**现状**：概览页仍读 `DemoTaskStore.items`——那是「类型 = 任务」的投影，所以
+「今日待办」里**看不到考试与个人安排**。这是 B4 留给 B5 的部分，不是漏做。
+
+**B5 必须做**：概览改为直接读统一 `ArrangementStore`，用 `confirmedArrangements`
+（与清单同一口径，同样排除未确认的 AI 建议），让概览完整显示考试、任务、个人安排。
+
+**验收判据**：
+
+- 概览的「今日待办」条数与清单「今天」组对得上；
+- 考试 / 个人安排出现在概览，类型标签正确；
+- 概览页不再读 `DemoTaskStore`；`DemoTaskStore` 只作为历史投影留给 B8 清理。
+
+---
+
+## 十、项目外缓存的清理纪律（2026-11-21 拍板）
+
+**不要擅自删除项目目录之外的任何缓存目录。** 这些目录虽然可再生，但删除涉及重建成本
+和可能正在被占用的文件：
+
+- `C:\Users\Mensa\.gradle\caches`
+- Pub 缓存（`%LOCALAPPDATA%\Pub\Cache`）
+- AVD userdata（`~/.android/avd`）
+- 其他项目外部目录
+
+真要清理，流程缺一不可：
+
+1. 先列清单：**具体目录 / 当前占用 / 预计释放空间 / 重建成本**（重下要多久、要不要重新登录）；
+2. 说明影响面（例如删 AVD userdata = 模拟器回到首次启动状态）；
+3. **等用户明确授权**再动手，一次一批，每批做完复核。
+
+当前没有清理必要：C 盘 97 GB 可用，B4 补测与 B5 开发都不受空间限制。
 

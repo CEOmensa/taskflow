@@ -112,12 +112,17 @@ void main() {
     await tester.pumpAndSettle();
     await openWorkbenchTab(tester, '任务');
 
-    // 全部筛选下展示「已逾期 · N」分组标题（带数量的分组头）
-    expect(find.textContaining('已逾期 ·'), findsWidgets);
+    // 全部筛选下展示过期分组标题（带数量的分组头）。
+    // B4 起组头措辞按组内类型定：已逾期 / 已过期 / 已逾期／已过期，
+    // 这里只关心「有没有这个分组」，所以用能匹配三种措辞 + 「· 数量」的正则。
+    // 不能只写 `已逾期`：那也会命中卡片上的状态标签，看不出分组到底在不在。
+    final Finder overdueGroup =
+        find.textContaining(RegExp(r'已(逾期|过期)(／已(逾期|过期))? ·'));
+    expect(overdueGroup, findsWidgets);
     await tester.tap(find.widgetWithText(AppFilterChip, '已完成'));
     await tester.pumpAndSettle();
-    // 已完成筛选下不再出现「已逾期」分组
-    expect(find.textContaining('已逾期 ·'), findsNothing);
+    // 已完成筛选下不再出现过期分组
+    expect(overdueGroup, findsNothing);
   });
 
   testWidgets('主题设置是真实生效的功能', (WidgetTester tester) async {

@@ -54,12 +54,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
   }
 
-  /// 清单里应该出现的卡片数：三类 active 安排，去掉未确认的 AI 建议。
+  /// 清单里应该出现的卡片数：正式的三类安排（不含未确认的 AI 建议）。
   ///
   /// B4 起清单不再只有任务，写死 9 会一改种子就挂；这里按真实数据算。
-  int cardCount() => ArrangementStore.instance.arrangements
-      .where((a) => !a.isAiSuggested)
-      .length;
+  int cardCount() => ArrangementStore.instance.confirmedArrangements.length;
 
   /// 卡片上 48dp 触控区里的圆环（[ArrangementCard] 里唯一的 InkResponse）。
   Finder circleOf(String title) {

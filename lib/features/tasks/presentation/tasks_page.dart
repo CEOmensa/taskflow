@@ -75,7 +75,8 @@ enum _TaskGroup {
 ///
 /// 以前读 `DemoTaskStore.items`，那只是「类型 = 任务」的投影——考试与
 /// 个人安排在日历里、在清单里没有。B4 起直接读中央 Store 的
-/// [ArrangementStore.arrangements]（active 三类），所以：
+/// [ArrangementStore.confirmedArrangements]（**正式的** active 三类，
+/// 不含未确认的 AI 建议），所以：
 /// - 清单里能看见考试和个人安排；
 /// - 三类都能勾完成、看详情、编辑、删除；
 /// - 不再经过 `TaskItem` 这层投影，考试不会被硬塞进「作业」分类。
@@ -133,14 +134,13 @@ class _TasksPageState extends State<TasksPage>
   /// 落进新分组时的展开时长。
   static const Duration _entranceDuration = Duration(milliseconds: 200);
 
-  /// 清单里的安排：active 的三类，**去掉还没被确认的 AI 建议**。
+  /// 清单里的安排：**正式的 active 安排**（考试 / 任务 / 个人安排）。
   ///
-  /// 日历上那些虚线事件（`isAiSuggested`）是模型提的建议，用户还没点
-  /// 「确认加入」。把它们塞进清单等于替用户把建议当成了待办——而且
-  /// AI 与清单怎么协作是 B7 的题目，B4 不提前定这件事。
-  List<Arrangement> get _items => _store.arrangements
-      .where((Arrangement a) => !a.isAiSuggested)
-      .toList(growable: false);
+  /// 用 [ArrangementStore.confirmedArrangements] 而不是自己在页面里
+  /// `.where((a) => !a.isAiSuggested)`：这条规则只该有一个出处。
+  /// 日历上那些虚线事件是模型提的建议，用户还没点「确认加入」，
+  /// 塞进清单等于替用户把建议当成了待办；AI 与清单怎么协作是 B7 的题目。
+  List<Arrangement> get _items => _store.confirmedArrangements;
 
   @override
   void initState() {
@@ -800,14 +800,27 @@ class _TasksPageState extends State<TasksPage>
 
   /// 组头文字。
   ///
-  /// 「已逾期」这一组里如果全是考试 / 个人安排，改说「已过期」：
-  /// 一场考完的考试不是「逾期没交」，措辞要对得上卡片上的状态标签。
+  /// 「已逾期 / 已过期」按这一组里实际有什么来定（B4 验收第 2 条拍板）：
+  /// - 全是任务 → 「已逾期」（该交没交）；
+  /// - 全是考试 / 个人安排 → 「已过期」（时间过去了，没有「逾期」这回事）；
+  /// - 三类混在一起 → 「已逾期／已过期」，谁都不得罪，也不骗人。
+  ///
+  /// 卡片上仍然显示自己的准确状态（考试说「已过期」，任务说「已逾期」），
+  /// 组头只是这一组的概览，不替卡片改词。
   String _groupLabel(_TaskGroup group, List<Arrangement> bucket) {
-    if (group == _TaskGroup.overdue &&
-        bucket.every((Arrangement a) => a.arrangementType != ArrangementType.task)) {
+    if (group != _TaskGroup.overdue) {
+      return group.label;
+    }
+    final int taskCount = bucket
+        .where((Arrangement a) => a.arrangementType == ArrangementType.task)
+        .length;
+    if (taskCount == bucket.length) {
+      return '已逾期';
+    }
+    if (taskCount == 0) {
       return '已过期';
     }
-    return group.label;
+    return '已逾期／已过期';
   }
 
   Color _groupColor(AppPalette palette, _TaskGroup group) {

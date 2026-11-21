@@ -196,10 +196,8 @@ void main() {
       reason: '考试没有「晚交」这回事，不能写「截止」',
     );
 
-    // 计数说的是三类合起来的条数，不是「只有任务」。
-    final int expected = store.arrangements
-        .where((Arrangement a) => !a.isAiSuggested)
-        .length;
+    // 计数说的是三类合起来的正式安排条数，不是「只有任务」。
+    final int expected = store.confirmedArrangements.length;
     expect(find.textContaining('共 $expected 项'), findsWidgets);
   });
 
@@ -442,11 +440,8 @@ void main() {
 
   testWidgets('未确认的 AI 建议不进清单，计数也不把它算进去',
       (WidgetTester tester) async {
-    final List<Arrangement> suggestions = store.arrangements
-        .where((Arrangement a) => a.isAiSuggested)
-        .toList();
     // 种子数据自带 AI 建议；没有就自己造一条，保证这条用例不是空转。
-    if (suggestions.isEmpty) {
+    if (store.aiSuggestions.isEmpty) {
       store.addEvent(
         CalendarEvent(
           id: 'ai-test-1',
@@ -459,13 +454,13 @@ void main() {
         ),
       );
     }
-    final List<Arrangement> aiItems =
-        store.arrangements.where((Arrangement a) => a.isAiSuggested).toList();
+    final List<Arrangement> aiItems = store.aiSuggestions;
     expect(aiItems, isNotEmpty, reason: '这条用例需要至少一条未确认的 AI 建议');
 
-    final int expected = store.arrangements
-        .where((Arrangement a) => !a.isAiSuggested)
-        .length;
+    // 清单口径是 `confirmedArrangements`（active 且未确认建议已排除）。
+    final int expected = store.confirmedArrangements.length;
+    expect(expected, lessThan(store.arrangements.length),
+        reason: 'AI 建议仍留在日历口径里，只是不进清单');
 
     await openTasks(tester);
 
