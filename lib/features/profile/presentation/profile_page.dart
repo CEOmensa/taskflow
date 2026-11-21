@@ -18,6 +18,9 @@ import '../../../shared/data/arrangement_store.dart';
 import '../../../shared/models/arrangement.dart';
 import '../../../shared/models/inbox_filter.dart';
 import '../../ai_assistant/data/ai_chat_stats.dart';
+import '../../ai_takeover/data/ai_takeover_store.dart';
+import '../../ai_takeover/presentation/ai_takeover_sheet.dart';
+import '../../ai_takeover/presentation/widgets/ai_takeover_card.dart';
 import '../../calendar/data/demo_calendar_store.dart';
 import '../../inbox/data/demo_inbox_store.dart';
 import '../../tasks/data/demo_task_store.dart';
@@ -47,6 +50,9 @@ class _ProfilePageState extends State<ProfilePage> {
   /// 回收站条数直接读中央 Store：适配器里没有这一项（它不是清单也不是消息）。
   final ArrangementStore _arrangements = ArrangementStore.instance;
 
+  /// AI 接管的开关与模式（B7）：全局唯一一份，和消息页共用。
+  final AiTakeoverStore _aiTakeover = AiTakeoverStore.instance;
+
   @override
   void initState() {
     super.initState();
@@ -61,6 +67,9 @@ class _ProfilePageState extends State<ProfilePage> {
     // 的安排仍在清单里，所以这里只按「消息口径」算，不能靠清单条数反推），
     // 只靠中央 Store 自己那条通知才准。重复回调只是多一次 setState，无副作用。
     _arrangements.addListener(_onChanged);
+    // AI 接管的状态可能在消息页被改掉，这边必须跟着刷新——两个入口显示
+    // 同一句话，靠的就是同一份状态 + 各自的监听。
+    _aiTakeover.addListener(_onChanged);
   }
 
   @override
@@ -70,6 +79,7 @@ class _ProfilePageState extends State<ProfilePage> {
     _calendar.removeListener(_onChanged);
     _aiChat.removeListener(_onChanged);
     _arrangements.removeListener(_onChanged);
+    _aiTakeover.removeListener(_onChanged);
     super.dispose();
   }
 
@@ -109,7 +119,7 @@ class _ProfilePageState extends State<ProfilePage> {
     final bool? ok = await ConfirmDialog.show(
       context,
       title: '清理演示数据？',
-      message: '任务、消息、考试、个人安排、学习计划与完成状态都会恢复成初始演示数据。',
+      message: '消息、考试、任务、个人安排、AI 接管设置与完成状态都会恢复成初始演示数据。',
       footnote: '只影响本机内存中的演示数据，不涉及任何真实文件或数据库。',
       confirmLabel: '清理',
       icon: Icons.restart_alt_rounded,
@@ -122,6 +132,9 @@ class _ProfilePageState extends State<ProfilePage> {
     // 日历也要一起重置：它的种子数据是独立存的，漏掉这一行会出现
     // 「任务恢复了、考试还是我加的那几条」的半重置状态。
     _calendar.resetToSeed();
+    // AI 接管与它的草稿也要一起清：消息都回到初始状态了，还挂着上一条
+    // 消息的「待确认内容」会指向一条已经变样的记录。
+    _aiTakeover.reset();
     AppFeedback.message(context, '演示数据已恢复初始状态');
   }
 
@@ -187,7 +200,15 @@ class _ProfilePageState extends State<ProfilePage> {
           ),
           const SizedBox(height: AppSpacing.sectionGap),
 
-          // ② 数据管理宫格：策划案 7.2 要求的 **8 项**指标
+          // ② AI 接管（B7）：与「消息」页面共用同一份状态
+          AiTakeoverCard(
+            enabled: _aiTakeover.enabled,
+            mode: _aiTakeover.mode,
+            onTap: () => AiTakeoverSheet.show(context),
+          ),
+          const SizedBox(height: AppSpacing.sectionGap),
+
+          // ③ 数据管理宫格：策划案 7.2 要求的 **8 项**指标
           const SectionHeader(title: '数据管理', subtitle: '当前演示数据'),
           const SizedBox(height: AppSpacing.m),
           DataManageGrid(
@@ -322,13 +343,15 @@ class _ProfilePageState extends State<ProfilePage> {
               SettingsItem(
                 icon: Icons.bolt_outlined,
                 title: 'AI 自动化',
-                subtitle: '自动建任务、自动排期（后续版本）',
+                subtitle: '自动建安排已可用（演示规则）· 自动排期未实现',
                 accent: true,
                 onTap: () => _placeholder(
                   context,
                   'AI 自动化',
-                  '项目一的 AI 助手只有四条预设指令，不会自动建任务或自动排期。'
-                  '真正的自动化需要本地模型与规则引擎，随项目四一起交付。',
+                  '「自动建安排」已经由上面的 AI 接管提供：它只会按本地演示规则，'
+                  '把待处理消息转成考试 / 任务 / 个人安排。\n\n'
+                  '「自动排期」仍未实现——那需要真实模型与规则引擎，随后续项目交付。'
+                  '当前 AI 助手的四条预设指令也不会改动你的数据。',
                   Icons.bolt_outlined,
                 ),
               ),
@@ -434,7 +457,8 @@ class _ProfilePageState extends State<ProfilePage> {
                   context,
                   '帮助与已知限制',
                   '真的能用：任务增删改查、日历三视图与拖动、快速添加、'
-                  '消息转任务、主题切换、清理演示数据。\n\n'
+                  '消息转安排、AI 接管（本地演示规则）、AI 助手建议转安排、'
+                  '主题切换、清理演示数据。\n\n'
                   '还没有的：真实数据库与持久化、通知监听、本地大模型推理、'
                   '定时提醒、数据库加密。这些都在后续项目里，'
                   '当前版本不会假装它们已经存在。',

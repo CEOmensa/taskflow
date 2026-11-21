@@ -13,6 +13,8 @@ import '../../../../design_system/spacing.dart';
 import '../../../../design_system/typography.dart';
 import '../../../../shared/models/arrangement.dart';
 import '../../../../shared/models/inbox_message.dart';
+import '../../../ai_takeover/data/ai_takeover_store.dart';
+import '../../../ai_takeover/domain/arrangement_classifier.dart';
 import '../../domain/due_parser.dart';
 
 /// 用户在安排设置面板里最终定下的内容。
@@ -59,33 +61,43 @@ class ArrangementDraft {
 /// 3. **不假装有 AI**。识别是关键词 + 时间写法的本地正则，面板底部如实写明。
 /// 4. 关闭面板（取消 / 返回键 / 点外部）一律返回 null，调用方据此不做任何事。
 class ConvertToArrangementSheet extends StatefulWidget {
-  const ConvertToArrangementSheet({super.key, required this.message});
+  const ConvertToArrangementSheet({
+    super.key,
+    required this.message,
+    this.preset,
+  });
 
   final InboxMessage message;
+
+  /// AI 接管给出的草稿（B7）。非空时用它预填，并在顶部说明这是 AI 预填。
+  ///
+  /// 为什么不另做一套「AI 确认面板」：类型、日期、时间、耗时、备注的编辑
+  /// 规则只能有一份。两套表单最终一定会在「只到日」的语义或耗时校验上分叉。
+  final AiDraft? preset;
 
   /// 打开面板；返回用户确认的内容，`null` 表示取消。
   static Future<ArrangementDraft?> show(
     BuildContext context, {
     required InboxMessage message,
+    AiDraft? preset,
   }) {
     return AppBottomSheet.show<ArrangementDraft>(
       context,
       title: '转为清单',
       subtitle: '${message.origin.compactLabel} · ${message.receivedLabel}',
-      child: ConvertToArrangementSheet(message: message),
+      child: ConvertToArrangementSheet(message: message, preset: preset),
     );
   }
 
   /// 预填名称：去掉「【教务通知】」「学习委员：」这类来源前缀。
-  /// 纯字符串规则，可预测、可测试，也不会凭空生成内容。
+  ///
+  /// 规则本体在 [ArrangementClassifier.suggestTitle]——分类器用的也是同一份，
+  /// 否则「AI 给的名称」和「手动转换给的名称」会不一样。
   static String suggestTitle(InboxMessage message) {
-    String text = message.summary.trim();
-    text = text.replaceFirst(RegExp(r'^【[^】]{0,12}】\s*'), '');
-    // 「某某：」前缀，仅当冒号前不超过 8 个字时才当说话人处理，
-    // 否则「19:30 到期」这种时间会被误切。
-    text = text.replaceFirst(RegExp(r'^[^：:]{1,8}[：:]\s*'), '');
-    text = text.trim();
-    return text.isEmpty ? message.summary.trim() : text;
+    return ArrangementClassifier.suggestTitle(
+      summary: message.summary,
+      text: message.detail,
+    );
   }
 
   /// 预选类型：只认「考试」这一类说法，其余一律先按任务。
@@ -112,13 +124,24 @@ class ConvertToArrangementSheet extends StatefulWidget {
 }
 
 class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
-  late final TextEditingController _title = TextEditingController(
-      text: ConvertToArrangementSheet.suggestTitle(widget.message));
-  late final TextEditingController _note = TextEditingController();
-  final TextEditingController _hours = TextEditingController();
-  final TextEditingController _minutes = TextEditingController();
+  AiDraft? get _preset => widget.preset;
 
-  late ArrangementType _type = ConvertToArrangementSheet.guessType(widget.message);
+  late final TextEditingController _title = TextEditingController(
+    text: (_preset?.title.trim().isNotEmpty ?? false)
+        ? _preset!.title.trim()
+        : ConvertToArrangementSheet.suggestTitle(widget.message),
+  );
+  late final TextEditingController _note = TextEditingController();
+  late final TextEditingController _hours = TextEditingController(
+    text: _preset?.durationMinutes == null ? '' : '${_preset!.durationMinutes! ~/ 60}',
+  );
+  late final TextEditingController _minutes = TextEditingController(
+    text: _preset?.durationMinutes == null ? '' : '${_preset!.durationMinutes! % 60}',
+  );
+
+  /// 类型：AI 给了就用 AI 的，没给就按原文里的「考试」说法预选。
+  late ArrangementType _type =
+      _preset?.type ?? ConvertToArrangementSheet.guessType(widget.message);
 
   /// 打开面板那一刻的识别结果，只在用户没动过时用于说明「根据消息识别」。
   late final DueGuess _guess = DueParser.parse(
@@ -139,6 +162,20 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
   @override
   void initState() {
     super.initState();
+    // AI 草稿优先：它的时间同样来自 [DueParser]，只是取的是「识别那一刻」的
+    // 结果，而不是这次打开面板时重算——重算会让草稿里的时间在面板里变样。
+    final DateTime? presetDue = _preset?.dueAt;
+    if (presetDue != null) {
+      _date = DateTime(presetDue.year, presetDue.month, presetDue.day);
+      if (_preset!.dueHasTime) {
+        _hour = presetDue.hour;
+        _minute = presetDue.minute;
+      }
+      return;
+    }
+    if (_preset != null) {
+      return;
+    }
     final DateTime? date = _guess.date;
     if (_guess.recognized && date != null) {
       _date = DateTime(date.year, date.month, date.day);
@@ -295,10 +332,15 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
       if (_edited) {
         return '已清除时间，创建后这条安排不设时间。';
       }
-      return _guess.note ?? '原文没有可识别的时间，可以手动选择日期和时间。';
+      return _preset?.timeNote ??
+          _guess.note ??
+          '原文没有可识别的时间，可以手动选择日期和时间。';
     }
     if (_edited) {
       return '已按你的修改保存，创建前可再核对一次。';
+    }
+    if (_preset != null) {
+      return 'AI 预填（本地规则），请核对';
     }
     if (_guess.recognized) {
       return '根据消息识别，请核对';
@@ -309,11 +351,44 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
-    final bool fromGuess = !_edited && _guess.evidence != null && _date != null;
+    final String? evidence =
+        _preset != null ? _preset!.timeEvidence : _guess.evidence;
+    final bool fromGuess = !_edited && evidence != null && _date != null;
+    // 只到日：原文（或 AI）只给了日期，没有具体几点。
+    final bool dateOnly =
+        !_edited && _date != null && (_preset != null ? !_preset!.dueHasTime : !_guess.hasTime);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
+        if (_preset != null) ...<Widget>[
+          Container(
+            key: const Key('convert-ai-preset'),
+            width: double.infinity,
+            padding: const EdgeInsets.all(AppSpacing.m),
+            decoration: BoxDecoration(
+              color: palette.brandSoft,
+              borderRadius: AppRadius.cardBorder,
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(Icons.auto_awesome_rounded,
+                    size: AppSpacing.iconSmall, color: palette.brandInk),
+                const SizedBox(width: AppSpacing.s),
+                Expanded(
+                  child: Text(
+                    '下面是 AI 接管（本地演示规则）预填的内容。'
+                    '类型、名称、日期、时间、耗时都能改，点「创建安排」才会写入。',
+                    style: AppTypography.caption(context)
+                        .copyWith(color: palette.brandInk, height: 1.45),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.l),
+        ],
         Text('原消息', style: AppTypography.overline(context)),
         const SizedBox(height: AppSpacing.s),
         // 原文照抄，不改写、不摘要：用户要能对照自己填的名称和时间。
@@ -436,11 +511,11 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
               if (fromGuess) ...<Widget>[
                 const SizedBox(height: AppSpacing.s),
                 Text(
-                  '识别依据：「${_guess.evidence}」',
+                  '识别依据：「$evidence」',
                   style: AppTypography.caption(context),
                 ),
               ],
-              if (_date != null && !_edited && !_guess.hasTime) ...<Widget>[
+              if (dateOnly) ...<Widget>[
                 const SizedBox(height: AppSpacing.xs),
                 Text(
                   '原文没有写具体几点，这里只填日期，需要的话自己补一个时间。',

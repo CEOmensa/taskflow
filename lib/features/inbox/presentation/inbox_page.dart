@@ -4,6 +4,7 @@ import '../../../core/constants/app_strings.dart';
 import '../../../core/utils/today_aware.dart';
 import '../../../design_system/colors.dart';
 import '../../../design_system/components/app_card.dart';
+import '../../../design_system/components/app_feedback.dart';
 import '../../../design_system/components/app_scaffold.dart';
 import '../../../design_system/components/app_search_field.dart';
 import '../../../design_system/components/section_header.dart';
@@ -14,6 +15,11 @@ import '../../../design_system/typography.dart';
 import '../../../navigation/navigation_config.dart';
 import '../../../shared/data/arrangement_store.dart';
 import '../../../shared/models/arrangement.dart';
+import '../../../shared/models/inbox_message.dart';
+import '../../ai_takeover/data/ai_takeover_store.dart';
+import '../../ai_takeover/presentation/ai_takeover_sheet.dart';
+import '../data/demo_inbox_store.dart';
+import '../mock/inbox_mock_data.dart';
 import 'inbox_message_actions.dart';
 import 'widgets/inbox_message_card.dart';
 
@@ -39,6 +45,13 @@ import 'widgets/inbox_message_card.dart';
 /// 旧的状态统计卡、七个筛选 Chip（全部 / 未处理 / 待识别 / 待确认 /
 /// 疑似重复 / 已生成任务 / 已归档）全部移除；"待识别""待确认"这类过程态
 /// 不再出现在界面上——用户只需要知道「要不要处理」和「处理成什么了」。
+///
+/// ## B7 新增的两处
+///
+/// - **AI 接管状态入口**：一行卡片，显示与「我的」页面完全一致的状态，
+///   点开是同一个说明面板。它不是筛选 Chip，也不改变任何消息状态。
+/// - **模拟新消息**：明确标「演示」的按钮，生成一条带完整来源的假消息，
+///   让 AI 接管在真机上有东西可跑（项目一没有通知监听）。
 class InboxPage extends StatefulWidget {
   const InboxPage({super.key, this.embedded = false});
 
@@ -57,17 +70,25 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
 
   final ArrangementStore _store = ArrangementStore.instance;
 
+  /// AI 接管状态（B7）：和「我的」页面是同一个实例，不另存一份。
+  final AiTakeoverStore _aiTakeover = AiTakeoverStore.instance;
+
   String _query = '';
+
+  /// 「模拟新消息」的序号：既是模板下标也是 id 的一部分。
+  int _simulatedSeq = 0;
 
   @override
   void initState() {
     super.initState();
     _store.addListener(_onStoreChanged);
+    _aiTakeover.addListener(_onStoreChanged);
   }
 
   @override
   void dispose() {
     _store.removeListener(_onStoreChanged);
+    _aiTakeover.removeListener(_onStoreChanged);
     _searchController.dispose();
     super.dispose();
   }
@@ -105,6 +126,42 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
 
   void _openProcessed() {
     Navigator.of(context).pushNamed(AppRoutes.processedMessages);
+  }
+
+  /// 打开 AI 接管说明面板（「我的」页面打开的是同一个面板）。
+  void _openTakeover() {
+    AiTakeoverSheet.show(context);
+  }
+
+  /// 生成一条「模拟新消息」（仅用于演示）。
+  ///
+  /// 项目一没有通知监听，所以 AI 接管需要一个「消息从哪来」的演示入口。
+  /// 生成之后如果接管是开着的，立刻跑一遍识别：
+  /// 全自动模式下高置信度的那条会当场变成安排，先确认模式下会出现草稿。
+  void _simulateMessage() {
+    final InboxMessage message = InboxMockData.simulated(now, _simulatedSeq++);
+    final bool added = DemoInboxStore.instance.addMessage(message);
+    if (!added) {
+      AppFeedback.message(context, '这条演示消息已经生成过了，再点一次试试');
+      return;
+    }
+    final ({int drafted, int converted})? result =
+        _aiTakeover.enabled ? _aiTakeover.runPending() : null;
+    if (result == null) {
+      AppFeedback.message(context, '已生成一条演示消息（AI 接管未开启）');
+      return;
+    }
+    if (result.converted > 0) {
+      AppFeedback.message(
+        context,
+        '已生成演示消息 · AI 自动加入 ${result.converted} 条安排，清单 / 概览 / 日历已同步',
+      );
+      return;
+    }
+    AppFeedback.message(
+      context,
+      '已生成演示消息 · ${_aiTakeover.mode.label}模式：${result.drafted} 条已有待确认内容',
+    );
   }
 
   @override
@@ -149,6 +206,10 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
               _importButton(context, palette),
             ],
           ),
+          const SizedBox(height: AppSpacing.l),
+          _takeoverEntry(context, palette),
+          const SizedBox(height: AppSpacing.xs),
+          _simulateRow(context, palette),
           const SizedBox(height: AppSpacing.l),
           SectionHeader(
             title: '待处理',
@@ -275,6 +336,103 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
               size: 20, color: palette.textHint),
         ],
       ),
+    );
+  }
+
+  /// AI 接管状态入口（B7）。
+  ///
+  /// 刻意做成一行而不是 Chip：它是**功能开关**，不是消息筛选条件。
+  /// 把它排进筛选区会让人以为「点一下只看 AI 处理过的消息」。
+  Widget _takeoverEntry(BuildContext context, AppPalette palette) {
+    final bool enabled = _aiTakeover.enabled;
+    return AppCard(
+      key: const Key('inbox-ai-takeover'),
+      onTap: _openTakeover,
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.l,
+        vertical: AppSpacing.m,
+      ),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: palette.brandSoft,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(
+              Icons.auto_mode_rounded,
+              size: 17,
+              color: palette.brandInk,
+            ),
+          ),
+          const SizedBox(width: AppSpacing.m),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  'AI 接管',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.bodyStrong(context),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  enabled
+                      ? '${_aiTakeover.mode.label} · 点这里调整或关闭'
+                      : '未开启 · 点这里了解并开启',
+                  maxLines: 2,
+                  style: AppTypography.caption(context),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: AppSpacing.s),
+          StatusTag(
+            label: enabled ? '已开启' : '已关闭',
+            tone: enabled ? StatusTone.success : StatusTone.neutral,
+            compact: true,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 「模拟新消息」——明确标注的演示入口。
+  ///
+  /// 不叫「收一条消息」：那会让人以为应用真的在监听通知。这里写清
+  /// 「演示」二字，点一下生成一条带来源的假消息，AI 接管才有东西可跑。
+  Widget _simulateRow(BuildContext context, AppPalette palette) {
+    return Row(
+      children: <Widget>[
+        TextButton.icon(
+          key: const Key('inbox-simulate'),
+          onPressed: _simulateMessage,
+          icon: const Icon(Icons.science_outlined, size: 16),
+          label: const Text('模拟新消息'),
+          style: TextButton.styleFrom(
+            foregroundColor: palette.brandInk,
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.s,
+              vertical: AppSpacing.xs,
+            ),
+            minimumSize: const Size(0, 32),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle:
+                AppTypography.caption(context).copyWith(fontWeight: FontWeight.w600),
+          ),
+        ),
+        const SizedBox(width: AppSpacing.xs),
+        Expanded(
+          child: Text(
+            '演示入口：生成一条带来源的假消息，不是真实通知',
+            maxLines: 2,
+            style: AppTypography.caption(context).copyWith(color: palette.textHint),
+          ),
+        ),
+      ],
     );
   }
 

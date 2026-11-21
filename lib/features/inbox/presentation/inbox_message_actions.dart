@@ -6,6 +6,7 @@ import '../../../navigation/navigation_config.dart';
 import '../../../shared/data/arrangement_store.dart';
 import '../../../shared/models/arrangement.dart';
 import '../../../shared/models/inbox_message.dart';
+import '../../ai_takeover/data/ai_takeover_store.dart';
 import 'widgets/convert_to_arrangement_sheet.dart';
 import 'widgets/message_detail_sheet.dart';
 
@@ -66,19 +67,29 @@ class InboxMessageActions {
   // ---------------------------------------------------------------------------
 
   /// 打开消息详情；面板里选的动作回到这里执行。
+  ///
+  /// B7 起会把 AI 接管的草稿一并带进面板：接管开着、消息待处理时，
+  /// [AiTakeoverStore.ensureDraft] 会补一份（已有点则直接复用），
+  /// 用户就能在详情里看到「AI 判成什么、凭什么、时间填了什么」。
   static Future<void> openDetail(BuildContext context, Arrangement item) async {
     final Arrangement? current = latest(item);
     if (current == null) {
       AppFeedback.message(context, '这条消息已经不存在了');
       return;
     }
-    final MessageDetailAction? action =
-        await MessageDetailSheet.show(context, message: current);
+    final AiDraft? draft = AiTakeoverStore.instance.ensureDraft(current);
+    final MessageDetailAction? action = await MessageDetailSheet.show(
+      context,
+      message: current,
+      draft: draft,
+    );
     if (!context.mounted || action == null) {
       return;
     }
     switch (action) {
       case MessageDetailAction.convert:
+      case MessageDetailAction.confirmDraft:
+        // 两条路都进同一个转换面板：confirmDraft 只是多带了 AI 预填值。
         await convert(context, current);
       case MessageDetailAction.markProcessed:
         await markProcessed(context, current);
@@ -86,7 +97,22 @@ class InboxMessageActions {
         await deleteWithConfirm(context, current);
       case MessageDetailAction.openArrangement:
         await openArrangement(context, current);
+      case MessageDetailAction.discardDraft:
+        discardDraft(context, current);
     }
+  }
+
+  /// 不采用 AI 给的内容：**只删草稿**，消息仍是待处理。
+  ///
+  /// 特意不叫「取消转换」：这一步没有发生任何写入，只是把 AI 的判断丢掉。
+  /// 草稿本来就只在内存里，删掉之后清单、概览、日历都不会有任何变化。
+  static void discardDraft(BuildContext context, Arrangement item) {
+    final String? messageId = item.messageId;
+    if (messageId == null) {
+      return;
+    }
+    AiTakeoverStore.instance.clearDraft(messageId);
+    AppFeedback.message(context, '已取消这份 AI 内容，消息仍在待处理');
   }
 
   // ---------------------------------------------------------------------------
@@ -113,9 +139,15 @@ class InboxMessageActions {
       AppFeedback.message(context, '这条记录不是消息，不能转为清单');
       return;
     }
-    final ArrangementDraft? draft =
-        await ConvertToArrangementSheet.show(context, message: message);
-    if (draft == null) {
+    // AI 接管开着时，面板用草稿里的类型 / 名称 / 时间 / 耗时预填——
+    // 用户要做的只是核对与修改，不是从头再填一遍。
+    final AiDraft? draft = AiTakeoverStore.instance.draftOf(message.id);
+    final ArrangementDraft? draftValues = await ConvertToArrangementSheet.show(
+      context,
+      message: message,
+      preset: draft,
+    );
+    if (draftValues == null) {
       return;
     }
     // 先让卡片滑回原位，再落库——顺序反了会看到卡片凭空消失。
@@ -126,12 +158,12 @@ class InboxMessageActions {
     }
     final Arrangement? created = _store.convert(
       messageId,
-      type: draft.type,
-      title: draft.title,
-      dueAt: draft.dueAt,
-      dueHasTime: draft.dueHasTime,
-      durationMinutes: draft.durationMinutes,
-      note: draft.note,
+      type: draftValues.type,
+      title: draftValues.title,
+      dueAt: draftValues.dueAt,
+      dueHasTime: draftValues.dueHasTime,
+      durationMinutes: draftValues.durationMinutes,
+      note: draftValues.note,
     );
     if (!context.mounted) {
       return;
@@ -142,6 +174,8 @@ class InboxMessageActions {
       AppFeedback.message(context, '创建失败：这条消息的状态已经变了，请刷新后再试');
       return;
     }
+    // 转换成功：草稿的任务已经完成，留着它会在详情里挂一块过期的「待确认」。
+    AiTakeoverStore.instance.clearDraft(messageId);
     AppFeedback.message(
       context,
       '已加入清单：「${created.displayTitle}」；概览和日历里也能看到',

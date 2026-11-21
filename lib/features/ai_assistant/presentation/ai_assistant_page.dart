@@ -16,6 +16,7 @@ import '../../../design_system/typography.dart';
 import '../../../navigation/navigation_config.dart';
 import '../../../shared/models/calendar_event.dart';
 import '../../../shared/models/task_item.dart';
+import '../../quick_add/presentation/quick_add_fab.dart';
 import '../../tasks/data/demo_task_store.dart';
 import '../data/ai_chat_stats.dart';
 import '../mock/ai_mock_data.dart';
@@ -301,22 +302,28 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     );
   }
 
-  /// 「确认加入」是真的写入：新增一条演示任务，首页与任务页会同步看到。
-  void _confirmPlan(String messageId, AiStudyPlanPayload plan) {
+  /// 「确认并设置安排」走**统一安排设置**（B7 第十一节）。
+  ///
+  /// 三条变化，都是硬要求：
+  /// 1. 不再自己构造 `TaskItem`、不再写死成「个人计划」分类；
+  /// 2. 用户必须先选类型（考试 / 任务 / 个人安排）——三类都在同一个面板里；
+  /// 3. 写入走中央 Store（`openQuickAdd` 内部就是 `ArrangementStore`），
+  ///    所以清单、概览、日历会一起出现。
+  ///
+  /// 用户取消则什么都不写，卡片仍可再点。
+  Future<void> _confirmPlan(String messageId, AiStudyPlanPayload plan) async {
     if (_confirmed.contains(messageId)) {
       return;
     }
-    final DateTime due = DateTime(now.year, now.month, now.day, 19, 0);
-    final TaskItem task = TaskItem(
-      id: 'ai-plan-${DateTime.now().microsecondsSinceEpoch}',
-      title: plan.content,
-      dueAt: due,
-      category: TaskCategory.personal,
-      note: '由 AI 演示计划生成（固定规则，不是模型推理）',
+    final bool added = await openQuickAdd(
+      context,
+      initialTitle: plan.content,
+      sheetTitle: '把建议设为安排',
     );
-    _store.add(task);
+    if (!added || !mounted) {
+      return;
+    }
     setState(() => _confirmed.add(messageId));
-    AppFeedback.message(context, '已加入演示任务 · 退出应用后不保存');
   }
 
   void _confirmAction(String messageId) {

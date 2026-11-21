@@ -31,6 +31,96 @@ import '../../../shared/models/inbox_message.dart';
 class InboxMockData {
   const InboxMockData._();
 
+  /// 演示用「模拟新消息」的模板（V2.7 B7）。
+  ///
+  /// 为什么要有它：项目一不监听通知，所以「新消息」只可能来自手动导入或
+  /// 这个按钮。五条模板刻意覆盖四种识别结果，方便真机走查 AI 接管：
+  ///
+  /// | # | 内容 | 分类器结果 |
+  /// |---|---|---|
+  /// | 0 | 高数期中考试 | 考试（高置信度） |
+  /// | 1 | 高数作业提交 | 任务（高置信度） |
+  /// | 2 | 约饭 | 个人安排（高置信度） |
+  /// | 3 | 活动策划 + 社团 | **低置信度**（同时命中两类） |
+  /// | 4 | 体能测试 | 考试（高置信度） |
+  ///
+  /// 每条都带完整来源（应用 / 类型 / 群名 / 发送人）与接收时间，
+  /// 因为它们要签过「消息详情」的四件套展示。
+  static const List<
+      ({String summary, String detail, MessageOrigin origin})> simulatedTemplates =
+      <({String summary, String detail, MessageOrigin origin})>[
+    (
+      summary: '班长：下周三上午 9:00 高等数学期中考试，教三楼 401',
+      detail: '班长：下周三上午 9:00 在教三楼 401 进行高等数学期中考试，'
+          '请带学生证和计算器，提前 15 分钟到场。',
+      origin: MessageOrigin(
+        app: MessageSource.wechat,
+        type: MessageSourceType.group,
+        groupName: '2024级高数A班学习交流群',
+        sender: '李静',
+      ),
+    ),
+    (
+      summary: '学习委员：高数作业周五 17:00 前提交',
+      detail: '学习委员：本周高数作业请在周五 17:00 前提交到学习通，'
+          '逾期不补，题目在教材 P92 第 2、5、9 题。',
+      origin: MessageOrigin(
+        app: MessageSource.wechat,
+        type: MessageSourceType.group,
+        groupName: '2024级高数A班学习交流群',
+        sender: '王宇',
+      ),
+    ),
+    (
+      summary: '室友：周六晚上一起去南门约饭',
+      detail: '室友：周六晚上六点半在南门集合，一起去新开的那家店约饭，'
+          '人多就换一家。',
+      origin: MessageOrigin(
+        app: MessageSource.wechat,
+        type: MessageSourceType.direct,
+        sender: '陈浩',
+      ),
+    ),
+    (
+      summary: '社团部长：下周的活动策划要交，顺便约个时间',
+      detail: '社团部长：下周的活动策划要交，顺便约个时间讨论一下流程和预算。',
+      origin: MessageOrigin(
+        app: MessageSource.wechat,
+        type: MessageSourceType.group,
+        groupName: '社团部长群',
+        sender: '王宇',
+      ),
+    ),
+    (
+      summary: '体育委员：11 月 25 日上午体能测试',
+      detail: '体育委员：11 月 25 日上午 8:30 进行体能测试，地点在田径场，'
+          '请穿运动服和运动鞋，提前热身。',
+      origin: MessageOrigin(
+        app: MessageSource.wechat,
+        type: MessageSourceType.group,
+        groupName: '2024级电子 1 班',
+        sender: '赵敏',
+      ),
+    ),
+  ];
+
+  /// 生成一条「模拟新消息」。
+  ///
+  /// [seq] 既是模板下标（取模），也是 id 的一部分——固定时钟下连续点两次
+  /// 也必须得到两条不同的消息，否则第二次会撞主键被当成同一条。
+  static InboxMessage simulated(DateTime now, int seq) {
+    final ({String summary, String detail, MessageOrigin origin}) template =
+        simulatedTemplates[seq % simulatedTemplates.length];
+    return InboxMessage(
+      id: 'sim-${now.microsecondsSinceEpoch}-$seq',
+      origin: template.origin,
+      summary: template.summary,
+      detail: template.detail,
+      receivedAt: now,
+      status: MessageStatus.review,
+    );
+  }
+
   static List<InboxMessage> items([DateTime? now]) {
     final DateTime base = now ?? AppClock.now();
 

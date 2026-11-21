@@ -6,16 +6,30 @@ import '../../../../design_system/colors.dart';
 import '../../../../design_system/components/app_bottom_sheet.dart';
 import '../../../../design_system/components/app_buttons.dart';
 import '../../../../design_system/components/message_origin_view.dart';
+import '../../../../design_system/components/status_tag.dart';
+import '../../../../design_system/radius.dart';
 import '../../../../design_system/spacing.dart';
 import '../../../../design_system/typography.dart';
 import '../../../../shared/models/arrangement.dart';
 import '../../../../shared/models/message_origin.dart';
+import '../../../ai_takeover/data/ai_takeover_store.dart';
 import '../message_presentation.dart';
 
 /// 详情里能触发的动作。面板只负责把选择 pop 出去，真正的写入由调用方执行：
 /// 两层路由同时在场时，系统返回键会先关掉上面那层（面板），
 /// 页面拿不到结果反而更安全（与回收站详情同一套做法）。
-enum MessageDetailAction { convert, markProcessed, delete, openArrangement }
+///
+/// B7 多了两个与 AI 草稿有关的动作：
+/// - [confirmDraft]：确认 AI 给的内容 → 打开统一安排设置（可改三类型 / 时间 / 耗时）；
+/// - [discardDraft]：不采用 → 只删草稿，消息仍是待处理。
+enum MessageDetailAction {
+  convert,
+  markProcessed,
+  delete,
+  openArrangement,
+  confirmDraft,
+  discardDraft,
+}
 
 /// 消息详情（B3）。
 ///
@@ -28,13 +42,20 @@ enum MessageDetailAction { convert, markProcessed, delete, openArrangement }
 ///    关联安排已删除 / 已进入回收站。旧的过程态一律不再出现。
 /// 4. 有有效安排时给一个入口，没有就不给——不摆一个点了没反应的按钮。
 class MessageDetailSheet extends StatelessWidget {
-  const MessageDetailSheet({super.key, required this.message});
+  const MessageDetailSheet({super.key, required this.message, this.draft});
 
   final Arrangement message;
+
+  /// AI 接管给出的待确认内容（B7）。null = 没有草稿（接管未开启 / 已确认）。
+  ///
+  /// 草稿**不是**消息状态：这块内容只在这里显示，不写进消息、不进清单、
+  /// 不进日历。面板上的按钮才是唯一能把它变成正式安排的地方。
+  final AiDraft? draft;
 
   static Future<MessageDetailAction?> show(
     BuildContext context, {
     required Arrangement message,
+    AiDraft? draft,
   }) {
     return AppBottomSheet.show<MessageDetailAction>(
       context,
@@ -42,7 +63,7 @@ class MessageDetailSheet extends StatelessWidget {
       // 副标题只写应用 + 接收时间：完整来源在下方的来源块里逐行列出。
       subtitle: '${message.origin?.app?.label ?? '来源未知'}'
           ' · ${_receivedLabel(message)}',
-      child: MessageDetailSheet(message: message),
+      child: MessageDetailSheet(message: message, draft: draft),
     );
   }
 
@@ -161,6 +182,18 @@ class MessageDetailSheet extends StatelessWidget {
           ),
         ],
         const SizedBox(height: AppSpacing.l),
+        // AI 接管的待确认内容（B7）。只在「待处理 + 有草稿」时出现——
+        // 已处理的消息不该再挂一块「AI 建议」。
+        if (draft != null && canConvert) ...<Widget>[
+          _AiDraftBlock(
+            draft: draft!,
+            onConfirm: () =>
+                Navigator.of(context).pop(MessageDetailAction.confirmDraft),
+            onDiscard: () =>
+                Navigator.of(context).pop(MessageDetailAction.discardDraft),
+          ),
+          const SizedBox(height: AppSpacing.l),
+        ],
         if (canConvert) ...<Widget>[
           Row(
             children: <Widget>[
@@ -268,6 +301,177 @@ class MessageDetailSheet extends StatelessWidget {
         return palette.brandInk;
       case MessageResultTone.processed:
         return palette.textSecondary;
+    }
+  }
+}
+
+/// AI 接管的待确认内容（B7，第七节）。
+///
+/// 显示六样东西，缺一不可：AI 识别的类型、置信度或说明、时间依据、
+/// 没识别到时间时的原因、原消息与来源（面板上方已有，这里不重复）。
+///
+/// 两条自我约束：
+/// - 类型判断不了时写「无法判断」，**不写「任务（推测）」**——推测出来的
+///   类型一旦被确认就会变成真的数据；
+/// - 这里只说「本地演示规则」，不写「AI 已识别」这种听起来像模型跑过的词。
+class _AiDraftBlock extends StatelessWidget {
+  const _AiDraftBlock({
+    required this.draft,
+    required this.onConfirm,
+    required this.onDiscard,
+  });
+
+  final AiDraft draft;
+  final VoidCallback onConfirm;
+  final VoidCallback onDiscard;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppPalette palette = context.palette;
+    final bool dark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      key: const Key('message-ai-draft'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(AppSpacing.m),
+      decoration: BoxDecoration(
+        color: dark ? palette.surfaceAlt : palette.surfaceMuted,
+        borderRadius: AppRadius.cardBorder,
+        border: Border.all(color: palette.brand.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.auto_awesome_rounded,
+                  size: AppSpacing.iconSmall, color: palette.brandInk),
+              const SizedBox(width: AppSpacing.xs),
+              Expanded(
+                child: Text(
+                  'AI 判断 · 待确认',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.bodyStrong(context),
+                ),
+              ),
+              Text(
+                '置信度 ${draft.confidenceLabel}',
+                style: AppTypography.caption(context)
+                    .copyWith(color: palette.textSecondary),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.s),
+          Wrap(
+            spacing: AppSpacing.xs,
+            runSpacing: AppSpacing.xs,
+            children: <Widget>[
+              StatusTag(
+                label: draft.hasType ? draft.type!.label : '无法判断类型',
+                tone: draft.hasType
+                    ? _toneOf(draft.type!)
+                    : StatusTone.warning,
+                icon: Icons.sell_outlined,
+              ),
+              StatusTag(
+                label: draft.isHighConfidence ? '可以自动处理' : '需要你确认',
+                tone: draft.isHighConfidence
+                    ? StatusTone.success
+                    : StatusTone.warning,
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.s),
+          Text(draft.reason, style: AppTypography.caption(context)),
+          const SizedBox(height: AppSpacing.s),
+          _row(context, '名称', draft.title.isEmpty ? '未识别到名称' : draft.title),
+          _row(context, '时间', _timeLabel()),
+          if (draft.dueAt != null && draft.timeEvidence != null)
+            _row(context, '时间依据', '「${draft.timeEvidence}」'),
+          _row(
+            context,
+            '预计耗时',
+            draft.durationMinutes == null
+                ? '未识别到，确认时可以自己填'
+                : '${draft.durationMinutes} 分钟',
+          ),
+          const SizedBox(height: AppSpacing.m),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: SecondaryButton(
+                  label: '不采用',
+                  height: AppSpacing.smallButtonHeight,
+                  onPressed: onDiscard,
+                ),
+              ),
+              const SizedBox(width: AppSpacing.s),
+              Expanded(
+                child: PrimaryButton(
+                  label: '确认并设置安排',
+                  height: AppSpacing.smallButtonHeight,
+                  icon: Icons.tune_rounded,
+                  onPressed: onConfirm,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            '确认后会进入统一安排设置：类型、日期、时间、耗时都能改，'
+            '保存时才写入清单。',
+            style: AppTypography.caption(context).copyWith(color: palette.textHint),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _timeLabel() {
+    final DateTime? due = draft.dueAt;
+    if (due == null) {
+      return draft.timeNote ?? '原文没有可识别的时间，确认时自己选';
+    }
+    final String day = AppDateUtils.dayOnlyLabel(due, AppClock.now());
+    if (!draft.dueHasTime) {
+      return '$day（未指定具体时间）';
+    }
+    return '$day ${AppDateUtils.timeLabel(due)}';
+  }
+
+  Widget _row(BuildContext context, String label, String value) {
+    final AppPalette palette = context.palette;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SizedBox(
+            width: 60,
+            child: Text(label, style: AppTypography.caption(context)),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: AppTypography.caption(context).copyWith(
+                color: palette.textSecondary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static StatusTone _toneOf(ArrangementType type) {
+    switch (type) {
+      case ArrangementType.exam:
+        return StatusTone.exam;
+      case ArrangementType.task:
+        return StatusTone.info;
+      case ArrangementType.personal:
+        return StatusTone.personal;
     }
   }
 }

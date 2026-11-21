@@ -227,10 +227,14 @@ class _TaskRow extends StatelessWidget {
   }
 }
 
-/// 学习计划卡片。
+/// AI 安排建议卡片（B7 第十一节）。
 ///
-/// 未确认时显示「待确认」标签与主按钮；确认后按钮变成不可点的「已确认」，
-/// 避免同一条计划被重复写入演示数据。
+/// 显示的是一段**待确认的安排**，**不是第四种类型**：确认时用户要选
+/// 考试 / 任务 / 个人安排之一，写进中央 Store。类名与 `AiCardKind.studyPlan`
+/// 保留是为了过渡期兼容（内部命名，不出现在界面上）。
+///
+/// 未确认时显示「待确认安排」标签与主按钮；确认后按钮变成不可点的「已确认」，
+/// 避免同一条建议被重复写入。
 class AiStudyPlanCard extends StatelessWidget {
   const AiStudyPlanCard({
     super.key,
@@ -261,10 +265,10 @@ class AiStudyPlanCard extends StatelessWidget {
     final AppPalette palette = context.palette;
     return AiResponseCard(
       icon: Icons.event_available_rounded,
-      title: '学习计划建议',
+      title: 'AI 安排建议',
       subtitle: '$dateLabel · $timeRange',
       trailing: StatusTag(
-        label: confirmed ? '已确认' : '待确认',
+        label: confirmed ? '已确认' : '待确认安排',
         tone: confirmed ? StatusTone.success : StatusTone.warning,
       ),
       child: Column(
@@ -300,7 +304,7 @@ class AiStudyPlanCard extends StatelessWidget {
             children: <Widget>[
               Expanded(
                 child: PrimaryButton(
-                  label: confirmed ? '已加入任务' : '确认加入',
+                  label: confirmed ? '已加入清单' : '确认并设置安排',
                   height: AppSpacing.smallButtonHeight,
                   onPressed: confirmed ? null : onConfirm,
                 ),
@@ -317,7 +321,8 @@ class AiStudyPlanCard extends StatelessWidget {
           ),
           const SizedBox(height: AppSpacing.s),
           Text(
-            '「确认加入」会真的写入演示任务列表（退出应用后不保存）；'
+            '确认后会打开统一安排设置：选择考试 / 任务 / 个人安排，'
+            '核对时间后写入清单（退出应用后不保存）。'
             '冲突检测与自动排期属于后续项目，这里只做提示。',
             style: AppTypography.caption(context).copyWith(color: palette.textHint),
           ),

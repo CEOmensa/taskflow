@@ -263,16 +263,27 @@ void main() {
     // V2.7 B3：待识别 / 待确认 / 疑似重复 / 已生成任务 全部下线，
     // 界面上不该再出现任何「AI 在跑」的说法。
     // 只看消息页自己的子树：工作台还保活着概览页，那里的文案不属于这一页。
-    expect(
-      find.descendant(
-        of: find.byType(InboxPage),
-        matching: find.textContaining('AI'),
-      ),
-      findsNothing,
-    );
-    expect(find.text('已生成任务'), findsNothing);
-    expect(find.text('待确认'), findsNothing);
-    expect(find.text('疑似重复'), findsNothing);
+    //
+    // B7 起消息页多了一行「AI 接管」入口——那是**功能开关**，不是过程态，
+    // 所以这里改成逐条点名旧过程态，而不是粗暴地禁掉所有含「AI」的文字。
+    for (final String legacy in <String>[
+      'AI 提取中',
+      '识别失败',
+      '待确认',
+      '待识别',
+      '疑似重复',
+      '已生成任务',
+      '已归档',
+    ]) {
+      expect(
+        find.descendant(
+          of: find.byType(InboxPage),
+          matching: find.textContaining(legacy),
+        ),
+        findsNothing,
+        reason: '消息页不该再出现旧过程态：$legacy',
+      );
+    }
   });
 
   testWidgets('1.35 倍字体 + 多条今日事件时，首页时间轴不溢出',

@@ -349,7 +349,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 宫格上的数字是真的
+    // 宫格上的数字是真的。B7 在宫格上方加了「AI 接管」卡片，
+    // 回收站那一格被推到首屏之外（ListView 懒加载），先滚过去。
+    await tester.scrollUntilVisible(
+      find.text('回收站'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     expect(find.text('1 条'), findsWidgets);
   });
 

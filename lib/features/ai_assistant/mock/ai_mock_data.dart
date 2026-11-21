@@ -115,9 +115,10 @@ class AiMockData {
         : null;
 
     return AiReply(
-      text: '按你今天的待办（${todayPending.length} 项未完成）排了一段 90 分钟的学习块，'
+      text: '按你今天的待办（${todayPending.length} 项未完成）排了一段 90 分钟的时段，'
           '放在晚上 19:00–20:30，避开白天的课。'
-          '这条建议是固定规则生成的，不是模型推理结果。',
+          '这是**待确认的安排建议**，不是第四种类型：确认时你可以把它放进'
+          '考试、任务或个人安排。建议由固定规则生成，不是模型推理结果。',
       cardKind: AiCardKind.studyPlan,
       card: AiStudyPlanPayload(
         dateLabel: AppDateUtils.dayOnlyLabel(now, now),

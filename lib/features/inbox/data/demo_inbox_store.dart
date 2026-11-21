@@ -75,6 +75,25 @@ class DemoInboxStore implements Listenable {
     _store.insertMessage(index, message);
   }
 
+  /// 新增一条消息（手动导入 / 「模拟新消息」用），插到列表最前。
+  ///
+  /// 三条约束：
+  /// - **不覆盖**：id 已存在时返回 `false`（同一条消息不能有两行）；
+  /// - 插入的是一条 `pending` 消息，不是安排——安排要等转换时才产生；
+  /// - 插入不会触发 AI 识别。识别由调用方显式调用
+  ///   `AiTakeoverStore.runPending()`，因为「谁在什么时机触发 AI」属于
+  ///   流程决策，不该藏在数据源里。
+  bool addMessage(InboxMessage message) {
+    if (message.id.trim().isEmpty) {
+      return false;
+    }
+    if (_store.byId(message.id) != null) {
+      return false;
+    }
+    _store.insertMessage(0, message);
+    return true;
+  }
+
   /// 删除 → 进回收站（V2.7 B2）。
   ///
   /// 不再物理删除：删掉的消息要在回收站里留 7 天，期间能恢复到清单。
