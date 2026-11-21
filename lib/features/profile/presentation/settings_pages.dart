@@ -111,7 +111,8 @@ class AboutPage extends StatelessWidget {
                 const SizedBox(height: AppSpacing.s),
                 Text(
                   '一款面向大学生的完全离线效率工具。'
-                  '当前版本只交付基础工程与 UI 系统，业务功能将在后续项目接入；'
+                  'V2.7 用本机内存里的演示数据跑通完整流程：三类安排（考试 / 任务 / 个人安排）、'
+                  '消息的三条去路、回收站、AI 接管。'
                   '这个包是内部测试包，不是功能完整的正式 1.0。',
                   style: AppTypography.body(context),
                 ),
@@ -128,6 +129,8 @@ class AboutPage extends StatelessWidget {
                 _infoRow(context, '框架', 'Flutter 3.47.9 / Dart 3.13.7'),
                 _infoRow(context, '最低 Android', 'API ${AppConfig.minSdkVersion}'),
                 _infoRow(context, '运行方式', '完全离线，无云端依赖'),
+                // 「数据存在哪」必须写清：退出应用就重置，不是持久化。
+                _infoRow(context, '数据存储', '本机内存演示数据，退出应用后重置'),
               ],
             ),
           ),
@@ -143,13 +146,34 @@ class AboutPage extends StatelessWidget {
                 const SizedBox(height: AppSpacing.m),
                 Text(
                   '已完成：基础工程、设计系统、主题、导航、五大页面、'
-                  '通用组件库、基础交互与状态规范、Android 适配、APK 构建。',
+                  '三类安排（考试 / 任务 / 个人安排）、消息的三条去路与回收站、'
+                  '概览 / 清单 / 日历共用同一份数据、AI 接管（本地演示规则）、'
+                  'Android 适配、APK 构建。',
                   style: AppTypography.body(context),
                 ),
                 const SizedBox(height: AppSpacing.m),
                 Text(
-                  '未实现：SQLite 业务数据库、真实任务与考试数据、通知监听、'
+                  '未实现：SQLite 业务数据库与持久化、真实任务与考试数据、通知监听、'
                   '系统分享接收、本地 AI 模型、后台提醒调度。',
+                  style: AppTypography.body(context)
+                      .copyWith(color: palette.textSecondary),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.l),
+          // AI 接管的边界单独一张卡：这里最容易被读成「真的在监听通知」，
+          // 所以四条一句不少地写出来，且与说明面板用的是同一套口径。
+          AppCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text('AI 接管的边界', style: AppTypography.sectionTitle(context)),
+                const SizedBox(height: AppSpacing.m),
+                Text(
+                  '当前使用本地演示规则，不联网、不读取微信 / QQ 等应用的真实通知，'
+                  '也不会把预设规则说成模型推理。开关、模式与待确认草稿只在当前运行'
+                  '会话内有效，重启应用后恢复为「关闭 · 先确认」。',
                   style: AppTypography.body(context)
                       .copyWith(color: palette.textSecondary),
                 ),

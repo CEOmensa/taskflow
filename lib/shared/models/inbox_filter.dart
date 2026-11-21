@@ -1,31 +1,42 @@
 import 'inbox_message.dart';
 
-/// 消息列表的筛选维度（对齐策划案 4.4）。
+/// 消息的筛选口径（V2.7 起**只作为语义标识**，不再是界面上的一排 Chip）。
 ///
-/// 放在 shared 层而不是 inbox_page.dart：工作台、概览、AI 卡片都可能需要
-/// 指定「打开消息并只看未处理」，它们不该为了一个枚举去 import 整个页面。
+/// ## 为什么还留着
 ///
-/// ## 口径约定（三处必须一致）
+/// 「我的 → 数据管理 → 消息」和概览的统计格在跳进消息页时会带一个
+/// `InboxFilter.pending`，表达「我是从『待处理』这个数点进来的」。V2.7 B3
+/// 之后消息页只有「待处理 + 已处理汇总卡」两层结构，这个参数**不影响界面**，
+/// 保留它只为不动三处调用点。
 ///
-/// 概览页的「待处理消息」统计、「我的 → 消息」格子、消息页的筛选 chips
-/// 读的都是这里 [matches] 的判断，不各自写 if。
+/// ## 为什么删掉了 label 与 chips
 ///
-/// - [pending] 「未处理」是**合集**：待识别 + 识别失败 + 待确认 + 疑似重复。
-///   这四态的共同点是「还需要用户做点什么」。
-/// - [converted] 与 [archived] 是**两个独立口径**：归档不创建任务，
-///   所以归档的消息绝不能出现在「已生成任务」里，两者计数也不能合并。
+/// 原来这里有七个带中文名的筛选项（「待识别」「待确认」「已生成任务」
+/// 「疑似重复」…），B8 收口时确认：**没有任何界面在渲染它们**，而
+/// 「已生成任务」这类措辞还停在「任务」的旧命名上（现在叫清单）。
+/// 留着标签就等于留着一段随时会被误用的旧文案，所以整组删除。
+/// 判定逻辑 [matches] 保留：它表达的「哪些状态算待处理」仍然是对的。
 enum InboxFilter {
-  all('全部'),
-  pending('未处理'),
-  analyzing('待识别'),
-  review('待确认'),
-  converted('已生成任务'),
-  duplicate('疑似重复'),
-  archived('已归档');
+  /// 全部消息。
+  all,
 
-  const InboxFilter(this.label);
+  /// 还需要用户做点什么（待识别 / 识别失败 / 待确认 / 疑似重复的合集）。
+  pending,
 
-  final String label;
+  /// 已识别、等用户确认。
+  analyzing,
+
+  /// 用户确认后才可能转成安排。
+  review,
+
+  /// 已转成安排。
+  converted,
+
+  /// 疑似重复，等用户判断。
+  duplicate,
+
+  /// 处理完了但没建安排（例如只是一条通知）。
+  archived;
 
   /// 这条消息是否属于当前筛选。
   bool matches(InboxMessage message) {
@@ -34,8 +45,8 @@ enum InboxFilter {
         return true;
       case InboxFilter.pending:
         return message.isPending;
-      // 「待识别」把「AI 还在提取」和「提取失败」放在一起：
-      // 对用户来说两者都是「AI 还没给我结果」，分开反而要多点一次。
+      // 「待识别」把「还在提取」和「提取失败」放在一起：
+      // 对用户来说两者都是「还没给我结果」，分开反而要多点一次。
       case InboxFilter.analyzing:
         return message.isAnalyzing || message.isFailed;
       case InboxFilter.review:
@@ -48,18 +59,4 @@ enum InboxFilter {
         return message.isArchived;
     }
   }
-
-  /// 列表里实际展示的筛选项。
-  ///
-  /// 「全部」在最前，「未处理」紧随其后（最常用），其余按处理流程排列。
-  /// 七项在窄屏上会换行，所以页面用的是 `Wrap` 而不是横向 `ListView`。
-  static const List<InboxFilter> chips = <InboxFilter>[
-    InboxFilter.all,
-    InboxFilter.pending,
-    InboxFilter.analyzing,
-    InboxFilter.review,
-    InboxFilter.duplicate,
-    InboxFilter.converted,
-    InboxFilter.archived,
-  ];
 }

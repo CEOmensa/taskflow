@@ -6,33 +6,25 @@ import 'message_origin.dart';
 // 定义在 message_origin.dart，这里转出去，避免消息与任务各自维护一套来源。
 export 'message_origin.dart';
 
-/// 消息处理状态（对齐策划案 4.4）。
+/// 消息处理状态（**内部兼容字段**，V2.7 起不再参与界面判定）。
 ///
-/// V2.0 只有「待处理 / 已识别 / 已转任务 / 已归档」四态，验收指出与策划案
-/// 的「待识别、待确认、已生成任务、疑似重复」不一致，且缺「AI 提取中 /
-/// 识别失败」这两个**过程态**。
+/// 消息在界面上只有一条轴：[Arrangement.messageState]（待处理 / 已处理 /
+/// 回收站）。这个枚举是 V2.0–V2.6 时代「六态 + 七筛选」的遗产，B3 把消息页
+/// 重做成两层结构后就不再有界面读它；B8 收口时删掉了它的中文标签
+/// （原来叫「AI 提取中」「已生成任务」「待识别」等），因为：
 ///
-/// 现在六个状态按「用户在等什么」划分：
+/// 1. 没有任何 widget 渲染这些字；
+/// 2. 「已生成任务」这种措辞还停在旧命名上（现在的说法是「转为清单」）。
 ///
-/// | 状态 | 用户在等什么 |
-/// |---|---|
-/// | [analyzing] | 等 AI 出结果（转圈中） |
-/// | [failed] | 识别没成功，要自己看原文 |
-/// | [review] | 结果出来了，等他确认 |
-/// | [duplicate] | 可能是重复的，等他判断要不要建 |
-/// | [converted] | 已经变成任务，没事了 |
-/// | [archived] | 处理完了但没建任务（例如只是通知） |
+/// 留着枚举值本身是为了不动 `legacyMessageStatus` 这条旧数据映射——
+/// 它只影响 `InboxFilter.matches` 的内部判定，不会出现在任何界面上。
 enum MessageStatus {
-  analyzing('AI 提取中'),
-  failed('识别失败'),
-  review('待确认'),
-  duplicate('疑似重复'),
-  converted('已生成任务'),
-  archived('已归档');
-
-  const MessageStatus(this.label);
-
-  final String label;
+  analyzing,
+  failed,
+  review,
+  duplicate,
+  converted,
+  archived,
 }
 
 /// 收集箱消息（项目一仅用于 UI 演示）。
@@ -161,8 +153,6 @@ class InboxMessage {
   /// 四个字段的完整来源在正文的 `MessageOriginBlock` 里逐行列出。
   /// 连应用都不知道时写「来源未知」，不写「应用未知」——标题上「未知」就是未知。
   String get sourceLabel => origin.app?.label ?? '来源未知';
-
-  String get statusLabel => status.label;
 
   String get receivedLabel =>
       AppDateUtils.relativeLabel(receivedAt, AppClock.now());
