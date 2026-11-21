@@ -60,9 +60,10 @@ class ArrangementStore extends ChangeNotifier {
     );
   }
 
-  /// **正式安排**：清单与概览要显示的安排。
+  /// **正式安排**：清单、概览、日历要显示的安排。
   ///
-  /// = active 且**不是未确认的 AI 建议**且**不在回收站**。
+  /// = `arrangementState == active` 且**不是未确认的 AI 建议**。
+  /// 就这两条，**不包含任何 `messageState` 条件**。
   ///
   /// ## 为什么单独开一个口径（B4 验收第 1 条拍板）
   ///
@@ -74,15 +75,24 @@ class ArrangementStore extends ChangeNotifier {
   /// 转成三类之一并确认之后**才算正式：B7 的接管流程要把确认动作落成
   /// 「转成考试 / 任务 / 个人安排」，然后清单、概览、日历同步显示。
   ///
-  /// ## 为什么还要排除回收站（B5 补）
+  /// ## 为什么**不能**按 `messageState` 过滤（B5 复核推翻，重要）
   ///
-  /// `messageState` 与 `arrangementState` 是两条独立的轴：删消息进回收站时
-  /// **不会**连带删安排（B2 规定），于是会存在「recycle + active」这种组合。
-  /// 用户把消息扔进回收站的意思就是「这条我不要了」，它挂着的安排却还
-  /// 端在清单和概览上，等于删了半条、留了半条。
+  /// B5 一度在这里加过 `a.messageState != MessageState.recycle`，理由是
+  /// 「用户把消息扔进回收站就是不要这条了」。**那个推断是错的**，它把两条
+  /// 独立的轴混成了一条，造出一组自相矛盾的状态：
   ///
-  /// 所以正式清单口径再加一条 `messageState != recycle`。日历仍读
-  /// [arrangements]（不过滤），这个差异记在 B5 的已知限制里等 B6 处理。
+  /// | 消息 | 安排 | 清单 | 日历 | 概览（错误版） |
+  /// |---|---|---|---|---|
+  /// | recycle | active | 显示 | 显示 | **不显示** |
+  ///
+  /// 同一条安排三个页面两种答案。而且它违反了 B2 立下的规则：
+  /// **删消息不连带删安排**——用户删的是「那条聊天通知」，不是「我为它
+  /// 排好的事」。他可能已经在这件事上花了两个小时，凭什么因为清理了一个
+  /// 消息盒子就把计划抹掉。
+  ///
+  /// 所以口径回到最朴素的 `isActive && !isAiSuggested`：回收站只归档消息，
+  /// 不归档安排；要让安排消失，唯一的路是删安排本身。
+  /// 证据见 `test/recycle_keeps_arrangement_test.dart`。
   ///
   /// 这个判断只在这里写一次：页面各写一份 `.where(...)` 迟早会漏掉一处，
   /// 于是同一件事在两个页面上「在 / 不在」。
@@ -90,10 +100,7 @@ class ArrangementStore extends ChangeNotifier {
     _ensureSeeded();
     return List<Arrangement>.unmodifiable(
       _items!.where(
-        (Arrangement a) =>
-            a.isActive &&
-            !a.isAiSuggested &&
-            a.messageState != MessageState.recycle,
+        (Arrangement a) => a.isActive && !a.isAiSuggested,
       ),
     );
   }
@@ -104,10 +111,7 @@ class ArrangementStore extends ChangeNotifier {
   List<Arrangement> get aiSuggestions {
     _ensureSeeded();
     return List<Arrangement>.unmodifiable(
-      _items!.where(
-        (Arrangement a) =>
-            a.isActive && a.isAiSuggested && a.messageState != MessageState.recycle,
-      ),
+      _items!.where((Arrangement a) => a.isActive && a.isAiSuggested),
     );
   }
 

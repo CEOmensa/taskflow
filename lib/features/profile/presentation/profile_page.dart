@@ -57,7 +57,8 @@ class _ProfilePageState extends State<ProfilePage> {
     // 否则用户刚在消息页处理完一条，回到这里还显示旧数字。
     _aiChat.addListener(_onChanged);
     // 前三个适配器的通知本来就会转发给中央 Store，这里多监听一次是**刻意的**：
-    // 回收站条数不受适配器投影影响（回收站里的记录不进消息、不进清单），
+    // 回收站条数不受适配器投影影响（回收站里的记录不进消息列表——但它们挂着
+    // 的安排仍在清单里，所以这里只按「消息口径」算，不能靠清单条数反推），
     // 只靠中央 Store 自己那条通知才准。重复回调只是多一次 setState，无副作用。
     _arrangements.addListener(_onChanged);
   }

@@ -214,11 +214,14 @@ void main() {
       );
     });
 
-    testWidgets('回收站里的记录不显示', (WidgetTester tester) async {
-      await openDashboard(tester);
-
-      // 造一条「消息在回收站、安排还 active」的记录：
-      // 删消息不连带删安排（B2），所以这个组合真实存在。
+    testWidgets('消息进了回收站，它挂着的安排仍然显示', (WidgetTester tester) async {
+      // B2 规则：删消息**不连带删安排**。`messageState` 与 `arrangementState`
+      // 是两条独立的轴，所以「消息在回收站 + 安排还 active」这个组合是合法的，
+      // 安排必须继续留在清单、概览、日历里。
+      //
+      // B5 一度在这里按 `messageState != recycle` 过滤，把安排从概览摘掉了，
+      // 而同一条安排在清单和日历上还在——三个页面两种答案。这条用例守的就是
+      // 「不许再按消息状态过滤安排」。
       ArrangementStore.instance.add(
         Arrangement(
           id: 'msg-recycled',
@@ -230,9 +233,9 @@ void main() {
           arrangementState: ArrangementState.active,
         ),
       );
-      await tester.pump();
+      await openDashboard(tester);
 
-      expect(recent('回收站里挂着的安排'), findsNothing);
+      expect(recent('回收站里挂着的安排'), findsOneWidget);
     });
 
     testWidgets('已删除的安排立即从概览移除', (WidgetTester tester) async {

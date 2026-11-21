@@ -5,7 +5,12 @@
 > AI 接管设置、回收站数据规则、消息页三条去路（见第九节）。
 >
 > 一句话验收口径：**概览上只读一份正式安排；考试、任务、个人安排在同
-> 一个「近期安排」里平权出现；勾完成与清单页同一套动效；改一处四处同步。**
+> 一个「近期安排」里平权出现；勾完成与清单页同一套动效；改一处四处同步；
+> 回收站只归档消息，不影响安排。**
+>
+> 版本记录：初版提交 `1557c9c`；复核发现 `confirmedArrangements` 多了一条
+> `messageState != recycle`，导致「消息进回收站 → 安排从概览消失」。已撤回该
+> 条件、补 7 条回归测试，见 2.3 与 8.3.1。
 
 ---
 
@@ -27,7 +32,7 @@
 | `lib/features/dashboard/presentation/dashboard_page.dart` | **重写**。只读 `ArrangementStore.confirmedArrangements`；结构收敛为「问候 → 今日进度 → 近期安排 → 快捷操作」；删除 `OverviewGrid` / `InboxStatCard` / `FocusSection` / `DashboardMockData` 四条旧依赖；点卡片进 `ArrangementDetailPage`（只传 id）；勾完成交给共享动效层 |
 | `lib/features/tasks/presentation/tasks_page.dart` | 拆掉自己那套 `_held` / `_entering` / 三个 `AnimationController`，改用共享 `ArrangementCompletionMotion<_TaskGroup>`；组头改 `ArrangementGroupHeader`；逾期组措辞委托 `overdueGroupLabel`。**行为不变，实现合并** |
 | `lib/features/tasks/presentation/arrangement_presentation.dart` | 新增 `overdueGroupLabel`：组头措辞（已逾期 / 已过期 / 已逾期／已过期）唯一出处，清单页与概览页共用 |
-| `lib/shared/data/arrangement_store.dart` | `confirmedArrangements` 与 `aiSuggestions` 各补一条 `messageState != recycle`（见第二节 2.3） |
+| `lib/shared/data/arrangement_store.dart` | 复核修正 `confirmedArrangements` / `aiSuggestions` 的筛选口径：**只按 `arrangementState` 与 AI 建议判定，不看 `messageState`**（初版曾误加 `messageState != recycle`，见 2.3） |
 | `lib/features/dashboard/presentation/widgets/today_progress_card.dart` | 文案从「今日任务」改「今日安排」；空态 / 全完成 / 有过期三句重写，不再假定只有任务 |
 
 ### 删除
@@ -49,7 +54,7 @@ B4 前：DemoTaskStore.items ┐
         DemoInboxStore      ┘        （按标题猜类型、同一条可能重复）
 
 B5 后：ArrangementStore.confirmedArrangements → groupRecentArrangements() → 一个「近期安排」
-        （active && !isAiSuggested && messageState != recycle，三类平权）
+        （arrangementState == active && !isAiSuggested，三类平权）
 ```
 
 ---
@@ -61,7 +66,7 @@ B5 后：ArrangementStore.confirmedArrangements → groupRecentArrangements() �
 概览只认一个入口：`ArrangementStore.instance.confirmedArrangements`。
 页面里没有第二处 `where`，也没有中间快照（`DashboardSnapshot` 已删）。
 
-页面不再判断「这条是不是 AI 建议」「这条在不在回收站」——**口径下沉到 Store**。
+页面不再判断「这条是不是 AI 建议」，也不看消息状态——**口径下沉到 Store**。
 理由：页面各写一份过滤，迟早有一处漏掉，于是同一件事在两个页面「在 / 不在」。
 
 ### 2.2 保留的三个旧 Store 是什么状态
@@ -70,21 +75,45 @@ B5 后：ArrangementStore.confirmedArrangements → groupRecentArrangements() �
 消息页还在读它们（B6 才统一）。B5 只是让**概览**绕开它们，与 B4 对清单页
 的处理一致。概览页里已经没有任何对这三个 Store 的 import。
 
-### 2.3 顺手补的漏洞：回收站里的安排会漏进概览
+### 2.3 一次走偏与撤回：**不能**按 `messageState` 过滤安排（复核结论）
 
-`messageState` 与 `arrangementState` 是两条独立的轴。B2 规定「删消息进回收站
-**不**连带删安排」，于是库里真实存在 `recycle + active` 这种组合——用户把消息
-扔进回收站，它挂着的安排却还端在清单和概览上，等于删了半条留了半条。
+B5 初版在这里加过一条 `a.messageState != MessageState.recycle`，理由是
+「用户把消息扔进回收站，就是不要这条了」。**那个推断是错的**，它把两条独立
+的轴混成了一条，造出一组自相矛盾的状态：
 
-B4 的 `confirmedArrangements` 只挡了 AI 建议，没挡回收站。B5 补上：
+| 消息 | 安排 | 清单 | 日历 | 概览（错误版） |
+|---|---|---|---|---|
+| `recycle` | `active` | 显示 | 显示 | **不显示** |
+
+同一条安排在三个页面两种答案。更要紧的是它违反了 B2 立下的规则：
+
+> **删消息不连带删安排。**
+
+用户删的是「那条聊天通知」，不是「我为它排好的事」。他可能已经在这件事上花了
+两个小时，凭什么因为清理了一个消息盒子就把计划抹掉。
+
+**正确口径只有两条，一行都不能多：**
 
 ```dart
-_items!.where((a) =>
-    a.isActive && !a.isAiSuggested && a.messageState != MessageState.recycle)
+_items!.where((a) => a.isActive && !a.isAiSuggested)
+// isActive 就是 arrangementState == active
 ```
 
-`aiSuggestions` 一并补（日历建议区的口径）。**日历仍读不过滤的
-`arrangements`**，这个差异记在第八节「已知限制」里等 B6 处理。
+`aiSuggestions` 同样去掉 `messageState` 条件——建议也不会因为消息进回收站而
+从日历消失（消息在回收站里时，它挂的建议仍按原样显示）。
+
+撤回后的三档行为（`test/recycle_keeps_arrangement_test.dart` 逐条守）：
+
+| 用户动作 | 消息 | 安排 |
+|---|---|---|
+| 删消息（进回收站） | 从待处理 / 已处理消失，进回收站 | **不动**，清单 / 概览 / 日历照常显示 |
+| 撤销删除（`undoRecycle`） | 回到删除前的状态 | 不动 |
+| 永久删除（`purgeMessage`） | 彻底不存在 | `clearMessage` 剥掉 messageId / origin / 原文 / 接收时间，**变成手动安排**；来源区域整块隐藏，不显示「来源未知」 |
+
+要让安排消失，唯一的路是删安排本身（`removeArrangement`）。
+
+**这条口径现在的边界很干净**：`messageState` 只决定「这条消息在消息域的哪一栏」，
+`arrangementState` 只决定「这条安排在清单 / 概览 / 日历里在不在」。两者互不越界。
 
 ### 2.4 概览与清单读的是同一份数据
 
@@ -254,7 +283,8 @@ Navigator.of(context).pushNamed(
 | 清单改时间 / 改类型 | 概览立即换组、换标签 | `openEditArrangement` |
 | 日历长按拖动 | 概览时间跟着变、可能换组 | 日历页 |
 | 删除（任一入口） | 概览立即移除 | `removeArrangementSnapshot` |
-| 消息进回收站 | 概览不再显示它挂的安排 | `moveToRecycle` |
+| 消息进回收站 | **概览照旧显示**它挂的安排 | `moveToRecycle`（只改 `messageState`） |
+| 永久删除消息 | 安排变成无来源安排，**仍在概览** | `purgeMessage`（`clearMessage`） |
 
 消息侧：安排被删后，消息**保留在已处理**、详情显示「关联安排已删除」、
 **不自动回待处理**，也不允许从概览重新创建（创建入口在清单 / 快速添加）。
@@ -273,11 +303,10 @@ No issues found! (ran in 3.7s)
 ### 8.2 全量测试
 
 ```
-00:29 +442: All tests passed!
+00:30 +449: All tests passed!
 ```
 
-442 条，0 失败。B5 之前是 429 条（其中 11 条因旧概览断言失败），
-本批次净增 13 条并修掉全部旧断言。
+449 条，0 失败。B5 之前是 429 条（其中 11 条因旧概览断言失败），本批次净增 20 条。
 
 > **跑测试前必须清代理**：本机 `http_proxy/https_proxy` 指向本地代理端口时，
 > `flutter_tester` 的 WebSocket 握手会被代理拦掉，表现为
@@ -297,6 +326,22 @@ No issues found! (ran in 3.7s)
 | 四端同步 | 6 | 8 | `time_and_sync_test`（3）+ `inbox_pending_paths_test`（1）+ `calendar_block_drag_test`（2）+ `dashboard_overview_test`（2） |
 | 分组与文案 | 7 | 10 | `dashboard_recent_test`（6）+ `dashboard_overview_test`（1）+ `arrangement_overdue_group_label_test`（3） |
 | 详情与适配 | 5 | 7 | `home_to_detail_test`（3）+ `arrangement_entry_points_test`（4） |
+| **回收站不摘安排（复核追加）** | 7 | 7 | `recycle_keeps_arrangement_test`（7），逐条对应复核清单 |
+
+### 8.3.1 复核追加的 7 条（`test/recycle_keeps_arrangement_test.dart`）
+
+| 复核清单项 | 用例 |
+|---|---|
+| 消息已生成 active 安排后进入回收站，清单仍显示 | ✅ 第 1 条 |
+| 同一情况下，概览仍显示 | ✅ 第 2 条 |
+| 同一情况下，日历仍显示 | ✅ 第 3 条 |
+| 回收站只隐藏消息，不隐藏关联安排 | ✅ 第 4 条（消息离开待处理/已处理、进回收站；安排 `confirmedArrangements` 里还在） |
+| 永久删除消息后，安排转为无来源安排，三处仍显示 | ✅ 第 5 条（顺带断言不出现「来源未知」） |
+| 未确认 AI 建议仍不显示在概览 | ✅ 第 6 条（撤回回收站过滤 ≠ 放开 AI 建议） |
+| 同一 arrangementId 在清单、概览和日历中保持一致 | ✅ 第 7 条（卡片 widget 读 `arrangement.id`，日历读 `sourceTaskId`） |
+
+这 7 条都走**真实路径**：`store.convert('msg-007', …)` → `store.moveToRecycle('msg-007')`，
+不手搓 `Arrangement(...)`。手搓能造出库里永远不会出现的状态，测了也不算数。
 
 ### 8.4 新增 / 改写的测试文件
 
@@ -306,6 +351,7 @@ No issues found! (ran in 3.7s)
 | `test/dashboard_overview_test.dart` | 19 | **重写**。页面结构 3、数据源 5、完成交互 4、混排 1、快捷操作 2、适配 4 |
 | `test/home_to_detail_test.dart` | 3 | **重写**。三类都进 `ArrangementDetailPage`，任务显示「截止时间」、个人安排显示「时间」，返回后仍在概览页 |
 | `test/time_and_sync_test.dart` | 8 | **改写 3 条**。勾选同步、删除同步、无时间不计进度。旧的 `pendingCount` / `scrollToTodayTodo` 辅助函数随旧文案一起删掉 |
+| `test/recycle_keeps_arrangement_test.dart` | 7 | **复核追加**。回收站只归档消息、不归档安排（见 2.3 与 8.3.1） |
 | `test/design_system_test.dart` | — | 「首页统计由任务/日历聚合」改成「概览统计与统一数据源同一口径」 |
 | `test/arrangement_store_test.dart`、`calendar_category_test.dart`、`app_navigation_test.dart`、`features_interaction_test.dart`、`screen_adaptation_test.dart`、`task_add_flow_test.dart` | — | 旧概览文案断言批量替换（`今日概览` → `近期安排`） |
 
@@ -349,7 +395,7 @@ No issues found! (ran in 3.7s)
 ## 九、明确没做的事（避免误解为已完成）
 
 - **日历数据源没换**。日历仍读 `ArrangementStore.arrangements`（只滤 active，
-  不滤 AI 建议、不滤回收站），与概览口径存在已知差异 → B6。
+  含 AI 建议）。与清单的差别只有 AI 建议一项，**与回收站无关** → B6。
 - **`DemoTaskStore` / `DemoCalendarStore` / `DemoInboxStore` 没删**。消息页与
   日历页还在用；B6 / B7 收尾时才拆。
 - **没做类型筛选**。概览不做「只看考试」这类切换，筛选是清单页的事。
@@ -364,7 +410,7 @@ No issues found! (ran in 3.7s)
 
 | 编号 | 限制 | 影响 | 计划 |
 |---|---|---|---|
-| L1 | 日历与概览的数据口径不同（日历不过滤回收站与 AI 建议） | 消息进回收站后，概览看不到它挂的安排，日历上还在 | B6 统一到 `confirmedArrangements` + 建议区单独取 `aiSuggestions` |
+| L1 | 日历读 `arrangements`（含未确认 AI 建议），清单 / 概览读 `confirmedArrangements`（不含） | 这是**有意的分工**：日历要把建议画成虚线的「待确认」块，清单不能把模型的想法当成用户的安排。**与回收站无关**——回收站只归档消息，三个页面对安排一视同仁 | B6 若统一，应让日历主列表也读 `confirmedArrangements`、建议区单独取 `aiSuggestions`，而不是把建议塞回主列表 |
 | L2 | 概览分组是五组、清单是六组 | 同一批数据在两页组名不完全对应（概览没有「3 天内」与「未来」的区分） | 有意为之：概览一屏扫读，分太细要滑三屏。若验收觉得别扭，B6 可统一为六组 |
 | L3 | 详情页删除后返回概览，无「已删除」占位 | 用户只看到条目消失 + 提示条 | 提示条已够，暂不改 |
 | L4 | 真机视觉未验（见 8.6） | 手感与深浅色对比度无真机证据 | 待真机补测 |
@@ -376,3 +422,37 @@ No issues found! (ran in 3.7s)
 2. 拆 `DemoCalendarStore`，日历直接吃 `ArrangementStore`；
 3. 概览 / 清单分组口径对齐评估（解 L2）；
 4. 真机补测 B5-01 ~ B5-08。
+
+---
+
+## 十一、验收状态
+
+### 11.1 代码验收：**通过**（2026-11-21 复核修复后）
+
+| 项 | 结果 |
+|---|---|
+| 概览改读 `ArrangementStore` | ✅ |
+| 三类安排都能显示与完成 | ✅ |
+| 完成动画与清单复用同一组件 | ✅ |
+| 未确认 AI 建议已排除 | ✅ |
+| 未来安排分组问题已修 | ✅ |
+| **回收站消息关联的安排不再从概览消失** | ✅ 复核修复，撤回 `messageState != recycle`，补 7 条回归 |
+| `flutter analyze` | ✅ No issues found |
+| `flutter test` | ✅ 449 条全通过 |
+
+### 11.2 视觉验收：**待补**
+
+真机截图与录屏（B5-01 ~ B5-08，见 8.6）尚未做，作为最终视觉验收证据补做。
+在那之前，本批次的结论只覆盖「代码行为 + 布局层适配」，不含真机手感与真实
+对比度。
+
+### 11.3 本次复核留下的教训
+
+**跨纬度的过滤条件不要凭直觉加。** `messageState` 与 `arrangementState` 是两条
+正交的轴，在「查安排」的地方引入「查消息状态」的条件，一定会让某两个页面对同
+一条记录给出不同答案。写类似过滤时先问一句：**这个字段决定的是「这条消息在
+哪」，还是「这条安排在哪」？**
+
+另一条：**测试也能固化 bug。** 初版有一条「回收站里的记录不显示」的用例，
+它把错误行为写成了期望值，于是全绿。复核时把它反了过来——测试断言的方向，
+本身就承载着产品规则。
