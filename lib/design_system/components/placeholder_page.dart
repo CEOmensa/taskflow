@@ -62,8 +62,8 @@ class PlaceholderPage extends StatelessWidget {
                     const SizedBox(width: AppSpacing.m),
                     Expanded(
                       child: Text(
-                        'TaskFlow Offline 1.0 · 项目一只搭建基础框架与 UI 系统，'
-                        '业务功能将在后续项目逐步接入。',
+                        'TaskFlow Offline 1.0 · 本地加密数据库已就绪，'
+                        '其余能力按项目逐步接入。',
                         style: AppTypography.caption(context)
                             .copyWith(color: palette.brandInk),
                       ),

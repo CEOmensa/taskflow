@@ -1,7 +1,7 @@
 name: taskflow
-description: "TaskFlow Offline 1.0 - 项目一：基础框架与 UI/UX 视觉交互系统（V2.7）"
+description: "TaskFlow Offline 1.0 - 项目二：本地加密数据库与隐私安全（V2.8-dev）"
 publish_to: 'none'
-version: 2.7.0+21
+version: 2.8.0+22
 
 environment:
   sdk: '>=3.13.0 <4.0.0'
@@ -13,10 +13,13 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
+  path_provider: ^2.1.6
+  sqflite_sqlcipher: ^3.4.1
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  sqflite_common_ffi: ^2.4.7
 
 flutter:
   uses-material-design: true

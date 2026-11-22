@@ -1,0 +1,193 @@
+/// 本地数据库的表结构定义（项目二，P1）。
+///
+/// ## 只有这一个地方写 DDL
+///
+/// 建表语句、表名、列名全部集中在这里。DAO 与 Repository 只引用常量，
+/// **不自己拼表名和列名**——散落在各处的字符串迟早出现一处写错、而
+/// SQLite 到运行时才报错的局面。
+///
+/// ## 三条状态轴原样保留
+///
+/// 项目一在 `Arrangement` 上定了三条互不干涉的轴：
+/// `messageState` / `arrangementState` / `isAiSuggested`。
+/// 数据库不做任何"合并"或"归一化"——三者各一列，语义与内存模型逐字对应。
+/// 把 `recycle` 和 `deleted` 合成一个状态字段，会重新造出
+/// 「删了消息，安排跟着没了」那个已经修过的 bug。
+///
+/// ## 时间为什么存 TEXT 而不是 INTEGER
+///
+/// 存 `millisecondsSinceEpoch` 会丢掉"墙上时间"：用户设了「周三 15:00 的课」，
+/// 换到另一个时区再打开，会变成 14:00 或 16:00。个人日程表达的是本地钟点，
+/// 不是绝对时刻。所以统一存 `DateTime.toIso8601String()`（本地时间、无时区后缀），
+/// 读回来 `DateTime.parse` 得到同一钟点。
+///
+/// ISO-8601 定长格式也支持字典序比较，`ORDER BY due_at` 仍然正确。
+library;
+
+/// 当前 schema 版本。**每次改表必须 +1，并在 `migrations.dart` 补一个脚本。**
+///
+/// 版本号写进 SQLite 的 `PRAGMA user_version`，由 sqflite 在打开时比对，
+/// 决定走 `onCreate` 还是 `onUpgrade`。
+const int kSchemaVersion = 1;
+
+/// 表名常量。
+class Tables {
+  const Tables._();
+
+  /// 安排 + 消息的统一实体表。
+  ///
+  /// 项目一的 `Arrangement` 同时承担"一条消息"和"一条安排"两种形态，
+  /// 靠 `message_id` 是否为空区分。数据库保留这个设计：
+  /// 不拆成 messages / arrangements 两张表，因为
+  /// 「消息转成安排」在业务上就是**同一行改几个字段**，
+  /// 拆表会引入"两行之间的关联可能断"的新故障模式。
+  static const String arrangements = 'arrangements';
+
+  /// 图片附件的元数据（P4 接入文件加密后写入；本阶段只建表）。
+  static const String attachments = 'attachments';
+
+  /// 键值型应用设置。
+  static const String appSettings = 'app_settings';
+
+  /// 操作日志。只记动作与状态迁移，**不记原文、不记密钥**。
+  static const String operationLogs = 'operation_logs';
+
+  /// 数据库自身的元信息（安装 id、种子版本、建库时间）。
+  static const String schemaMetadata = 'schema_metadata';
+}
+
+/// 建表语句（v1）。
+///
+/// 顺序有意义：`attachments` 引用 `arrangements(id)`，被引用的表必须先建。
+const List<String> kCreateTableStatements = <String>[
+  '''
+  CREATE TABLE ${Tables.arrangements} (
+    id TEXT PRIMARY KEY NOT NULL,
+    message_id TEXT,
+    original_text TEXT NOT NULL DEFAULT '',
+    message_summary TEXT NOT NULL DEFAULT '',
+    origin_app TEXT,
+    origin_type TEXT,
+    origin_group_name TEXT,
+    origin_sender TEXT,
+    -- 四列全空时要区分两种含义：
+    --   0 = 没有来源（null），不显示来源块
+    --   1 = 有来源对象但字段全空（MessageOrigin.unknown），显示「来源未知」
+    -- 少了这一列，"来源未知"读回来会变成"没有来源"，界面上来源块会消失。
+    origin_present INTEGER NOT NULL DEFAULT 0,
+    received_at TEXT,
+    message_state TEXT NOT NULL,
+    arrangement_type TEXT,
+    arrangement_title TEXT,
+    due_at TEXT,
+    due_has_time INTEGER NOT NULL DEFAULT 1,
+    start_at TEXT,
+    duration_minutes INTEGER,
+    is_completed INTEGER NOT NULL DEFAULT 0,
+    arrangement_state TEXT NOT NULL,
+    deleted_at TEXT,
+    note TEXT NOT NULL DEFAULT '',
+    location TEXT NOT NULL DEFAULT '',
+    is_ai_suggested INTEGER NOT NULL DEFAULT 0,
+    legacy_message_status TEXT,
+    legacy_converted_to_task INTEGER NOT NULL DEFAULT 0,
+    legacy_priority TEXT NOT NULL DEFAULT 'medium',
+    legacy_category TEXT NOT NULL DEFAULT 'personal',
+    sort_index REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    data_version INTEGER NOT NULL DEFAULT 1
+  )
+  ''',
+  // 同一个 messageId 在库里最多一行。业务层 convert() 已经幂等，
+  // 但幂等靠的是"先查后写"，并发或重启后仍可能漏；唯一索引是最后一道闸。
+  // 手动安排 message_id 为 NULL，多个 NULL 在 SQLite 唯一索引里互不冲突。
+  '''
+  CREATE UNIQUE INDEX ux_arrangements_message_id
+    ON ${Tables.arrangements} (message_id)
+    WHERE message_id IS NOT NULL
+  ''',
+  '''
+  CREATE INDEX ix_arrangements_bucket
+    ON ${Tables.arrangements} (arrangement_state, is_ai_suggested)
+  ''',
+  '''
+  CREATE INDEX ix_arrangements_message_state
+    ON ${Tables.arrangements} (message_state)
+  ''',
+  '''
+  CREATE INDEX ix_arrangements_due
+    ON ${Tables.arrangements} (due_at)
+  ''',
+  '''
+  CREATE TABLE ${Tables.attachments} (
+    id TEXT PRIMARY KEY NOT NULL,
+    arrangement_id TEXT,
+    file_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    nonce TEXT NOT NULL DEFAULT '',
+    cipher_version INTEGER NOT NULL DEFAULT 1,
+    storage_path TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    deleted_at TEXT,
+    FOREIGN KEY (arrangement_id) REFERENCES ${Tables.arrangements} (id)
+      ON DELETE SET NULL
+  )
+  ''',
+  '''
+  CREATE INDEX ix_attachments_arrangement
+    ON ${Tables.attachments} (arrangement_id)
+  ''',
+  '''
+  CREATE TABLE ${Tables.appSettings} (
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )
+  ''',
+  '''
+  CREATE TABLE ${Tables.operationLogs} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  )
+  ''',
+  '''
+  CREATE INDEX ix_logs_entity
+    ON ${Tables.operationLogs} (entity_type, entity_id)
+  ''',
+  '''
+  CREATE INDEX ix_logs_created
+    ON ${Tables.operationLogs} (created_at)
+  ''',
+  '''
+  CREATE TABLE ${Tables.schemaMetadata} (
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )
+  ''',
+];
+
+/// `schema_metadata` 里用到的键。
+class MetadataKeys {
+  const MetadataKeys._();
+
+  /// 本次安装的随机标识。卸载重装会重新生成，用于区分"同一个库"和"新装的库"。
+  static const String installId = 'install_id';
+
+  /// 建库时间。
+  static const String createdAt = 'created_at';
+
+  /// 演示种子写入版本。避免每次启动重复灌入演示数据。
+  static const String seedVersion = 'seed_version';
+
+  /// 数据库数据的格式版本，与 `PRAGMA user_version` 同步记录一份，
+  /// 便于备份/排查时直接从表里读出（不必依赖 sqlite 元信息）。
+  static const String schemaVersion = 'schema_version';
+}

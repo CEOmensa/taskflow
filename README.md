@@ -1,39 +1,54 @@
-# TaskFlow Offline 1.0 — 项目一：基础框架与 UI/UX 视觉交互系统（V2.7，三类安排 + AI 接管）
+# TaskFlow Offline 1.0 — 项目二：本地加密数据库与隐私安全（V2.8-dev，P0–P3）
 
-> 一个**完全离线**的 Android 效率工具。V2.7 用本机内存里的演示数据跑通了完整流程：
-> **三类安排（考试 / 任务 / 个人安排）、消息的三条去路、回收站、AI 接管**。
-> **没有任何联网权限**——不接真实数据库、不做通知监听、不接本地 AI 模型，这些属于后续子项目。
+> 一个**完全离线**的 Android 效率工具。V2.7 用内存演示数据跑通了完整流程；
+> **V2.8 把这份数据搬进了 SQLCipher 加密数据库，密钥由 Android Keystore 保管**，
+> 页面一行没改。**没有任何联网权限**——不做通知监听、不接本地 AI 模型，这些属于后续子项目。
 
 | 项 | 值 |
 |---|---|
 | 项目名 | `taskflow` |
 | APP 显示名 | `TaskFlow` |
 | Android 包名 | `cn.edu.cumt.taskflow` |
-| 版本 | **`2.7.0+21`**（内部测试包，非正式发布） |
+| 版本 | **`2.8.0+22`**（内部测试包，非正式发布） |
 | 设计规范 | TF-01 UI/UX V2.0（主色 `#2563EB`） |
 | Flutter | `3.47.9`（stable）/ Dart `3.13.7` |
 | JDK | Eclipse Temurin `17.0.21+9` |
 | Android SDK | compile 36 / min 24 / target 36 |
-| 第三方依赖 | **0 个**（只用 Flutter SDK 自带包） |
-| 交付产物 | `dist/TaskFlow-v2.7.0-internal.apk`（51.8 MB / 54,308,046 字节） |
-| SHA-256 | `8B9411D21866573DE2A2C633BFF5446395385A4E3BD11F583AA9187ECF33A05F` |
+| 第三方依赖 | **2 个**（`sqflite_sqlcipher`、`path_provider`；dev 另加 `sqflite_common_ffi`） |
+| 交付产物 | `dist/TaskFlow-v2.8.0-internal.apk`（67.2 MB / 70,459,977 字节） |
+| SHA-256 | `33598AF06C3ED59C2FFB9E8C2C4FCC8D5BC74CEF4402D7DF079D419426C05EA5` |
 | 签名 | Android debug 证书 + APK Signature v2（内部测试用，正式方案见 `docs/release_signing.md`） |
-| 自动化测试 | **588 条全部通过**（56 个测试文件）；`flutter analyze lib test` 无问题 |
-| 设备验证 | Android 14 模拟器（1080×2400 / 420dpi，AVD `tf_test`）实装跑通，25 张走查截图见 `docs/screenshots/b8_*.png`；**物理真机仍未验证** |
-| 构建日期 | 2026-11-21 |
+| 自动化测试 | **612 条全部通过**（60 个测试文件）；`flutter analyze lib test` 无问题 |
+| 设备验证 | Android 14 模拟器（1080×2400 / 420dpi，AVD `tf_test`）实装跑通加密链路 16 项；**物理真机仍未验证** |
+| 构建日期 | 2026-11-22 |
 
-> **本版（V2.7）是一次重构，不是加功能**：把 V2.0–V2.6 那套「四类安排 + 六态消息 +
-> 三份各自为政的数据」收成一个数据底座 + 三类安排 + 消息三条去路 + 回收站 + AI 接管。
-> 逐条验收见 [`docs/acceptance_checklist_v2.7.md`](docs/acceptance_checklist_v2.7.md)，
-> 交付记录（含 APK 哈希与权限核对）见 [`docs/v2.7_final_delivery.md`](docs/v2.7_final_delivery.md)。
+> **本版（V2.8）换的是底座，不是界面**：`ArrangementStore` 的公开 API 一行没动，
+> 清单 / 概览 / 日历 / 消息 / 回收站的行为与 V2.7 一致（588 条旧测试全绿即为证据），
+> 变的只是「数据存在哪」——从进程内存变成 SQLCipher 加密文件。
 >
-> **一句话说清 AI 接管是什么**：本地关键词规则，不联网、不读微信 / QQ 的通知、
-> 不申请通知权限，设置与草稿只在本次运行会话内有效，重启恢复「关闭 · 先确认」。
+> 实施记录见 [`docs/project2_p1_p3_notes.md`](docs/project2_p1_p3_notes.md)，
+> 设备实测 16 项与真机自查清单见 [`docs/project2_device_check.md`](docs/project2_device_check.md)。
 >
-> 上一版（V2.6）是日历手势两项改造，再往前是 V2.5 / V2.4 / V2.3 / V2.2 / V2.1，
-> 记录保留在下面第二、三、四、五、六、七节。
+> ⚠️ **两处必须知道的代价**：
+> 1. **打破了「零第三方依赖」**。SQLCipher 没有纯 Dart 实现，必须引入原生库，
+>    APK 从 51.8 MB 涨到 67.2 MB（三个 ABI 的 `libsqlcipher.so`）。
+> 2. **写操作是 write-behind**：内存立即生效、落库排队。进程被系统瞬间杀掉时，
+>    队列里最后几条写可能没落盘（进后台会 flush）。
+>
+> 上一版（V2.7）是「三类安排 + 消息三条去路 + 回收站 + AI 接管」的大重构，
+> 再往前是 V2.6 / V2.5 / V2.4 / V2.3 / V2.2 / V2.1，记录保留在下面各节。
 
-## 一、本版（V2.7）改了什么：从「能看的界面」到「能用的流程」
+## 一、本版（V2.8）改了什么：从「内存演示」到「加密持久化」
+
+新增 `lib/data/` 全套数据层（schema / 迁移 / DAO / 5 个 Repository / 密钥管理）、
+`lib/app/app_bootstrap.dart` 启动编排、`lib/app/database_error_app.dart` 错误页，
+以及原生侧 `android/.../KeystoreBridge.kt`。
+
+数据库打不开时**只报错、不删库**——这是本轮最重要的一条产品决定：
+用户的任务只有这一份，"清空重来"能修好启动，代价是数据全没。
+
+
+## 附录 A、项目一（V2.7）当时改了什么：从「能看的界面」到「能用的流程」
 
 V2.7 分十一批（B0–B10）完成，核心是把三条数据链收成一条。原来「任务页的任务」和
 「日历里的事件」是两份数据，靠 `sourceTaskId` 关联，所以会出现「日历上挪了时间、
@@ -613,7 +628,7 @@ flutter analyze lib test           # 静态分析
 ### 3. 安装 APK
 
 ```bash
-adb install -r dist/TaskFlow-v2.7.0-internal.apk
+adb install -r dist/TaskFlow-v2.8.0-internal.apk
 ```
 
 模拟器启动（本机无真机，走查都在 AVD `tf_test` 上）：
@@ -625,17 +640,21 @@ adb install -r dist/TaskFlow-v2.7.0-internal.apk
 ### 4. 校验包没被替换
 
 ```bash
-sha256sum dist/TaskFlow-v2.7.0-internal.apk
+sha256sum dist/TaskFlow-v2.8.0-internal.apk
 ```
 
-应为 `8B9411D21866573DE2A2C633BFF5446395385A4E3BD11F583AA9187ECF33A05F`。对不上就不要安装。
+应为 `33598AF06C3ED59C2FFB9E8C2C4FCC8D5BC74CEF4402D7DF079D419426C05EA5`。对不上就不要安装。
 
 ### 5. 关于升级
 
-`versionCode` 21；14 = V2.0.0，15 = V2.1.0，16 = V2.2.0，17–20 = V2.3–V2.6，1–13 = V1.0.x。
-都用**同一张 debug 证书**，所以可以直接覆盖升级（本轮实测：装 2.6.0 后
-`install -r` 2.7.0，`Success`，`dumpsys` 读到 `versionCode=21`）。
+`versionCode` 22；14 = V2.0.0，15 = V2.1.0，16 = V2.2.0，17–20 = V2.3–V2.6，21 = V2.7.0。
+都用**同一张 debug 证书**，所以可以直接覆盖升级（本轮实测：装 2.7.0 后
+`install -r` 2.8.0，`Success`，`dumpsys` 读到 `versionCode=22`）。
 换成正式签名后就不再具备这个条件。
+
+> ⚠️ **V2.7 → V2.8 的升级有一个新情况**：V2.7 没有数据库，V2.8 首次启动会
+> **新建**加密库并灌入演示数据，V2.7 里你手动改过的内容不会迁移过来（那些改动
+> 本来就只存在内存里，卸载/升级即消失）。这是数据模型换了底座，不是 bug。
 
 ---
 
@@ -668,8 +687,9 @@ taskflow/
 │   │   ├── recycle/               # ★ 回收站（7 天保留 / 恢复 / 永久删除）
 │   │   ├── tasks/                 # 清单（三类平权 + 分组 + 勾选三段式动效）
 │   │   └── profile/
-│   └── shared/                    # ★ 跨模块模型 + ArrangementStore（唯一可写数据源）
-├── test/                          # 56 个测试文件，588 条用例
+│   ├── shared/                    # ★ 跨模块模型 + ArrangementStore（唯一可写数据源）
+│   └── data/                      # ★ 项目二：加密数据库（schema/迁移/DAO/仓储/密钥）
+├── test/                          # 60 个测试文件，612 条用例
 │   └── support/workbench_nav.dart # 统一的工作台 Tab 打开方式
 ├── tools/
 │   ├── build_apk.sh               # 构建：判断签名模式、核对证书、算哈希
@@ -684,16 +704,19 @@ taskflow/
 
 ## 十、完全离线与权限策略
 
-V2.7 内部包实际核对（`aapt2 dump permissions` / `dump badging`，2026-11-21）：
+V2.8 内部包实际核对（`aapt2 dump permissions` / `dump badging`，2026-11-22）：
 
 ```
-package: name='cn.edu.cumt.taskflow' versionCode='21' versionName='2.7.0'
+package: name='cn.edu.cumt.taskflow' versionCode='22' versionName='2.8.0'
 minSdkVersion:'24'  targetSdkVersion:'36'  application-label:'TaskFlow'
 
 package: cn.edu.cumt.taskflow
 permission: cn.edu.cumt.taskflow.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 uses-permission: name='cn.edu.cumt.taskflow.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
 ```
+
+**没有 `android.permission.INTERNET`**——加入 SQLCipher 之后重新核对过，仍然完全离线。
+`allowBackup="false"`（Keystore 密钥不随系统备份迁移，备份出去也解不开）。
 
 **没有 `INTERNET` 权限**——这是「完全离线」最硬的证据：装上去之后这个包在系统层面
 就没有联网能力。`debug/` 与 `profile/` 里的 `INTERNET` 是 Flutter 模板为热重载加的，
@@ -729,8 +752,10 @@ Android 通知监听、跨应用消息收集、系统分享接收、本地 AI �
 2. 内部 APK 仍是 **debug 签名**（`CN=Android Debug`，APK Signature v2），只能内部测试。
    正式签名方案见 `docs/release_signing.md`——注意「换签名后无法覆盖升级」
    这个必须提前决定的点。
-3. **数据不持久化**。全部是本机内存演示数据，退出应用即恢复种子；想主动重置用
-   「我的 → 数据管理 → 清理演示数据」。关于页「数据存储」一行写明了这件事。
+3. **数据已经持久化，但写操作是 write-behind**。V2.8 起数据存于本地加密数据库
+   （SQLCipher + Android Keystore），重启应用不会丢；代价是「先改内存、落库排队」，
+   进程被系统瞬间杀掉时队列里最后几条写可能没落盘（切到后台会 flush）。
+   想主动重置用「我的 → 数据管理 → 清理演示数据」。
 4. **AI 接管是本地关键词规则**，不是模型推理；同义说法覆盖不全（例如「周四一起去看看」
    既没命中「约饭」也没命中「活动」，就判不了）。宁可判不了，也不猜。
 5. **AI 接管设置只在本次运行会话内有效**，重启回到「关闭 · 先确认」。
@@ -762,16 +787,25 @@ Android 通知监听、跨应用消息收集、系统分享接收、本地 AI �
     所以暂时看不出差别——接入真实数据时这条要重新评估。
 15. ~~消息六态 + 七筛选~~、~~四类安排（含学习计划）~~、~~分类 / 优先级标签~~：
     V2.7 已分别由 B3 / B6 / V2.5 移除，旧文档里的描述属于历史，不要当成当前行为。
+16. **APK 从 51.8 MB 涨到 67.2 MB**。SQLCipher 是原生库，要带 arm64-v8a / armeabi-v7a /
+    x86_64 三个 ABI。想瘦身可以拆 ABI 分包（`--split-per-abi`），但内部测试阶段
+    发一个通用包更方便，暂未拆。
+17. **图片附件加密还没做（P4）**。`attachments` 表已建好（路径 / 大小 / MIME / SHA-256 /
+    nonce / 密文版本），但界面上没有附件入口，也没有 AES-GCM 实现与孤儿文件清理。
+18. **数据库迁移只验证了 v1**。迁移框架、缺脚本报错、重复执行幂等、降级拒绝都有测试，
+    但「真实 v1 库升到 v2」要等下一次改表才能实测。
 
 ---
 
 ## 十三、文档索引
 
 > 「历史」标记的文档保留当时的事实（例如「四类安排」「六态消息」），
-> **不要当成 V2.7 的当前行为**；当期口径以 ★ 开头的四份为准。
+> **不要当成当前行为**；当期口径以 ★ 开头的为准。
 
 | 文档 | 内容 |
 |---|---|
+| **`docs/project2_p1_p3_notes.md`** | **★ 项目二 P0–P3 实施记录：分层、表结构、密钥链路、五条关键决策与代价** |
+| **`docs/project2_device_check.md`** | **★ 项目二设备验证：模拟器实测 16 项 + 真机自查清单 + 复现命令** |
 | **`docs/v2.7_final_delivery.md`** | **★ V2.7 最终交付记录：15 项（变更清单 / 提交哈希 / 测试 / 设备 / 截图 / APK / 哈希 / 签名 / 权限 / 已知限制 / 未完成项）** |
 | **`docs/acceptance_checklist_v2.7.md`** | **★ V2.7 综合验收：B5 / B6 / B7 / 数据一致性 / 文案审计 / 版本一致性** |
 | **`docs/b1_migration_notes.md` … `b7_ai_takeover_notes.md`** | **★ B1–B7 每批的实现说明、口径与取舍（含 B7 的 AI 接管设计）** |

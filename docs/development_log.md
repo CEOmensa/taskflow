@@ -2009,3 +2009,40 @@ PRD 里「重要安排需二次确认」的实际取舍，已写进 PRD 的差�
 4. **演示数据仍然是内存单例**，退出应用后改动恢复。这一点在每个版本都写，这轮照旧。
 5. 真机（物理设备）未验证，只在 Android 14 模拟器上走查。小屏与深色模式看的是
    模拟器配置，不是真实设备的手感。
+
+---
+
+## 十、项目二（P0–P3）：把内存演示数据换成加密数据库（2026-11-22）
+
+> 本节记的是项目二第一轮。它**推翻了第九节第 4 条**（「演示数据仍然是内存单例」），
+> 那条在 V2.7 时是事实，现在不是了。
+
+### 做了什么
+
+把 `ArrangementStore` 的公开 API 原样保留，内部换成「内存镜像 + 顺序写队列」，
+后端接 SQLCipher 加密库，密钥由 Android Keystore 包裹。页面一行没改。
+
+| 层 | 文件 |
+|---|---|
+| 表结构与迁移 | `lib/data/local/database_schema.dart`、`migrations.dart` |
+| 开库 / 备份 / 错误分类 | `lib/data/local/app_database.dart` |
+| 映射与 DAO | `arrangement_mapper.dart`、`arrangement_dao.dart` |
+| 5 个仓储接口 + 实现 | `lib/data/repositories/` |
+| 密钥管理 | `lib/data/security/database_key_manager.dart` |
+| 启动编排 / 错误页 | `lib/app/app_bootstrap.dart`、`database_error_app.dart` |
+| 原生 Keystore | `android/app/src/main/kotlin/.../KeystoreBridge.kt` |
+
+### 数字
+
+- 测试：**612 条**（588 原有 + 24 新增，60 个测试文件），`flutter analyze` 0 issue
+- APK：`dist/TaskFlow-v2.8.0-internal.apk`，70,459,977 字节（67.2 MB），
+  SHA-256 `33598AF06C3ED59C2FFB9E8C2C4FCC8D5BC74CEF4402D7DF079D419426C05EA5`
+- 体积比 V2.7 增加约 15.4 MB —— SQLCipher 三个 ABI 的原生库
+- 设备验证：Android 14 模拟器 16 项通过（含错误密钥、文件损坏、卸载重装，均不删库）
+
+### 这一轮欠下的
+
+1. write-behind 的丢写窗口（进程被杀时最后几条）；
+2. 图片附件加密（P4）没做；
+3. 真机 TEE / 指纹失效验证没做；
+4. v1 → v2 真实升级要等下次改表。

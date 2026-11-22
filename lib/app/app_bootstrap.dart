@@ -1,0 +1,210 @@
+/// 应用启动编排（项目二，P1–P3）。
+///
+/// ## 为什么单独一个文件
+///
+/// 启动顺序是有硬约束的，散在 `main.dart` 里迟早被人调换：
+///
+/// ```
+/// 1. 取数据库口令（Keystore 解包，失败就停在这里）
+/// 2. 打开加密数据库（失败就停在这里，绝不删库重建）
+/// 3. 建仓储
+/// 4. 首次安装？写演示种子并打标记
+/// 5. 把数据灌进 ArrangementStore（页面照旧读它）
+/// 6. runApp
+/// ```
+///
+/// 任何一步失败，都进入"明确的错误页"，而不是带着半截状态启动——
+/// 半截状态最典型的后果是：页面显示空清单，用户以为数据丢了，
+/// 然后又在空库上建了一堆新任务，覆盖了真正的数据文件。
+library;
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+
+import '../core/utils/app_clock.dart';
+import '../data/local/app_database.dart';
+import '../data/models/persistence_models.dart';
+import '../data/repositories/repositories.dart';
+import '../data/repositories/sqlite_repositories.dart';
+import '../data/security/database_key_manager.dart';
+import '../shared/data/arrangement_store.dart';
+import 'app.dart';
+import 'database_error_app.dart';
+
+/// 启动成功后交给 UI 的服务集合。
+class AppServices {
+  const AppServices({
+    required this.database,
+    required this.context,
+    required this.arrangements,
+    required this.messages,
+    required this.attachments,
+    required this.settings,
+    required this.logs,
+  });
+
+  final AppDatabase database;
+  final SqliteDatabaseContext context;
+  final ArrangementRepository arrangements;
+  final MessageRepository messages;
+  final AttachmentRepository attachments;
+  final SettingsRepository settings;
+  final OperationLogRepository logs;
+}
+
+/// 启动结果。
+sealed class AppStartup {
+  const AppStartup();
+}
+
+class AppReady extends AppStartup {
+  const AppReady(this.services);
+  final AppServices services;
+}
+
+class AppFailed extends AppStartup {
+  const AppFailed(this.failure);
+  final DatabaseOpenFailure failure;
+}
+
+/// 演示种子的版本标记。改种子内容时 +1，但**不要**因此重灌用户数据。
+const String kSeedVersionKey = 'seed_version';
+const String kSeedVersionValue = '1';
+
+class AppBootstrap {
+  const AppBootstrap._();
+
+  /// 执行启动流程。**不抛异常**：所有失败都翻译成 [AppFailed]。
+  static Future<AppStartup> start({
+    DatabaseKeyManager? keyManager,
+    AppDatabase Function(String password)? openDatabase,
+  }) async {
+    try {
+      final DatabaseKeyManager manager = keyManager ?? DatabaseKeyManager();
+      final String password = await manager.obtainDatabasePassword();
+
+      final AppDatabase database = openDatabase != null
+          ? openDatabase(password)
+          : await AppDatabase.open(password: password);
+
+      final SqliteDatabaseContext context = SqliteDatabaseContext(database.db);
+      final SqliteArrangementRepository arrangementRepository =
+          SqliteArrangementRepository(context);
+      final SqliteAttachmentRepository attachmentRepository =
+          SqliteAttachmentRepository(context);
+      final SqliteSettingsRepository settingsRepository =
+          SqliteSettingsRepository(context);
+      final SqliteOperationLogRepository logRepository =
+          SqliteOperationLogRepository(context);
+
+      final bool firstInstall =
+          (await settingsRepository.read(kSeedVersionKey)) == null;
+
+      await ArrangementStore.instance.loadFromRepository(
+        arrangementRepository,
+        // 只在"第一次安装"时写演示数据。
+        // 判断依据是设置里的标记，不是"表是否为空"——
+        // 用户把数据全删光之后，下次启动不该又冒出一堆演示任务。
+        seedIfEmpty:
+            firstInstall ? ArrangementStore.buildInitialSeed() : null,
+      );
+
+      if (firstInstall) {
+        await settingsRepository.write(kSeedVersionKey, kSeedVersionValue);
+        await logRepository.append(OperationLogEntry(
+          entityType: 'database',
+          entityId: 'init',
+          action: 'seeded',
+          detail: '首次安装写入演示数据 v$kSeedVersionValue',
+          createdAt: AppClock.now(),
+        ));
+      }
+
+      // 回收站过期清理（V2.7 B2 的既有行为，数据落库后照样要做）。
+      // 放在加载之后：清理的是库里真实存在的记录，不是内存里的种子。
+      ArrangementStore.instance.purgeExpired();
+
+      return AppReady(AppServices(
+        database: database,
+        context: context,
+        arrangements: arrangementRepository,
+        messages: arrangementRepository,
+        attachments: attachmentRepository,
+        settings: settingsRepository,
+        logs: logRepository,
+      ));
+    } on DatabaseOpenFailure catch (failure) {
+      return AppFailed(failure);
+    } catch (error) {
+      // 兜底：不让"未预料的异常"变成白屏。
+      // 这里刻意不打印异常 message——可能有路径或 SQL 片段。
+      if (kDebugMode) {
+        debugPrint('启动失败：${error.runtimeType}');
+      }
+      return AppFailed(DatabaseOpenFailure(
+        DatabaseOpenReason.io,
+        '应用启动时遇到问题，本地数据未被修改。请重启应用；'
+        '若反复出现，请保留应用数据并反馈问题。',
+        technicalDetail: error.runtimeType.toString(),
+      ));
+    }
+  }
+
+  /// 启动并把结果交给 Flutter。
+  ///
+  /// 成功 → 正常界面；失败 → 数据库错误页（带"重试"，不会自动删库）。
+  static Future<void> boot() async {
+    final AppStartup startup = await start();
+    switch (startup) {
+      case AppReady():
+        _registerFlushOnPause();
+        runApp(const TaskFlowApp());
+      case AppFailed(:final failure):
+        runApp(DatabaseErrorApp(
+          failure: failure,
+          onRetry: retryAndBoot,
+        ));
+    }
+  }
+
+  /// 错误页上的"重试"。
+  ///
+  /// 成功就换上正常界面并返回 `null`；仍失败则把新的失败原因交回页面。
+  static Future<DatabaseOpenFailure?> retryAndBoot() async {
+    final AppStartup startup = await start();
+    switch (startup) {
+      case AppReady():
+        _registerFlushOnPause();
+        runApp(const TaskFlowApp());
+        return null;
+      case AppFailed(:final failure):
+        return failure;
+    }
+  }
+
+  static bool _lifecycleObserverRegistered = false;
+
+  /// 应用进入后台/被回收前，把写队列排空。
+  ///
+  /// write-behind 的唯一软肋是"进程被杀时最后几条写还在队列里"。
+  /// 生命周期回调把这个窗口压到最小。
+  static void _registerFlushOnPause() {
+    if (_lifecycleObserverRegistered) {
+      return;
+    }
+    _lifecycleObserverRegistered = true;
+    WidgetsBinding.instance.addObserver(_FlushOnPauseObserver());
+  }
+}
+
+class _FlushOnPauseObserver with WidgetsBindingObserver {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(ArrangementStore.instance.flush());
+    }
+  }
+}

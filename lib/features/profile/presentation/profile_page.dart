@@ -120,7 +120,7 @@ class _ProfilePageState extends State<ProfilePage> {
       context,
       title: '清理演示数据？',
       message: '消息、考试、任务、个人安排、AI 接管设置与完成状态都会恢复成初始演示数据。',
-      footnote: '只影响本机内存中的演示数据，不涉及任何真实文件或数据库。',
+      footnote: '会把本地加密数据库里的记录重置为初始演示数据，其他文件不受影响。',
       confirmLabel: '清理',
       icon: Icons.restart_alt_rounded,
     );
@@ -265,7 +265,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 onTap: () => _placeholder(
                   context,
                   '附件空间',
-                  '项目一没有真实文件与数据库：消息里的「附件」是文案，不占空间。'
+                  '项目一没有真实附件功能：消息里的「附件」是文案，不占空间。'
                   '所以这里无法给出占用大小，也不编一个数字。',
                   Icons.attachment_outlined,
                 ),
@@ -286,8 +286,8 @@ class _ProfilePageState extends State<ProfilePage> {
                 onTap: () => _placeholder(
                   context,
                   'App 数据占用',
-                  '应用自身的数据目录占用需要在真机上读取文件系统才能统计，'
-                  '项目一不读取本机存储，因此这里不给数字。',
+                  '应用自身的数据目录占用需要读取文件系统才能统计，'
+                  '当前版本不读取本机存储，因此这里不给数字。',
                   Icons.data_usage_rounded,
                 ),
               ),
@@ -308,8 +308,8 @@ class _ProfilePageState extends State<ProfilePage> {
           Text(
             '日程共 ${examCount + personalCount} 项'
             '（考试 $examCount · 个人安排 $personalCount）。'
-            '全部演示数据只存在内存里，退出应用即恢复初始状态；'
-            '标「暂不可用」的四项在项目一里没有真实数据，不做估算。',
+            '演示数据保存在本地加密数据库里，重启应用后不会消失；'
+            '标「暂不可用」的三项当前没有真实数据，不做估算。',
             style: AppTypography.caption(context),
           ),
           const SizedBox(height: AppSpacing.sectionGap),
@@ -416,7 +416,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 onTap: () => _placeholder(
                   context,
                   '数据管理',
-                  '项目一尚未接入 SQLite，当前没有持久化数据；'
+                  '数据保存在本地加密数据库（SQLCipher）中，密钥由 Android Keystore 保管；'
                   '后续版本提供占用查看与清理，不提供数据导出。',
                   Icons.storage_outlined,
                 ),
@@ -442,8 +442,9 @@ class _ProfilePageState extends State<ProfilePage> {
                   context,
                   '隐私与安全',
                   'TaskFlow 完全离线运行（安装包不含联网权限），不会上传任何数据。'
-                  '当前版本尚未接入数据库，因此也还没有数据库加密功能，'
-                  '这部分会在后续版本与真实数据一起交付。',
+                  '本地数据库用 SQLCipher 整体加密，密钥由 Android Keystore 保管、'
+                  '不以明文落盘；系统自动备份已关闭，数据只留在这台设备上。'
+                  '数据库打不开时只会报错，绝不删库重建。',
                   Icons.lock_outline_rounded,
                 ),
               ),
@@ -462,9 +463,9 @@ class _ProfilePageState extends State<ProfilePage> {
                   '帮助与已知限制',
                   '真的能用：任务增删改查、日历三视图与拖动、快速添加、'
                   '消息转安排、AI 接管（本地演示规则）、AI 助手建议转安排、'
-                  '主题切换、清理演示数据。\n\n'
-                  '还没有的：真实数据库与持久化、通知监听、本地大模型推理、'
-                  '定时提醒、数据库加密。这些都在后续项目里，'
+                  '主题切换、清理演示数据、本地加密数据库（重启后数据保留）。\n\n'
+                  '还没有的：通知监听、本地大模型推理、定时提醒、'
+                  '图片附件加密与清理。这些都在后续项目里，'
                   '当前版本不会假装它们已经存在。',
                   Icons.help_outline_rounded,
                 ),

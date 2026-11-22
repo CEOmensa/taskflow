@@ -64,7 +64,7 @@ class AiModelStatusCard extends StatelessWidget {
           const SizedBox(height: 6),
           _row(context, '回复来源', '预设规则 · 演示', palette.textSecondary),
           const SizedBox(height: 6),
-          _row(context, '数据位置', '仅本机内存', palette.textSecondary),
+          _row(context, '数据位置', '仅本机（加密数据库）', palette.textSecondary),
           const SizedBox(height: AppSpacing.m),
           Container(
             width: double.infinity,

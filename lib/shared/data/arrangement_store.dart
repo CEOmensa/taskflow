@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 
 import '../../core/utils/app_clock.dart';
+import '../../data/models/persistence_models.dart';
+import '../../data/repositories/repositories.dart';
 import '../../features/calendar/data/demo_calendar_seed.dart';
 import '../../features/inbox/mock/inbox_mock_data.dart';
 import '../../features/tasks/mock/tasks_mock_data.dart';
@@ -32,6 +34,133 @@ class ArrangementStore extends ChangeNotifier {
   static final ArrangementStore instance = ArrangementStore._();
 
   List<Arrangement>? _items;
+
+  // ---------------------------------------------------------------------------
+  // 持久化（项目二，P1）
+  // ---------------------------------------------------------------------------
+
+  /// 持久化仓储。为 `null` 时是**纯内存模式**：行为与 V2.7 完全一致。
+  ///
+  /// 保留纯内存模式不是为了偷懒，而是为了两件事：
+  /// 1. 335 条既有单元测试继续跑，不必每条都起一个数据库；
+  /// 2. 数据库打不开时，应用仍能进入"只读演示"状态而不是白屏。
+  ArrangementRepository? _repository;
+
+  /// 写队列。所有落库动作串行执行，保证"内存怎么改、库里就怎么改"的顺序一致。
+  ///
+  /// 为什么不在每个写方法里 `await`：页面 API 是同步的（`toggle` 返回 bool、
+  /// `convert` 返回 Arrangement），一改异步就要重写 20 个页面和测试。
+  /// 所以采用 **write-behind**：内存立刻生效并通知界面，落库排进队列。
+  ///
+  /// 代价要说清楚：进程被系统杀掉的那一瞬间，队列里最后几条写可能没落盘。
+  /// 缓解手段是每次写都是独立事务（不是攒批），正常操作下队列长度基本为 0；
+  /// 应用进后台/退出时调用 [flush] 等它清空。
+  Future<void> _writeQueue = Future<void>.value();
+
+  Object? _lastWriteError;
+
+  /// 最近一次落库失败（内存状态仍然是新的）。
+  ///
+  /// 页面可以据此显示「本地存储异常」——但**不要**拿它当业务错误弹窗：
+  /// 用户刚点的操作在内存里是成功的，弹一个红色错误只会让他以为没生效。
+  Object? get lastWriteError => _lastWriteError;
+
+  /// 是否已接入数据库。
+  bool get isPersistent => _repository != null;
+
+  /// 接入数据库并从库中加载。
+  ///
+  /// [seedIfEmpty] 非空且库为空时，把它作为首次安装的演示数据写入。
+  /// **只在库为空时写**：用户把数据删光了，下次启动不该又冒出一堆演示任务。
+  Future<void> loadFromRepository(
+    ArrangementRepository repository, {
+    List<Arrangement>? seedIfEmpty,
+  }) async {
+    _repository = repository;
+    final List<Arrangement> loaded = await repository.loadAll();
+    if (loaded.isEmpty && seedIfEmpty != null) {
+      _items = List<Arrangement>.of(seedIfEmpty);
+      await repository.replaceAll(_items!);
+    } else {
+      _items = List<Arrangement>.of(loaded);
+    }
+    notifyListeners();
+  }
+
+  /// 等待写队列清空。应用进入后台、退出前、测试断言前调用。
+  Future<void> flush() => _writeQueue;
+
+  /// 把一次落库动作排进队列。失败不抛给调用方，只记录 [lastWriteError]。
+  void _enqueue(Future<void> Function() action) {
+    if (_repository == null) {
+      return;
+    }
+    _writeQueue = _writeQueue.then((_) async {
+      try {
+        await action();
+        _lastWriteError = null;
+      } catch (error) {
+        // 只打印类型，不打印任何字段值：错误信息里可能有 SQL 片段。
+        _lastWriteError = error;
+        debugPrint('TaskFlow 持久化失败（内存状态已保留）：${error.runtimeType}');
+      }
+    });
+  }
+
+  /// 保存一条记录，并写一条操作日志——两件事在**同一个事务**里。
+  ///
+  /// [detail] 只写状态迁移（`pending+none -> processed+active`），
+  /// 不写标题、原文、群名。
+  void _persist(
+    Arrangement arrangement,
+    String action, {
+    String detail = '',
+  }) {
+    final ArrangementRepository? repository = _repository;
+    if (repository == null) {
+      return;
+    }
+    final OperationLogEntry log = OperationLogEntry(
+      entityType: 'arrangement',
+      entityId: arrangement.id,
+      action: action,
+      detail: detail,
+      createdAt: AppClock.now(),
+    );
+    _enqueue(() => repository.runInTransaction((DataTransaction txn) async {
+          await txn.saveArrangement(arrangement);
+          await txn.appendLog(log);
+        }));
+  }
+
+  /// 物理删除一条记录（附日志）。
+  void _persistDelete(String id, String action) {
+    final ArrangementRepository? repository = _repository;
+    if (repository == null) {
+      return;
+    }
+    final OperationLogEntry log = OperationLogEntry(
+      entityType: 'arrangement',
+      entityId: id,
+      action: action,
+      createdAt: AppClock.now(),
+    );
+    _enqueue(() => repository.runInTransaction((DataTransaction txn) async {
+          await txn.deleteArrangement(id);
+          await txn.appendLog(log);
+        }));
+  }
+
+  /// 结构性变更后重写整份顺序（插入到最前、删除、撤销删除）。
+  void _persistOrder() {
+    final ArrangementRepository? repository = _repository;
+    if (repository == null || _items == null) {
+      return;
+    }
+    final List<String> ids =
+        _items!.map((Arrangement a) => a.id).toList(growable: false);
+    _enqueue(() => repository.reorder(ids));
+  }
 
   void _ensureSeeded() {
     _items ??= _seed(AppClock.now());
@@ -220,6 +349,8 @@ class ArrangementStore extends ChangeNotifier {
     } else {
       _items!.insert(0, arrangement);
     }
+    _persist(arrangement, 'created');
+    _persistOrder();
     notifyListeners();
   }
 
@@ -231,6 +362,7 @@ class ArrangementStore extends ChangeNotifier {
       return false;
     }
     _items![index] = arrangement;
+    _persist(arrangement, 'updated');
     notifyListeners();
     return true;
   }
@@ -242,9 +374,11 @@ class ArrangementStore extends ChangeNotifier {
     if (index < 0 || !_items![index].isActive) {
       return false;
     }
-    _items![index] = _items![index].copyWith(
+    final Arrangement updated = _items![index].copyWith(
       isCompleted: !_items![index].isCompleted,
     );
+    _items![index] = updated;
+    _persist(updated, updated.isCompleted ? 'completed' : 'reopened');
     notifyListeners();
     return true;
   }
@@ -261,14 +395,18 @@ class ArrangementStore extends ChangeNotifier {
     }
     final Arrangement a = _items![index];
     if (a.isActive) {
-      _items![index] = a.copyWith(
+      final Arrangement updated = a.copyWith(
         clearMessage: true,
         messageState: MessageState.processed,
         clearDeletedAt: true,
       );
+      _items![index] = updated;
+      _persist(updated, 'message_unlinked');
     } else {
       _items!.removeAt(index);
+      _persistDelete(a.id, 'deleted');
     }
+    _persistOrder();
     notifyListeners();
     return true;
   }
@@ -341,7 +479,7 @@ class ArrangementStore extends ChangeNotifier {
     if (!a.isActive) {
       return false;
     }
-    _items![index] = a.copyWith(
+    final Arrangement updated = a.copyWith(
       arrangementType: type,
       arrangementTitle: title,
       dueAt: dueAt,
@@ -351,6 +489,8 @@ class ArrangementStore extends ChangeNotifier {
       clearDuration: durationMinutes == null,
       note: note ?? '',
     );
+    _items![index] = updated;
+    _persist(updated, 'updated');
     notifyListeners();
     return true;
   }
@@ -393,11 +533,14 @@ class ArrangementStore extends ChangeNotifier {
     final int existing = _indexOf(snapshot.id);
     if (existing >= 0) {
       _items![existing] = restored;
+      _persist(restored, 'restored');
       notifyListeners();
       return true;
     }
     final int at = (index ?? 0).clamp(0, arrangements.length);
     _items!.insert(_centralIndexOfActiveSlot(at), restored);
+    _persist(restored, 'restored');
+    _persistOrder();
     notifyListeners();
     return true;
   }
@@ -460,6 +603,7 @@ class ArrangementStore extends ChangeNotifier {
         clearDeletedAt: true,
       );
       _items![index] = updated;
+      _persist(updated, 'converted', detail: 'message -> task（来自消息）');
       notifyListeners();
       return updated.toTask()!;
     }
@@ -495,7 +639,7 @@ class ArrangementStore extends ChangeNotifier {
       return false;
     }
     final Arrangement a = _items![index];
-    _items![index] = a.copyWith(
+    final Arrangement updated = a.copyWith(
       arrangementTitle: task.title,
       dueAt: task.dueAt,
       clearDueAt: task.dueAt == null,
@@ -510,6 +654,8 @@ class ArrangementStore extends ChangeNotifier {
       legacyPriority: task.priority,
       legacyCategory: task.category,
     );
+    _items![index] = updated;
+    _persist(updated, 'updated');
     notifyListeners();
     return true;
   }
@@ -527,13 +673,17 @@ class ArrangementStore extends ChangeNotifier {
     }
     final Arrangement a = _items![index];
     if (a.hasMessage) {
-      _items![index] = a.copyWith(
+      final Arrangement updated = a.copyWith(
         arrangementState: ArrangementState.deleted,
         messageState: MessageState.processed,
       );
+      _items![index] = updated;
+      _persist(updated, 'deleted', detail: 'arrangement: active -> deleted');
     } else {
       _items!.removeAt(index);
+      _persistDelete(a.id, 'deleted');
     }
+    _persistOrder();
     notifyListeners();
     return true;
   }
@@ -543,10 +693,12 @@ class ArrangementStore extends ChangeNotifier {
     _ensureSeeded();
     final int existing = _indexOf(task.id);
     if (existing >= 0) {
-      _items![existing] = _items![existing].copyWith(
+      final Arrangement revived = _items![existing].copyWith(
         arrangementState: ArrangementState.active,
         isCompleted: task.isCompleted,
       );
+      _items![existing] = revived;
+      _persist(revived, 'restored');
       notifyListeners();
       return;
     }
@@ -569,6 +721,8 @@ class ArrangementStore extends ChangeNotifier {
     );
     final int central = _centralIndexOfTaskSlot(taskIndex);
     _items!.insert(central, restored);
+    _persist(restored, 'restored');
+    _persistOrder();
     notifyListeners();
   }
 
@@ -606,22 +760,27 @@ class ArrangementStore extends ChangeNotifier {
             minutes % 60,
           );
       final int? duration = a.durationMinutes;
+      final Arrangement moved;
       if (a.startAt != null) {
-        _items![index] = a.copyWith(startAt: at(start));
+        moved = a.copyWith(startAt: at(start));
       } else if (duration == null || duration <= 0) {
-        _items![index] = a.copyWith(dueAt: at(start));
+        moved = a.copyWith(dueAt: at(start));
       } else {
-        _items![index] = a.copyWith(dueAt: at((start + duration).clamp(0, 1439)));
+        moved = a.copyWith(dueAt: at((start + duration).clamp(0, 1439)));
       }
+      _items![index] = moved;
+      _persist(moved, 'rescheduled');
       notifyListeners();
       return true;
     }
 
     // 考试 / 个人安排：dueAt 就是块的起点，整体平移，时长不变。
     final DateTime due = a.dueAt!;
-    _items![index] = a.copyWith(
+    final Arrangement moved = a.copyWith(
       dueAt: DateTime(due.year, due.month, due.day, start ~/ 60, start % 60),
     );
+    _items![index] = moved;
+    _persist(moved, 'rescheduled');
     notifyListeners();
     return true;
   }
@@ -700,6 +859,7 @@ class ArrangementStore extends ChangeNotifier {
           : TaskCategory.personal,
     );
     _items![index] = updated;
+    _persist(updated, 'converted', detail: 'pending+none -> processed+active');
     notifyListeners();
     return updated;
   }
@@ -730,11 +890,13 @@ class ArrangementStore extends ChangeNotifier {
         a.arrangementState != ArrangementState.none) {
       return false;
     }
-    _items![index] = a.copyWith(
+    final Arrangement archived = a.copyWith(
       messageState: MessageState.processed,
       legacyMessageStatus: MessageStatus.archived,
       legacyConvertedToTask: false,
     );
+    _items![index] = archived;
+    _persist(archived, 'archived', detail: 'pending+none -> processed+none');
     notifyListeners();
     return true;
   }
@@ -759,10 +921,12 @@ class ArrangementStore extends ChangeNotifier {
     if (a.messageState == MessageState.recycle) {
       return true;
     }
-    _items![index] = a.copyWith(
+    final Arrangement recycled = a.copyWith(
       messageState: MessageState.recycle,
       deletedAt: now ?? AppClock.now(),
     );
+    _items![index] = recycled;
+    _persist(recycled, 'recycled', detail: 'messageState -> recycle');
     notifyListeners();
     return true;
   }
@@ -786,12 +950,14 @@ class ArrangementStore extends ChangeNotifier {
     if (a.messageState != MessageState.recycle) {
       return false;
     }
-    _items![index] = a.copyWith(
+    final Arrangement restored = a.copyWith(
       messageState: a.arrangementState == ArrangementState.none
           ? MessageState.pending
           : MessageState.processed,
       clearDeletedAt: true,
     );
+    _items![index] = restored;
+    _persist(restored, 'recycle_undone');
     notifyListeners();
     return true;
   }
@@ -820,10 +986,12 @@ class ArrangementStore extends ChangeNotifier {
       // 已有有效安排：只把它撤回清单，**一个字段都不覆盖**。
       // 所以这里不读 [type] / [title]——调用方不必为「已有安排」这条路径
       // 编造一个类型出来（B2 验收就是在这一点上抓到「虚构个人安排」）。
-      _items![index] = a.copyWith(
+      final Arrangement revived = a.copyWith(
         messageState: MessageState.processed,
         clearDeletedAt: true,
       );
+      _items![index] = revived;
+      _persist(revived, 'restored_from_recycle');
       notifyListeners();
       return _items![index];
     }
@@ -851,6 +1019,7 @@ class ArrangementStore extends ChangeNotifier {
       legacyConvertedToTask: true,
     );
     _items![index] = updated;
+    _persist(updated, 'restored_from_recycle', detail: 'recycle -> active');
     notifyListeners();
     return updated;
   }
@@ -866,14 +1035,19 @@ class ArrangementStore extends ChangeNotifier {
     }
     final Arrangement a = _items![index];
     if (a.isActive) {
-      _items![index] = a.copyWith(
+      // 消息永久删除，但安排还活着：只把消息字段清掉，这条记录变成手动安排。
+      final Arrangement unlinked = a.copyWith(
         clearMessage: true,
         messageState: MessageState.processed,
         clearDeletedAt: true,
       );
+      _items![index] = unlinked;
+      _persist(unlinked, 'message_purged', detail: 'message 已删除，安排保留');
     } else {
       _items!.removeAt(index);
+      _persistDelete(a.id, 'purged');
     }
+    _persistOrder();
     notifyListeners();
     return true;
   }
@@ -937,6 +1111,7 @@ class ArrangementStore extends ChangeNotifier {
       );
     }
     _items![index] = updated;
+    _persist(updated, 'message_updated');
     notifyListeners();
     return true;
   }
@@ -947,6 +1122,8 @@ class ArrangementStore extends ChangeNotifier {
     final Arrangement arrangement = _fromMessage(message);
     final int central = _centralIndexOfMessageSlot(index);
     _items!.insert(central, arrangement);
+    _persist(arrangement, 'message_inserted');
+    _persistOrder();
     notifyListeners();
   }
 
@@ -982,10 +1159,12 @@ class ArrangementStore extends ChangeNotifier {
     if (asType == null && a.arrangementType == null) {
       return false;
     }
-    _items![index] = a.copyWith(
+    final Arrangement confirmed = a.copyWith(
       isAiSuggested: false,
       arrangementType: asType ?? a.arrangementType,
     );
+    _items![index] = confirmed;
+    _persist(confirmed, 'suggestion_confirmed', detail: 'isAiSuggested -> false');
     notifyListeners();
     return true;
   }
@@ -996,7 +1175,17 @@ class ArrangementStore extends ChangeNotifier {
 
   /// 恢复初始种子（「我的 → 数据管理 → 清理演示数据」）。
   void resetToSeed() {
-    _items = null;
+    final ArrangementRepository? repository = _repository;
+    if (repository == null) {
+      _items = null;
+      notifyListeners();
+      return;
+    }
+    // 接库时立刻重新播种并整表覆写：先置 null 再等下次读取，
+    // 会让"清理"和"落库"之间出现一段库还是旧数据的窗口。
+    final List<Arrangement> seed = _seed(AppClock.now());
+    _items = seed;
+    _enqueue(() => repository.replaceAll(seed));
     notifyListeners();
   }
 
@@ -1007,6 +1196,16 @@ class ArrangementStore extends ChangeNotifier {
   /// 「只能在测试里用」的警告，而这条警告会掩盖真正的问题。
   void resetForTest() {
     _items = null;
+  }
+
+  /// 断开持久化并回到纯内存模式。只给测试用。
+  ///
+  /// 生产代码里没有"退出数据库"这个动作：库一开就是到进程结束。
+  @visibleForTesting
+  void detachRepositoryForTest() {
+    _repository = null;
+    _items = null;
+    _lastWriteError = null;
   }
 
   // ---------------------------------------------------------------------------
@@ -1115,6 +1314,13 @@ class ArrangementStore extends ChangeNotifier {
       legacyConvertedToTask: message.convertedToTask,
     );
   }
+
+  /// 首次安装写入数据库的演示数据。
+  ///
+  /// 与纯内存模式用的是**同一个** [_seed]，所以"新装后的第一屏"和
+  /// "项目一时的样子"完全一致——验收时看到的不是另一套数据。
+  static List<Arrangement> buildInitialSeed({DateTime? now}) =>
+      _seed(now ?? AppClock.now());
 
   /// 三份旧演示数据 → 一份中央列表。
   ///

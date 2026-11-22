@@ -1,8 +1,22 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!--
+        allowBackup 必须为 false（项目二，P3）。
+
+        数据库被 SQLCipher 加密，密钥由 Android Keystore 保护，而 Keystore 条目
+        **不会**被 Auto Backup 或换机迁移带走。备份出去的库到了新设备上永远解不开，
+        恢复回来只会得到一个"打不开的数据库"——比没有备份更糟，因为用户会以为
+        数据还在。所以直接关掉备份与设备间迁移，让"数据只在这台设备上"成为
+        明确的产品事实。
+
+        如果将来要做导出/备份，应该由应用自己生成**可带密钥的加密导出包**，
+        而不是依赖系统备份。
+    -->
     <application
         android:label="TaskFlow"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="false">
         <activity
             android:name=".MainActivity"
             android:exported="true"

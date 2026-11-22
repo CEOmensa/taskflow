@@ -30,8 +30,9 @@ class DataManageCell {
 /// 与工作台、消息页完全一致），点进去跳到对应位置；
 /// 第四格是真的能用的——把演示数据恢复成初始状态，并给出可撤销提示。
 ///
-/// 注意这里**没有**「导出 / 备份 / 恢复」：项目一没有数据库，也就没有
-/// 可导出的数据。放一排点了只会弹「敬请期待」的按钮，比不放更糟。
+/// 注意这里**没有**「导出 / 备份 / 恢复」：项目二只做了本地加密库，
+/// 没有可导出的加密包（密钥在 Keystore 里，导出的库换机也解不开）。
+/// 放一排点了只会弹「敬请期待」的按钮，比不放更糟。
 class DataManageGrid extends StatelessWidget {
   const DataManageGrid({super.key, required this.cells});
 

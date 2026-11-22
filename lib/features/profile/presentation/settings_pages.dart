@@ -96,7 +96,7 @@ class AboutPage extends StatelessWidget {
     final AppPalette palette = context.palette;
     return AppScaffold(
       title: '关于 TaskFlow',
-      subtitle: 'TaskFlow Offline 1.0 · 项目一',
+      subtitle: 'TaskFlow Offline 1.0 · 项目二进行中',
       body: ListView(
         padding: const EdgeInsets.only(bottom: AppSpacing.xxl),
         children: <Widget>[
@@ -111,7 +111,8 @@ class AboutPage extends StatelessWidget {
                 const SizedBox(height: AppSpacing.s),
                 Text(
                   '一款面向大学生的完全离线效率工具。'
-                  'V2.7 用本机内存里的演示数据跑通完整流程：三类安排（考试 / 任务 / 个人安排）、'
+                  'V2.8 把演示数据放进了本地加密数据库，完整流程不变：'
+                  '三类安排（考试 / 任务 / 个人安排）、'
                   '消息的三条去路、回收站、AI 接管。'
                   '这个包是内部测试包，不是功能完整的正式 1.0。',
                   style: AppTypography.body(context),
@@ -129,8 +130,8 @@ class AboutPage extends StatelessWidget {
                 _infoRow(context, '框架', 'Flutter 3.47.9 / Dart 3.13.7'),
                 _infoRow(context, '最低 Android', 'API ${AppConfig.minSdkVersion}'),
                 _infoRow(context, '运行方式', '完全离线，无云端依赖'),
-                // 「数据存在哪」必须写清：退出应用就重置，不是持久化。
-                _infoRow(context, '数据存储', '本机内存演示数据，退出应用后重置'),
+                // 「数据存在哪」必须写清：现在是加密库，重启后仍在。
+                _infoRow(context, '数据存储', '本地加密数据库（SQLCipher + Keystore）'),
               ],
             ),
           ),
@@ -140,7 +141,7 @@ class AboutPage extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(
-                  '项目一范围',
+                  '当前范围',
                   style: AppTypography.sectionTitle(context),
                 ),
                 const SizedBox(height: AppSpacing.m),
@@ -148,13 +149,14 @@ class AboutPage extends StatelessWidget {
                   '已完成：基础工程、设计系统、主题、导航、五大页面、'
                   '三类安排（考试 / 任务 / 个人安排）、消息的三条去路与回收站、'
                   '概览 / 清单 / 日历共用同一份数据、AI 接管（本地演示规则）、'
+                  '本地加密数据库与持久化（SQLCipher + Android Keystore）、'
                   'Android 适配、APK 构建。',
                   style: AppTypography.body(context),
                 ),
                 const SizedBox(height: AppSpacing.m),
                 Text(
-                  '未实现：SQLite 业务数据库与持久化、真实任务与考试数据、通知监听、'
-                  '系统分享接收、本地 AI 模型、后台提醒调度。',
+                  '未实现：真实任务与考试数据、通知监听、系统分享接收、'
+                  '本地 AI 模型、后台提醒调度、图片附件加密。',
                   style: AppTypography.body(context)
                       .copyWith(color: palette.textSecondary),
                 ),

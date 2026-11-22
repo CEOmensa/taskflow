@@ -1,0 +1,96 @@
+/// 版本化迁移（项目二，P1）。
+///
+/// ## 规则（写死在代码里，靠测试守）
+///
+/// 1. **只增不改**：已经发布过的迁移脚本不再修改。要改表就新增一个版本。
+/// 2. **每一版一个脚本**：`kMigrations[2]` 负责 v1 → v2，`kMigrations[3]` 负责
+///    v2 → v3。不允许写"从任意版本一步到位"的脚本，那样每加一版都要改旧代码。
+/// 3. **脚本必须可重复执行不产生副作用**：迁移可能因为进程被杀而重跑，
+///    所以加列前先判断列是否存在、建表用 `IF NOT EXISTS`。
+/// 4. **缺脚本就报错，不跳过**：跳过等于让数据库停在一个代码不认识的版本上，
+///    后续每个查询都会莫名其妙地失败。宁可启动失败并给出明确错误。
+///
+/// ## 为什么不用 sqflite 的 `onCreate` 兜底一切
+///
+/// 新装用户走 `onCreate`（建 v1 全表），老用户走 `onUpgrade`（逐版升级）。
+/// 两条路径必须最终得到**同一份结构**，否则"新装没问题、升级就崩"这类
+/// 只在部分用户身上出现的故障会非常难查。测试里对这两条路径都跑一遍。
+library;
+
+import 'package:sqflite_common/sqlite_api.dart';
+
+import 'database_schema.dart';
+
+/// 一个版本的升级脚本。
+///
+/// 接收 [DatabaseExecutor] 而不是 `Database`，这样它既能被 `onUpgrade`
+/// 调用（已在事务里），也能在测试中被独立调用。
+typedef MigrationScript = Future<void> Function(DatabaseExecutor db);
+
+/// 版本 → 升级脚本。**键是"升级到哪一版"**。
+///
+/// v1 没有脚本：初始结构由 [kCreateTableStatements] 在 `onCreate` 建立。
+/// 以后每次改表，在这里补一条，并把 [kSchemaVersion] +1。
+const Map<int, MigrationScript> kMigrations = <int, MigrationScript>{};
+
+/// 从 [from] 升到 [to]。由 sqflite 的 `onUpgrade` 调用，已在事务内。
+///
+/// [migrations] 默认用 [kMigrations]；测试可以注入自己的脚本，
+/// 用来验证"逐版执行 / 缺脚本报错 / 重复执行无副作用"这套机制本身。
+///
+/// 抛 [MigrationFailure] 时，sqflite 会回滚整个 `onUpgrade` 事务，
+/// 数据库停留在旧版本——不会出现"升了一半"的表结构。
+Future<void> runMigrations(
+  DatabaseExecutor db, {
+  required int from,
+  required int to,
+  Map<int, MigrationScript> migrations = kMigrations,
+}) async {
+  if (from >= to) {
+    return;
+  }
+  if (from > kSchemaVersion) {
+    throw MigrationFailure(
+      '数据库结构版本($from)高于当前应用支持的版本($kSchemaVersion)，'
+      '为避免写坏数据已停止打开。',
+      fromVersion: from,
+      toVersion: to,
+    );
+  }
+  for (int version = from + 1; version <= to; version++) {
+    final MigrationScript? script = migrations[version];
+    if (script == null) {
+      throw MigrationFailure(
+        '缺少升级到 v$version 的迁移脚本，已停止升级以保护原数据库。',
+        fromVersion: from,
+        toVersion: to,
+        failedVersion: version,
+      );
+    }
+    await script(db);
+  }
+}
+
+/// 迁移失败。
+///
+/// [message] 只描述结构与版本，**绝不带原文、密钥或用户内容**——
+/// 这个对象最终会出现在错误页与日志里。
+class MigrationFailure implements Exception {
+  const MigrationFailure(
+    this.message, {
+    required this.fromVersion,
+    required this.toVersion,
+    this.failedVersion,
+  });
+
+  final String message;
+  final int fromVersion;
+  final int toVersion;
+
+  /// 具体卡在哪一版；`null` 表示是版本检查阶段就失败了。
+  final int? failedVersion;
+
+  @override
+  String toString() =>
+      'MigrationFailure(v$fromVersion→v$toVersion${failedVersion == null ? '' : ' at v$failedVersion'}): $message';
+}
