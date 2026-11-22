@@ -1831,7 +1831,7 @@ B7 新增了「AI 接管」入口，原断言的对象已经不存在。改成�
 | 项 | 值 |
 |---|---|
 | 产物 | `dist/TaskFlow-v2.7.0-internal.apk`（54,308,046 字节） |
-| SHA-256 | `1DA1F71CF3F4120F20B987C11B702C94455BEBC3EB09558A8A0D3F9BC2E3E755` |
+| SHA-256 | `8B9411D21866573DE2A2C633BFF5446395385A4E3BD11F583AA9187ECF33A05F` |
 | versionName / Code | `2.7.0` / `21` |
 | 签名 | debug 证书，APK Signature v2 |
 | 权限 | 仅 `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，**无 INTERNET** |
@@ -1856,3 +1856,21 @@ B7 新增了「AI 接管」入口，原断言的对象已经不存在。改成�
 - 既有测试更新：工作台 Tab 文案批量改「清单」（`openWorkbenchTab` 辅助函数统一），
   AI 种子分类预期按更准的规则更新（全自动转 4 → 6 条，理由写进测试注释），
   未放宽任何业务断言。
+
+
+---
+
+## 附录：V2.7 B10（三端展示统一，2026-11-22）
+
+- 环境：`env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY flutter test`
+- 静态分析：`flutter analyze lib test` → No issues found
+- 全量：`00:43 +588: All tests passed!`（56 个测试文件；B9 的 572 → 588，净增 16 条）
+- 新增 `test/three_end_sync_test.dart`（16 条）：正式集合口径、AI 建议隔离、
+  无日期安排三端可见与「不编造时间」、设置/清空日期的往返、
+  三端完成/编辑/拖动/删除/撤销同步、日历类型胶囊不变。
+- 本次只有一处产品代码改动：`lib/features/calendar/presentation/calendar_page.dart`
+  —— 正式区拆成「有日期（进列表与统计）」+「无日期（未安排时间区域）」两个 getter；
+  月度视图、拖动、类型胶囊、消息页、回收站、AI 接管一行未改。
+- 踩坑：日历下方列表只列**选中日**的安排，测试里拿前天/明天的种子去断言
+  「今天看得见」会假失败；胶囊文字带计数（「考试 4」），`find.text('考试')`
+  匹配不到，要按 `AppFilterChip.label` 定位。

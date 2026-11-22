@@ -483,7 +483,7 @@ B8 已补上出包，实际产物：
 | 大小 | 54,308,046 字节（51.8 MB） |
 | 版本 | `versionName 2.7.0` / `versionCode 21` |
 | 签名 | `CN=Android Debug`，APK Signature v2（内部测试，不对外） |
-| SHA-256 | `1DA1F71CF3F4120F20B987C11B702C94455BEBC3EB09558A8A0D3F9BC2E3E755` |
+| SHA-256 | `8B9411D21866573DE2A2C633BFF5446395385A4E3BD11F583AA9187ECF33A05F` |
 | 权限 | 仅 `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，**无 INTERNET / 无通知监听** |
 
 完整的核对过程（badging、权限、覆盖升级、安装）见

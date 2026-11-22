@@ -143,13 +143,34 @@ class _CalendarPageState extends State<CalendarPage>
   // 数据
   // ---------------------------------------------------------------------------
 
-  /// 正式安排（列表、统计、筛选计数都用它）。
-  List<Arrangement> get _visibleArrangements {
+  /// **有日期**的正式安排：列表与统计用它。
+  ///
+  /// `dueAt != null` 只在这里过滤——时间轴画不出没有日期的块。
+  /// 但这些安排不能因此从日历消失：它们进 [_unscheduledArrangements]，
+  /// 由页面下方的「未安排时间」区域展示。清单和概览本来就看得见它们，
+  /// 日历单方面隐藏，正是「三端不一致」最刺眼的一种。
+  List<Arrangement> get _scheduledArrangements {
     final List<Arrangement> list = _arrangements.confirmedArrangements
         .where((Arrangement a) =>
             a.dueAt != null && _visibleTypes.contains(a.arrangementType))
         .toList();
     list.sort(_compareArrangement);
+    return list;
+  }
+
+  /// **没有日期**的正式安排：日历的「未安排时间」区域。
+  ///
+  /// 刻意**不跟类型胶囊走**。胶囊是时间轴 / 当日列表的查看器；这一区存在
+  /// 的意义就是「三端都能看见它」。如果点掉「任务」就让无日期的任务消失，
+  /// 它又变成「只在清单和概览里有」——正是本次要修的那个问题。
+  ///
+  /// 排序与清单「无明确时间」组一致（按标题），三端顺序可预期。
+  List<Arrangement> get _unscheduledArrangements {
+    final List<Arrangement> list = _arrangements.confirmedArrangements
+        .where((Arrangement a) => a.dueAt == null)
+        .toList();
+    list.sort((Arrangement a, Arrangement b) =>
+        a.displayTitle.compareTo(b.displayTitle));
     return list;
   }
 
@@ -480,6 +501,7 @@ class _CalendarPageState extends State<CalendarPage>
               _listHeader(context),
               const SizedBox(height: AppSpacing.m),
               _buildList(context, palette),
+              _buildUnscheduledSection(context),
               const SizedBox(height: AppSpacing.xl),
               Center(
                 child: StatusTag(
@@ -595,7 +617,7 @@ class _CalendarPageState extends State<CalendarPage>
   }
 
   Widget _listHeader(BuildContext context) {
-    final int count = _visibleArrangements
+    final int count = _scheduledArrangements
         .where((Arrangement a) => _inListRange(a.dueAt!))
         .length;
     return SectionHeader(
@@ -635,7 +657,7 @@ class _CalendarPageState extends State<CalendarPage>
   }
 
   Widget _buildList(BuildContext context, AppPalette palette) {
-    final List<Arrangement> items = _visibleArrangements
+    final List<Arrangement> items = _scheduledArrangements
         .where((Arrangement a) => _inListRange(a.dueAt!))
         .toList();
 
@@ -651,6 +673,44 @@ class _CalendarPageState extends State<CalendarPage>
             now: now,
             onTap: () => _openDetail(items[i]),
             // 三类都能在日历上勾完成：勾完清单、概览、详情同步变。
+            onToggle: () => _arrangements.toggle(items[i].id),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// 「未安排时间」区域：正式安排里没有 `dueAt` 的那些。
+  ///
+  /// 为什么不塞进时间轴：块的位置就是它的时间，没有时间就没有位置。
+  /// 编一个 00:00 或「今天全天」是**造假**——用户会在日历上看到一条
+  /// 他从未设置过的安排，转头去清单核对，发现时间和自己记的不一样。
+  ///
+  /// 所以它单独成区，用与清单 / 概览**同一张** [ArrangementCard]：
+  /// 标题、类型标签、「未设置时间」、完成圆圈、来源行、详情入口全都一样。
+  /// 用户在这里勾完成、点进详情改日期，改完这条安排立刻离开本区、
+  /// 出现在对应日期的时间轴上——因为三端读的是同一份
+  /// [ArrangementStore.confirmedArrangements]。
+  Widget _buildUnscheduledSection(BuildContext context) {
+    final List<Arrangement> items = _unscheduledArrangements;
+    if (items.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        const SizedBox(height: AppSpacing.sectionGap),
+        SectionHeader(
+          title: '未安排时间',
+          subtitle: '共 ${items.length} 项 · 不进时间轴，设定日期后自动归位',
+        ),
+        const SizedBox(height: AppSpacing.m),
+        for (int i = 0; i < items.length; i++) ...<Widget>[
+          if (i > 0) const SizedBox(height: AppSpacing.itemGap),
+          ArrangementCard(
+            arrangement: items[i],
+            now: now,
+            onTap: () => _openDetail(items[i]),
             onToggle: () => _arrangements.toggle(items[i].id),
           ),
         ],
