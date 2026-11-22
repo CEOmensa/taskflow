@@ -49,17 +49,17 @@ void main() {
   /// 把种子里本来就逾期的那几条勾成完成，让「已逾期」组只装本用例造的数据。
   ///
   /// 不这么做，组头里的数字会被种子数据带偏，断言写成固定值就脆了。
-  void clearOverdueSeeds() {
+  Future<void> clearOverdueSeeds() async {
     for (final Arrangement a in store.confirmedArrangements.toList()) {
       if (arrangementStatusOf(a, fixedNow) == ArrangementStatus.overdue) {
-        store.toggle(a.id);
+        await store.toggle(a.id);
       }
     }
   }
 
   /// 造一条「昨天就过期了」的安排。
-  Arrangement overdueOfType(ArrangementType type, String title) {
-    return store.createArrangement(
+  Future<Arrangement> overdueOfType(ArrangementType type, String title) async {
+    return await store.createArrangement(
       type: type,
       title: title,
       dueAt: DateTime(2026, 11, 15, 9),
@@ -85,9 +85,9 @@ void main() {
       find.ancestor(of: find.text(title), matching: find.byType(ArrangementCard));
 
   testWidgets('逾期组里全是任务：组头说「已逾期」', (WidgetTester tester) async {
-    clearOverdueSeeds();
-    overdueOfType(ArrangementType.task, '逾期任务一');
-    overdueOfType(ArrangementType.task, '逾期任务二');
+    await clearOverdueSeeds();
+    await overdueOfType(ArrangementType.task, '逾期任务一');
+    await overdueOfType(ArrangementType.task, '逾期任务二');
 
     await openTasks(tester);
 
@@ -103,9 +103,9 @@ void main() {
 
   testWidgets('逾期组里全是考试与个人安排：组头说「已过期」',
       (WidgetTester tester) async {
-    clearOverdueSeeds();
-    overdueOfType(ArrangementType.exam, '过去的考试');
-    overdueOfType(ArrangementType.personal, '过去的班会');
+    await clearOverdueSeeds();
+    await overdueOfType(ArrangementType.exam, '过去的考试');
+    await overdueOfType(ArrangementType.personal, '过去的班会');
 
     await openTasks(tester);
 
@@ -124,9 +124,9 @@ void main() {
 
   testWidgets('逾期组三类混在一起：组头说「已逾期／已过期」，卡片各说各的',
       (WidgetTester tester) async {
-    clearOverdueSeeds();
-    overdueOfType(ArrangementType.task, '混排的任务');
-    overdueOfType(ArrangementType.exam, '混排的考试');
+    await clearOverdueSeeds();
+    await overdueOfType(ArrangementType.task, '混排的任务');
+    await overdueOfType(ArrangementType.exam, '混排的考试');
 
     await openTasks(tester);
 

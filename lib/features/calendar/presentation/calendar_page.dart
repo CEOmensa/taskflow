@@ -392,11 +392,10 @@ class _CalendarPageState extends State<CalendarPage>
     final String time = ClockLabel.of(newStartMinutes);
 
     if (conflict == null) {
-      if (!_store.moveEvent(event.id, newStartMinutes)) {
-        AppFeedback.message(
-          context,
-          '这一条没有具体时刻，改不了位置——到安排详情里改时间吧',
-        );
+      if (!await _saveMove(event.id, newStartMinutes)) {
+        return;
+      }
+      if (!mounted) {
         return;
       }
       AppFeedback.message(context, '已移到 $time');
@@ -415,10 +414,62 @@ class _CalendarPageState extends State<CalendarPage>
       // 取消：什么都不写。块还在原位，因为数据从来没动过。
       return;
     }
-    if (!_store.moveEvent(event.id, newStartMinutes)) {
+    if (!await _saveMove(event.id, newStartMinutes)) {
+      return;
+    }
+    if (!mounted) {
       return;
     }
     AppFeedback.message(context, '已移到 $time，与「${conflict.title}」时间重叠');
+  }
+
+  /// 勾选 / 取消勾选。**落库成功才提示**（V2.8 R1）。
+  ///
+  /// 日历上的圆环和清单上的圆环是同一个动作，说法必须一致：
+  /// 成功说「已标记完成」，被门禁拒绝说「已经不在了」，
+  /// 写库失败说「本地保存失败」——三种情况不能混成一句「操作失败」。
+  Future<void> _toggleArrangement(String id) async {
+    final Arrangement? before = ArrangementStore.instance.byId(id);
+    final bool wasCompleted = before?.isCompleted ?? false;
+    try {
+      final bool ok = await ArrangementStore.instance.toggle(id);
+      if (!mounted) {
+        return;
+      }
+      AppFeedback.message(
+        context,
+        ok
+            ? (wasCompleted ? '已恢复为待完成' : '已标记完成')
+            : '这条安排已经不在了',
+      );
+    } on LocalWriteException {
+      if (mounted) {
+        AppFeedback.writeFailed(context);
+      }
+    }
+  }
+
+  /// 落库一次拖拽结果。**返回 true 才代表真的存住了**。
+  ///
+  /// 三种「没成」要分开说：门禁拒绝（没有具体时刻）说原因，写库失败说
+  /// 「本地保存失败」——它们对用户的含义完全不同。
+  Future<bool> _saveMove(String id, int newStartMinutes) async {
+    try {
+      final bool moved = await _store.moveEvent(id, newStartMinutes);
+      if (moved || !mounted) {
+        return moved;
+      }
+      AppFeedback.message(
+        context,
+        '这一条没有具体时刻，改不了位置——到安排详情里改时间吧',
+      );
+      return false;
+    } on LocalWriteException {
+      if (mounted) {
+        AppFeedback.writeFailed(context);
+      }
+      return false;
+    }
   }
 
   /// 与**其他正式安排**的重叠检查（排除自己、排除全天）。
@@ -673,7 +724,8 @@ class _CalendarPageState extends State<CalendarPage>
             now: now,
             onTap: () => _openDetail(items[i]),
             // 三类都能在日历上勾完成：勾完清单、概览、详情同步变。
-            onToggle: () => _arrangements.toggle(items[i].id),
+            onToggle: () => _toggleArrangement(items[i].id),
+            pending: _arrangements.isWriting(items[i].id),
           ),
         ],
       ],
@@ -711,7 +763,8 @@ class _CalendarPageState extends State<CalendarPage>
             arrangement: items[i],
             now: now,
             onTap: () => _openDetail(items[i]),
-            onToggle: () => _arrangements.toggle(items[i].id),
+            onToggle: () => _toggleArrangement(items[i].id),
+            pending: _arrangements.isWriting(items[i].id),
           ),
         ],
       ],

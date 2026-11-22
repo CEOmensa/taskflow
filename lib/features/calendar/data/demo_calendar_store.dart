@@ -89,21 +89,21 @@ class DemoCalendarStore implements Listenable {
   /// 删除一条安排。
   ///
   /// 日历事件没有自己的记录：删的就是中央 Store 里那条。返回是否真的删掉。
-  bool removeOwnById(String id) => _store.removeArrangement(id);
+  Future<bool> removeOwnById(String id) => _store.removeArrangement(id);
 
   /// 把一条安排挪到当天第 [newStartMinutes] 分钟。
   ///
   /// 只服务正式安排：AI 建议要被拖动，必须先走确认流程变成正式安排
   /// （见 [ArrangementStore.confirmSuggestion]）。
-  bool moveEvent(String id, int newStartMinutes) {
+  Future<bool> moveEvent(String id, int newStartMinutes) {
     final Arrangement? target = _store.byId(id);
     if (target == null || target.isAiSuggested) {
-      return false;
+      return Future<bool>.value(false);
     }
     return _store.move(id, newStartMinutes);
   }
 
-  void resetToSeed() => _store.resetToSeed();
+  Future<void> resetToSeed() => _store.resetToSeed();
 
   @visibleForTesting
   void resetForTest() => _store.resetForTest();

@@ -106,7 +106,7 @@ void main() {
     await openProfile(tester);
 
     // 先造一条任务，确保清理真的会改动数据。
-    DemoTaskStore.instance.add(
+    await DemoTaskStore.instance.add(
       DemoTaskStore.instance.items.first.copyWith(id: 'temp-1', title: '临时任务'),
     );
     await tester.pumpAndSettle();
@@ -128,7 +128,7 @@ void main() {
   testWidgets('清理演示数据：取消则数据不变', (WidgetTester tester) async {
     await openProfile(tester);
 
-    DemoTaskStore.instance.add(
+    await DemoTaskStore.instance.add(
       DemoTaskStore.instance.items.first.copyWith(id: 'temp-2', title: '临时任务'),
     );
     await tester.pumpAndSettle();

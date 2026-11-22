@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/constants/app_strings.dart';
 import '../../../design_system/components/app_feedback.dart';
 import '../../../design_system/components/confirm_dialog.dart';
 import '../../../navigation/navigation_config.dart';
@@ -156,15 +157,23 @@ class InboxMessageActions {
     if (messageId == null) {
       return;
     }
-    final Arrangement? created = _store.convert(
-      messageId,
-      type: draftValues.type,
-      title: draftValues.title,
-      dueAt: draftValues.dueAt,
-      dueHasTime: draftValues.dueHasTime,
-      durationMinutes: draftValues.durationMinutes,
-      note: draftValues.note,
-    );
+    final Arrangement? created;
+    try {
+      created = await _store.convert(
+        messageId,
+        type: draftValues.type,
+        title: draftValues.title,
+        dueAt: draftValues.dueAt,
+        dueHasTime: draftValues.dueHasTime,
+        durationMinutes: draftValues.durationMinutes,
+        note: draftValues.note,
+      );
+    } on LocalWriteException {
+      if (context.mounted) {
+        AppFeedback.writeFailed(context);
+      }
+      return;
+    }
     if (!context.mounted) {
       return;
     }
@@ -196,7 +205,15 @@ class InboxMessageActions {
     if (messageId == null) {
       return;
     }
-    final bool ok = _store.markProcessed(messageId);
+    final bool ok;
+    try {
+      ok = await _store.markProcessed(messageId);
+    } on LocalWriteException {
+      if (context.mounted) {
+        AppFeedback.writeFailed(context);
+      }
+      return;
+    }
     if (!context.mounted) {
       return;
     }
@@ -212,7 +229,7 @@ class InboxMessageActions {
           context,
           title: '删除这条消息？',
           message: '删除后将移入回收站，保留 7 天，期间可以恢复到清单。',
-          footnote: '本地演示数据：只在当前运行会话里保留，退出应用后恢复初始状态。',
+          footnote: '删除会写入本机加密数据库；7 天内可在回收站恢复。',
           confirmLabel: '删除',
           cancelLabel: '取消',
           dangerous: true,
@@ -226,12 +243,23 @@ class InboxMessageActions {
   ///
   /// 「撤销」走 [ArrangementStore.undoRecycle]——把记录退回删除前的状态，
   /// **不是**重新插一条。重插会留下同 id 的两行，那是 B1 定的底线。
-  static void recycle(BuildContext context, Arrangement item) {
+  static Future<void> recycle(BuildContext context, Arrangement item) async {
     final String? messageId = item.messageId;
     if (messageId == null) {
       return;
     }
-    final bool moved = _store.moveToRecycle(messageId);
+    final bool moved;
+    try {
+      moved = await _store.moveToRecycle(messageId);
+    } on LocalWriteException {
+      if (context.mounted) {
+        AppFeedback.writeFailed(context);
+      }
+      return;
+    }
+    if (!context.mounted) {
+      return;
+    }
     if (!moved) {
       AppFeedback.message(context, '删除失败，消息未改变');
       return;
@@ -243,18 +271,31 @@ class InboxMessageActions {
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
-        content: const Text('已移入回收站，7 天后自动清除（演示数据）'),
+        // 「已移入回收站」是**提交成功之后**说的。
+        content: const Text('已移入回收站，7 天后自动清除'),
         duration: const Duration(seconds: 4),
         // 带 action 的 SnackBar 默认永不自动消失，这里显式关掉。
         persist: false,
         action: SnackBarAction(
           label: '撤销',
-          onPressed: () {
-            _store.undoRecycle(messageId);
-          },
+          onPressed: () => _undoRecycle(messenger, messageId),
         ),
       ),
     );
+  }
+
+  /// 撤销删除。写失败就在提示条位置说明「没生效」。
+  static Future<void> _undoRecycle(
+    ScaffoldMessengerState messenger,
+    String messageId,
+  ) async {
+    try {
+      await _store.undoRecycle(messageId);
+    } on LocalWriteException {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text(AppStrings.writeFailed)));
+    }
   }
 
   /// 确认 + 删除（详情面板里那条路径）。

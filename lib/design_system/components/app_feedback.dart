@@ -18,6 +18,11 @@ class AppFeedback {
   static void demoOnly(BuildContext context) =>
       message(context, AppStrings.demoOnly);
 
+  /// 本地写库失败。**只在真的没写进去时调用**——这是 R1 修复后的硬约束：
+  /// 「失败提示」和「成功反馈」互斥，不允许同时出现。
+  static void writeFailed(BuildContext context) =>
+      message(context, AppStrings.writeFailed);
+
   static void message(BuildContext context, String text) {
     final ScaffoldMessengerState? messenger =
         ScaffoldMessenger.maybeOf(context);

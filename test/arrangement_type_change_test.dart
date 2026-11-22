@@ -52,9 +52,9 @@ void main() {
   bool inTaskProjection(String recordId) =>
       DemoTaskStore.instance.items.any((TaskItem t) => t.id == recordId);
 
-  test('任务 → 考试：离开任务投影、进入日历，来源与原文一个字不丢', () {
+  test('任务 → 考试：离开任务投影、进入日历，来源与原文一个字不丢', () async {
     // 用消息派生的任务：这样才能同时验证 messageId / 来源 / 原文都不变。
-    final Arrangement? converted = store.convert(
+    final Arrangement? converted = await store.convert(
       'msg-002',
       type: ArrangementType.task,
       title: '本来记成作业',
@@ -72,9 +72,9 @@ void main() {
     expect(eventOf(converted.id)?.type, ArrangementType.task);
 
     // 顺手先勾成完成，验证改类型不会把完成态洗掉。
-    expect(store.toggle(converted.id), isTrue);
+    expect(await store.toggle(converted.id), isTrue);
 
-    final bool ok = store.updateArrangement(
+    final bool ok = await store.updateArrangement(
       converted.id,
       type: ArrangementType.exam,
       title: '其实是考试',
@@ -117,8 +117,8 @@ void main() {
     expect(store.byMessageId(messageId)!.id, converted.id);
   });
 
-  test('考试 → 任务：进入任务投影并按任务规则显示', () {
-    final Arrangement exam = store.createArrangement(
+  test('考试 → 任务：进入任务投影并按任务规则显示', () async {
+    final Arrangement exam = await store.createArrangement(
       type: ArrangementType.exam,
       title: '记错成考试的作业',
       dueAt: DateTime(2026, 11, 16, 18),
@@ -128,7 +128,7 @@ void main() {
     expect(eventOf(exam.id)?.type, ArrangementType.exam);
 
     expect(
-      store.updateArrangement(
+      await store.updateArrangement(
         exam.id,
         type: ArrangementType.task,
         title: '记错成考试的作业',
@@ -160,8 +160,8 @@ void main() {
     expect(event.endLabel, '18:00');
   });
 
-  test('个人安排 → 任务 → 个人安排：往返不产生第二条记录', () {
-    final Arrangement personal = store.createArrangement(
+  test('个人安排 → 任务 → 个人安排：往返不产生第二条记录', () async {
+    final Arrangement personal = await store.createArrangement(
       type: ArrangementType.personal,
       title: '来回改的安排',
       dueAt: DateTime(2026, 11, 16, 20),
@@ -175,7 +175,7 @@ void main() {
       ArrangementType.personal,
     ]) {
       expect(
-        store.updateArrangement(
+        await store.updateArrangement(
           personal.id,
           type: type,
           title: '来回改的安排',
@@ -200,8 +200,8 @@ void main() {
     expect(store.byMessageId('msg-002')?.id, isNot(personal.id));
   });
 
-  test('改成考试后立刻被正式清单收录，不需要重建', () {
-    final Arrangement task = store.createArrangement(
+  test('改成考试后立刻被正式清单收录，不需要重建', () async {
+    final Arrangement task = await store.createArrangement(
       type: ArrangementType.task,
       title: '要变成考试的安排',
       dueAt: DateTime(2026, 11, 16, 19),
@@ -209,7 +209,7 @@ void main() {
     expect(store.confirmedArrangements.map((Arrangement a) => a.id),
         contains(task.id));
 
-    store.updateArrangement(
+    await store.updateArrangement(
       task.id,
       type: ArrangementType.exam,
       title: '要变成考试的安排',

@@ -28,6 +28,9 @@ import '../../../tasks/presentation/arrangement_presentation.dart';
 /// 变成了「你认下的一条」。要改类型在详情页里改。
 ///
 /// 批量接管（一次确认一堆建议、自动排期）是 B7 的事，这里只做单条确认。
+///
+/// 按钮自己带「提交中」状态：确认一次要落库，落库期间禁点、显示转圈，
+/// **只有写成功了才关面板并说「已加入清单」**（V2.8 R1）。
 Future<void> showAiSuggestionSheet(
   BuildContext context, {
   required CalendarEvent event,
@@ -88,19 +91,7 @@ Future<void> showAiSuggestionSheet(
             ),
             const SizedBox(width: AppSpacing.m),
             Expanded(
-              child: FilledButton.icon(
-                onPressed: () {
-                  final bool ok =
-                      ArrangementStore.instance.confirmSuggestion(arrangement.id);
-                  Navigator.of(context).maybePop();
-                  AppFeedback.message(
-                    context,
-                    ok ? '已加入清单，概览和日历同步更新' : '这条建议已经不在了',
-                  );
-                },
-                icon: const Icon(Icons.check_rounded, size: 17),
-                label: const Text('确认加入'),
-              ),
+              child: _ConfirmSuggestionButton(arrangement: arrangement),
             ),
           ],
         ),
@@ -138,4 +129,69 @@ Widget _detailRow(
       ],
     ),
   );
+}
+
+/// 「确认加入」按钮。
+///
+/// 为什么单独抽成一个 StatefulWidget：面板本体是无状态的，而这里需要一个
+/// 「正在提交」的开关来禁点 + 转圈。状态留在按钮里，面板的其余部分不用改。
+class _ConfirmSuggestionButton extends StatefulWidget {
+  const _ConfirmSuggestionButton({required this.arrangement});
+
+  final Arrangement arrangement;
+
+  @override
+  State<_ConfirmSuggestionButton> createState() =>
+      _ConfirmSuggestionButtonState();
+}
+
+class _ConfirmSuggestionButtonState extends State<_ConfirmSuggestionButton> {
+  bool _saving = false;
+
+  Future<void> _confirm() async {
+    if (_saving) {
+      return;
+    }
+    setState(() => _saving = true);
+    final ScaffoldMessengerState? messenger =
+        ScaffoldMessenger.maybeOf(context);
+    final bool ok;
+    try {
+      ok = await ArrangementStore.instance
+          .confirmSuggestion(widget.arrangement.id);
+    } on LocalWriteException {
+      if (!mounted) {
+        return;
+      }
+      // 失败：面板**不关**，用户可以看清「没生效」再点一次。
+      setState(() => _saving = false);
+      AppFeedback.writeFailed(context);
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+    Navigator.of(context).maybePop();
+    messenger
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(ok ? '已加入清单，概览和日历同步更新' : '这条建议已经不在了'),
+        duration: const Duration(seconds: 2),
+      ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton.icon(
+      onPressed: _saving ? null : _confirm,
+      icon: _saving
+          ? const SizedBox(
+              width: 17,
+              height: 17,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.check_rounded, size: 17),
+      label: Text(_saving ? '正在保存…' : '确认加入'),
+    );
+  }
 }

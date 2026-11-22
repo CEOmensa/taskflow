@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_strings.dart';
+import '../../../shared/data/write_failure.dart';
 import '../../../core/utils/app_clock.dart';
 import '../../../design_system/colors.dart';
 import '../../../design_system/components/app_buttons.dart';
@@ -62,7 +63,7 @@ class _ImportMessagePageState extends State<ImportMessagePage> {
     return content;
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) {
       AppFeedback.message(context, AppStrings.formRequired);
       return;
@@ -89,7 +90,19 @@ class _ImportMessagePageState extends State<ImportMessagePage> {
     );
 
     final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
-    final bool added = DemoInboxStore.instance.addMessage(message);
+    final bool added;
+    try {
+      added = await DemoInboxStore.instance.addMessage(message);
+    } on LocalWriteException {
+      // 导入失败：留在本页，用户填的内容一个字都没丢，可以直接重试。
+      messenger?.showSnackBar(
+        const SnackBar(
+          content: Text(AppStrings.writeFailed),
+          duration: Duration(seconds: 4),
+        ),
+      );
+      return;
+    }
     if (!added) {
       messenger?.showSnackBar(
         const SnackBar(content: Text('导入失败：这条消息已经存在'), duration: Duration(seconds: 2)),
@@ -98,7 +111,7 @@ class _ImportMessagePageState extends State<ImportMessagePage> {
     }
     final ({int drafted, int converted})? result =
         AiTakeoverStore.instance.enabled
-            ? AiTakeoverStore.instance.runPending()
+            ? await AiTakeoverStore.instance.runPending()
             : null;
     Navigator.of(context).pop();
     messenger?.hideCurrentSnackBar();

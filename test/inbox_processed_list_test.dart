@@ -66,7 +66,7 @@ void main() {
 
   testWidgets('二级列表：三种形态各自的标签一清二楚', (WidgetTester tester) async {
     // 造一条 processed · active：把高数作业转成清单
-    ArrangementStore.instance.convert(
+    await ArrangementStore.instance.convert(
       'msg-002',
       type: ArrangementType.task,
       title: '高数作业要交',
@@ -88,7 +88,7 @@ void main() {
 
   testWidgets('有关联安排：点进详情能打开对应的清单详情',
       (WidgetTester tester) async {
-    ArrangementStore.instance.convert(
+    await ArrangementStore.instance.convert(
       'msg-002',
       type: ArrangementType.task,
       title: '高数作业要交',

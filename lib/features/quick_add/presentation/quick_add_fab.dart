@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../core/utils/app_clock.dart';
 import '../../../design_system/colors.dart';
 import '../../../design_system/spacing.dart';
+import '../../../core/constants/app_strings.dart';
 import '../../../shared/data/arrangement_store.dart';
 import '../../../shared/models/arrangement.dart';
 import '../../../shared/models/task_item.dart';
@@ -120,7 +121,7 @@ Future<bool> openQuickAdd(
     SnackBar(
       content: Text(
         result.kind == QuickAddKind.task
-            ? '已添加任务「${result.title}」· 退出后不保存'
+            ? '已添加任务「${result.title}」· 已保存到本机'
             : '已加入日历「${result.title}」（${result.kind.label}）',
       ),
       duration: const Duration(seconds: 4),
@@ -188,7 +189,23 @@ Future<bool> openEditTask(BuildContext context, TaskItem task) async {
     origin: current.origin,
   );
 
-  if (!DemoTaskStore.instance.update(updated)) {
+  final bool savedTask;
+  try {
+    savedTask = await DemoTaskStore.instance.update(updated);
+  } on LocalWriteException {
+    if (context.mounted) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(AppStrings.writeFailed),
+            duration: Duration(seconds: 4),
+          ),
+        );
+    }
+    return false;
+  }
+  if (!savedTask) {
     // 面板停留期间这条任务被别处删掉了：不静默失败，也不假装保存成功。
     if (context.mounted) {
       ScaffoldMessenger.maybeOf(context)
@@ -207,7 +224,7 @@ Future<bool> openEditTask(BuildContext context, TaskItem task) async {
   messenger.hideCurrentSnackBar();
   messenger.showSnackBar(
     SnackBar(
-      content: Text('已保存「${updated.title}」· 退出应用后不保存'),
+      content: Text('已保存「${updated.title}」到本机'),
       duration: const Duration(seconds: 4),
       persist: false,
       action: SnackBarAction(
@@ -254,15 +271,30 @@ Future<bool> openEditArrangement(
     return false;
   }
 
-  final bool saved = ArrangementStore.instance.updateArrangement(
-    current.id,
-    type: _typeOf(result.kind),
-    title: result.title,
-    dueAt: result.dueAt,
-    dueHasTime: result.dueAt == null ? true : result.dueHasTime,
-    durationMinutes: result.durationMinutes,
-    note: result.note,
-  );
+  final bool saved;
+  try {
+    saved = await ArrangementStore.instance.updateArrangement(
+      current.id,
+      type: _typeOf(result.kind),
+      title: result.title,
+      dueAt: result.dueAt,
+      dueHasTime: result.dueAt == null ? true : result.dueHasTime,
+      durationMinutes: result.durationMinutes,
+      note: result.note,
+    );
+  } on LocalWriteException {
+    if (context.mounted) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(AppStrings.writeFailed),
+            duration: Duration(seconds: 4),
+          ),
+        );
+    }
+    return false;
+  }
   if (!saved) {
     if (context.mounted) {
       ScaffoldMessenger.maybeOf(context)
@@ -285,7 +317,7 @@ Future<bool> openEditArrangement(
   messenger.hideCurrentSnackBar();
   messenger.showSnackBar(
     SnackBar(
-      content: Text('已保存「${result.title}」· 退出应用后不保存'),
+      content: Text('已保存「${result.title}」到本机'),
       duration: const Duration(seconds: 4),
       // 带 action 的 SnackBar 默认 persist = true，不写这行会一直挂着。
       persist: false,

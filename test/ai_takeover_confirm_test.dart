@@ -101,8 +101,8 @@ void main() {
   }
 
   group('草稿不改变任何正式数据', () {
-    test('生成草稿但不改变消息状态', () {
-      AiTakeoverStore.instance.enable(); // 默认就是「先确认」
+    test('生成草稿但不改变消息状态', () async {
+      await AiTakeoverStore.instance.enable(); // 默认就是「先确认」
 
       expect(AiTakeoverStore.instance.enabled, isTrue);
       expect(AiTakeoverStore.instance.mode, AiTakeoverMode.confirm);
@@ -119,8 +119,8 @@ void main() {
           MessageState.processed);
     });
 
-    test('草稿不进入清单', () {
-      AiTakeoverStore.instance.enable();
+    test('草稿不进入清单', () async {
+      await AiTakeoverStore.instance.enable();
 
       expect(DemoTaskStore.instance.byId('msg-002'), isNull);
       expect(
@@ -133,7 +133,7 @@ void main() {
     });
 
     testWidgets('草稿不进入概览', (WidgetTester tester) async {
-      AiTakeoverStore.instance.enable();
+      await AiTakeoverStore.instance.enable();
       await tester.pumpWidget(const TaskFlowApp());
       await tester.pumpAndSettle();
 
@@ -151,8 +151,8 @@ void main() {
       );
     });
 
-    test('草稿不进入日历正式区，也不是虚线建议块', () {
-      AiTakeoverStore.instance.enable();
+    test('草稿不进入日历正式区，也不是虚线建议块', () async {
+      await AiTakeoverStore.instance.enable();
 
       expect(DemoCalendarStore.instance.confirmedEvents
           .any((CalendarEvent e) => e.id == 'msg-010'), isFalse);
@@ -163,7 +163,7 @@ void main() {
 
   group('详情里的草稿', () {
     testWidgets('打开消息详情能看到 AI 草稿与依据', (WidgetTester tester) async {
-      AiTakeoverStore.instance.enable();
+      await AiTakeoverStore.instance.enable();
       await openInbox(tester);
 
       await openDetail(tester, homeworkSummary);
@@ -181,7 +181,7 @@ void main() {
 
     testWidgets('用户可以修改三类标签，确认后按新类型落库',
         (WidgetTester tester) async {
-      AiTakeoverStore.instance.enable();
+      await AiTakeoverStore.instance.enable();
       await openInbox(tester);
 
       await openDetail(tester, homeworkSummary);
@@ -206,7 +206,7 @@ void main() {
     });
 
     testWidgets('用户可以修改时间、耗时和备注', (WidgetTester tester) async {
-      AiTakeoverStore.instance.enable();
+      await AiTakeoverStore.instance.enable();
       await openInbox(tester);
 
       await openDetail(tester, homeworkSummary);
@@ -238,7 +238,7 @@ void main() {
     });
 
     testWidgets('取消草稿后消息仍为待处理', (WidgetTester tester) async {
-      AiTakeoverStore.instance.enable();
+      await AiTakeoverStore.instance.enable();
       await openInbox(tester);
 
       await openDetail(tester, homeworkSummary);
@@ -256,11 +256,11 @@ void main() {
   });
 
   group('确认之后', () {
-    test('变成 processed + active', () {
-      AiTakeoverStore.instance.enable();
+    test('变成 processed + active', () async {
+      await AiTakeoverStore.instance.enable();
       final AiDraft draft = AiTakeoverStore.instance.draftOf('msg-006')!;
 
-      final Arrangement? created = ArrangementStore.instance.convert(
+      final Arrangement? created = await ArrangementStore.instance.convert(
         'msg-006',
         type: draft.type!,
         title: draft.title,
@@ -276,10 +276,10 @@ void main() {
       expect(ArrangementStore.instance.pendingMessageCount, 7);
     });
 
-    test('四端同步：消息 / 清单 / 概览 / 日历', () {
-      AiTakeoverStore.instance.enable();
+    test('四端同步：消息 / 清单 / 概览 / 日历', () async {
+      await AiTakeoverStore.instance.enable();
       final AiDraft draft = AiTakeoverStore.instance.draftOf('msg-010')!;
-      ArrangementStore.instance.convert(
+      await ArrangementStore.instance.convert(
         'msg-010',
         type: draft.type!,
         title: draft.title,
@@ -311,8 +311,8 @@ void main() {
       expect(ArrangementStore.instance.byMessageId('msg-010')!.id, 'msg-010');
     });
 
-    test('同一消息只有一份草稿', () {
-      AiTakeoverStore.instance.enable();
+    test('同一消息只有一份草稿', () async {
+      await AiTakeoverStore.instance.enable();
       final Arrangement message =
           ArrangementStore.instance.byMessageId('msg-002')!;
 
@@ -323,13 +323,13 @@ void main() {
       expect(AiTakeoverStore.instance.draftCount, 8);
 
       // 再跑两遍批量处理，仍然只有 8 份（按 messageId 索引，天然去重）
-      AiTakeoverStore.instance.runPending();
-      AiTakeoverStore.instance.runPending();
+      await AiTakeoverStore.instance.runPending();
+      await AiTakeoverStore.instance.runPending();
       expect(AiTakeoverStore.instance.draftCount, 8);
     });
 
-    test('草稿不新增消息状态：三态之外没有第四态', () {
-      AiTakeoverStore.instance.enable();
+    test('草稿不新增消息状态：三态之外没有第四态', () async {
+      await AiTakeoverStore.instance.enable();
       // MessageState 只有 pending / processed / recycle
       expect(MessageState.values.length, 3);
       for (final Arrangement message in ArrangementStore.instance.messages) {

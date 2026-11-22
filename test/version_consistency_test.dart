@@ -15,7 +15,7 @@ import 'package:taskflow/features/profile/presentation/settings_pages.dart';
 ///    一个课程模块；但日历分类已经收敛成考试与任务两类，课程不建管理。文案
 ///    必须跟着口径走，别再给用户留一个不存在的期待。
 void main() {
-  test('AppConfig 的版本号与 pubspec.yaml 一致', () {
+  test('AppConfig 的版本号与 pubspec.yaml 一致', () async {
     final String pubspec = File('pubspec.yaml').readAsStringSync();
     final RegExpMatch? match = RegExp(
       r'^version:\s*(\d+\.\d+\.\d+)\+(\d+)',

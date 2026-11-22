@@ -93,6 +93,7 @@ class ArrangementCompletionMotion<G> extends ChangeNotifier {
     required this.vsync,
     required this.store,
     required this.onFeedback,
+    this.onStorageError,
   });
 
   final TickerProvider vsync;
@@ -101,9 +102,17 @@ class ArrangementCompletionMotion<G> extends ChangeNotifier {
   /// 提示条回调：文案 + 撤销动作（null 表示不需要撤销）。
   final CompletionFeedback onFeedback;
 
+  /// 本地保存失败时的回调（页面负责弹「本地保存失败」）。
+  ///
+  /// 为 null 时至少会在调试日志里留下痕迹；**不会**假装成功。
+  final VoidCallback? onStorageError;
+
   final Map<String, CompletionGhost<G>> _ghosts = <String, CompletionGhost<G>>{};
   final Map<String, AnimationController> _entering =
       <String, AnimationController>{};
+
+  /// 正在提交中的 id（同一张卡片不接受第二次点击）。
+  final Set<String> _inFlight = <String>{};
 
   /// 正在原地停留的卡片（key = 安排 id），供页面插回原分组。
   Map<String, CompletionGhost<G>> get ghosts =>
@@ -120,27 +129,56 @@ class ArrangementCompletionMotion<G> extends ChangeNotifier {
   ///
   /// [reduceMotion] 为 true（系统开了「减少动画」）时跳过位移动效，
   /// 但完成状态与文字反馈一样不少——无障碍不是「功能打折」。
-  void toggle(
+  ///
+  /// ## 时序（V2.8 R1 修复后，不能调换）
+  ///
+  /// ```
+  /// 点击 → 卡片显示「处理中」→ await 落库
+  ///      → 成功：停留动效 + 「已标记完成」
+  ///      → 失败：卡片回原样 + 「本地保存失败」（不播动画、不说成功）
+  /// ```
+  ///
+  /// 修复前是「先播动画、先提示完成，再排队写库」，进程被杀时界面在说假话。
+  Future<void> toggle(
     Arrangement arrangement, {
     required G group,
     required int index,
     required String? nextId,
     required bool reduceMotion,
-  }) {
+  }) async {
+    if (_inFlight.contains(arrangement.id)) {
+      return;
+    }
     final CompletionGhost<G>? held = _ghosts[arrangement.id];
     if (held != null) {
       // 停留期内再点一次 = 反悔，等同撤销；收起动画已经开始就忽略，
       // 避免半张卡片突然弹回来。
       if (held.timer != null) {
-        _cancelHeld(arrangement.id, revert: true);
+        await _cancelHeld(arrangement.id, revert: true);
       }
       return;
     }
 
     final bool toCompleted = !arrangement.isCompleted;
 
+    _inFlight.add(arrangement.id);
+    final bool ok;
+    try {
+      ok = await store.toggle(arrangement.id);
+    } on LocalWriteException {
+      onStorageError?.call();
+      return;
+    } finally {
+      _inFlight.remove(arrangement.id);
+    }
+
+    if (!ok) {
+      // 这期间被别处删掉了：不播完成动画，也不说「已完成」。
+      onFeedback('这条安排已经不在了', null);
+      return;
+    }
+
     if (reduceMotion) {
-      store.toggle(arrangement.id);
       onFeedback(
         toCompleted ? '已标记完成' : '已恢复为待完成',
         () => undo(arrangement),
@@ -163,7 +201,6 @@ class ArrangementCompletionMotion<G> extends ChangeNotifier {
 
     _ghosts[arrangement.id] = entry;
     notifyListeners();
-    store.toggle(arrangement.id);
     onFeedback(
       toCompleted ? '已标记完成' : '已恢复为待完成',
       () => undo(arrangement),
@@ -204,12 +241,23 @@ class ArrangementCompletionMotion<G> extends ChangeNotifier {
   ///
   /// 两条路径都只翻 `isCompleted`，不碰类型、来源、原文、日期与耗时——
   /// 撤销「完成」不该顺手改掉别的东西。
-  void undo(Arrangement arrangement) {
+  ///
+  /// 撤销同样要落库：提示语只在提交成功后出现。
+  Future<void> undo(Arrangement arrangement) async {
     if (_ghosts.containsKey(arrangement.id)) {
-      _cancelHeld(arrangement.id, revert: true);
+      await _cancelHeld(arrangement.id, revert: true);
       return;
     }
-    store.toggle(arrangement.id);
+    try {
+      final bool ok = await store.toggle(arrangement.id);
+      if (!ok) {
+        onFeedback('这条安排已经不在了', null);
+        return;
+      }
+    } on LocalWriteException {
+      onStorageError?.call();
+      return;
+    }
     onFeedback('已撤销 · 回到原来的分组', null);
   }
 
@@ -298,7 +346,9 @@ class ArrangementCompletionMotion<G> extends ChangeNotifier {
   }
 
   /// 取消一张停留卡片。[revert] 为 true 时同时把完成状态翻回去。
-  void _cancelHeld(String id, {required bool revert}) {
+  ///
+  /// 翻回去同样要落库：只有提交成功才说「已恢复为待完成」。
+  Future<void> _cancelHeld(String id, {required bool revert}) async {
     final CompletionGhost<G>? entry = _ghosts.remove(id);
     if (entry == null) {
       return;
@@ -306,10 +356,20 @@ class ArrangementCompletionMotion<G> extends ChangeNotifier {
     entry.timer?.cancel();
     notifyListeners();
     _disposeAfterFrame(entry.collapse);
-    if (revert) {
-      store.toggle(id);
-      onFeedback('已恢复为待完成', null);
+    if (!revert) {
+      return;
     }
+    try {
+      final bool ok = await store.toggle(id);
+      if (!ok) {
+        onFeedback('这条安排已经不在了', null);
+        return;
+      }
+    } on LocalWriteException {
+      onStorageError?.call();
+      return;
+    }
+    onFeedback('已恢复为待完成', null);
   }
 
   /// 控制器可能还被树上的 [SizeTransition] 引用着，等这一帧画完再释放。
@@ -324,6 +384,7 @@ class ArrangementCompletionMotion<G> extends ChangeNotifier {
       entry.collapse.dispose();
     }
     _ghosts.clear();
+    _inFlight.clear();
     for (final AnimationController controller in _entering.values) {
       controller.dispose();
     }

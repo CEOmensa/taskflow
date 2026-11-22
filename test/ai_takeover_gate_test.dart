@@ -38,16 +38,16 @@ void main() {
   });
 
   group('数据门禁', () {
-    test('已有 active 安排：不覆盖标题 / 类型 / 时间 / 耗时', () {
-      final Arrangement first = store.convert(
+    test('已有 active 安排：不覆盖标题 / 类型 / 时间 / 耗时', () async {
+      final Arrangement first = (await store.convert(
         'msg-002',
         type: ArrangementType.task,
         title: '用户确认过的标题',
         dueAt: DateTime(2026, 11, 22, 20),
         durationMinutes: 45,
-      )!;
+      ))!;
 
-      final Arrangement? second = store.convert(
+      final Arrangement? second = await store.convert(
         'msg-002',
         type: ArrangementType.exam,
         title: 'AI 想改写成的标题',
@@ -68,13 +68,13 @@ void main() {
       );
     });
 
-    test('processed + deleted 不能直接转换', () {
+    test('processed + deleted 不能直接转换', () async {
       // 种子里 msg-003「已转化但任务不存在」正是这一档。
       final Arrangement before = store.byMessageId('msg-003')!;
       expect(before.messageState, MessageState.processed);
       expect(before.arrangementState, ArrangementState.deleted);
 
-      final Arrangement? created = store.convert(
+      final Arrangement? created = await store.convert(
         'msg-003',
         type: ArrangementType.task,
         title: '复活它',
@@ -86,15 +86,15 @@ void main() {
       expect(store.byMessageId('msg-003')!.arrangementTitle, isNull);
     });
 
-    test('recycle + active 不能直接转换', () {
-      store.convert(
+    test('recycle + active 不能直接转换', () async {
+      await store.convert(
         'msg-002',
         type: ArrangementType.task,
         title: '高数作业',
       );
-      store.moveToRecycle('msg-002');
+      await store.moveToRecycle('msg-002');
 
-      final Arrangement? created = store.convert(
+      final Arrangement? created = await store.convert(
         'msg-002',
         type: ArrangementType.task,
         title: '再转一次',
@@ -108,14 +108,14 @@ void main() {
       expect(now.arrangementTitle, '高数作业');
     });
 
-    test('recycle + deleted 不能直接转换', () {
-      store.moveToRecycle('msg-003');
+    test('recycle + deleted 不能直接转换', () async {
+      await store.moveToRecycle('msg-003');
       final Arrangement before = store.byMessageId('msg-003')!;
       expect(before.messageState, MessageState.recycle);
       expect(before.arrangementState, ArrangementState.deleted);
 
       expect(
-        store.convert(
+        await store.convert(
           'msg-003',
           type: ArrangementType.task,
           title: '复活它',
@@ -124,14 +124,14 @@ void main() {
       );
     });
 
-    test('processed + none 不能直接转换', () {
-      expect(store.markProcessed('msg-002'), isTrue);
+    test('processed + none 不能直接转换', () async {
+      expect(await store.markProcessed('msg-002'), isTrue);
       final Arrangement before = store.byMessageId('msg-002')!;
       expect(before.messageState, MessageState.processed);
       expect(before.arrangementState, ArrangementState.none);
 
       expect(
-        store.convert(
+        await store.convert(
           'msg-002',
           type: ArrangementType.task,
           title: '迟到的转化',
@@ -142,8 +142,8 @@ void main() {
           ArrangementState.none);
     });
 
-    test('手动安排不会进入消息域，也不会被 AI 拿去当消息', () {
-      final Arrangement manual = store.createArrangement(
+    test('手动安排不会进入消息域，也不会被 AI 拿去当消息', () async {
+      final Arrangement manual = await store.createArrangement(
         type: ArrangementType.task,
         title: '我自己加的复习计划',
         dueAt: DateTime(2026, 11, 23, 19),
@@ -159,17 +159,17 @@ void main() {
           isFalse);
 
       // AI 开启后也不会给它生成草稿：草稿只挂在待处理消息上。
-      AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
+      await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
       expect(AiTakeoverStore.instance.draftOf(manual.id), isNull);
     });
 
-    test('回收站里的消息不会被 AI 自动处理', () {
-      store.moveToRecycle('msg-002');
+    test('回收站里的消息不会被 AI 自动处理', () async {
+      await store.moveToRecycle('msg-002');
       final Arrangement? before = store.byMessageId('msg-002');
       expect(before!.messageState, MessageState.recycle);
 
       final ({int drafted, int converted}) result =
-          AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
+          await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
 
       // msg-002 本来是高置信度的「作业」，但它在回收站：一个字都不能动。
       expect(result.converted, 5, reason: '本该转 6 条，回收站那条要跳过');

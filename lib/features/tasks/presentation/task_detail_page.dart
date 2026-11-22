@@ -13,6 +13,7 @@ import '../../../design_system/components/status_tag.dart';
 import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
 import '../../../navigation/navigation_config.dart';
+import '../../../shared/data/arrangement_store.dart';
 import '../../../shared/models/task_item.dart';
 import '../../quick_add/presentation/quick_add_fab.dart';
 import '../data/demo_task_store.dart';
@@ -81,8 +82,22 @@ class _TaskDetailPageState extends State<TaskDetailPage>
     }
     // SnackBar 由 MaterialApp 级的 ScaffoldMessenger 接管，
     // 先拿到引用再 pop，回到列表页后提示条仍在。
+    final int index;
+    try {
+      index = await DemoTaskStore.instance.removeById(task.id);
+    } on LocalWriteException {
+      // 没删掉就不关页面：留在原处说明「没生效」，用户可以直接重试。
+      if (mounted) {
+        AppFeedback.writeFailed(context);
+      }
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+    // SnackBar 由 MaterialApp 级的 ScaffoldMessenger 接管，
+    // 先拿到引用再 pop，回到列表页后提示条仍在。
     final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
-    final int index = _store.removeById(task.id);
     Navigator.of(context).pop();
     if (index < 0) {
       return;
@@ -93,12 +108,52 @@ class _TaskDetailPageState extends State<TaskDetailPage>
         SnackBar(
           content: Text('已删除「${task.title}」'),
           duration: const Duration(seconds: 4),
+          persist: false,
           action: SnackBarAction(
             label: '撤销',
-            onPressed: () => _store.restore(index, task),
+            // 撤销同样要落库；失败就说没生效，不假装救回来了。
+            onPressed: () => _undoDelete(messenger, index, task),
           ),
         ),
       );
+  }
+
+  /// 勾选 / 取消勾选。**落库成功才提示**。
+  Future<void> _toggleCompletion(TaskItem task) async {
+    final bool wasCompleted = task.isCompleted;
+    try {
+      final bool ok = await _store.toggle(task.id);
+      if (!mounted) {
+        return;
+      }
+      if (!ok) {
+        AppFeedback.message(context, '这条任务已经不在了');
+        return;
+      }
+      AppFeedback.message(
+        context,
+        wasCompleted ? '已恢复为待完成' : '已标记完成',
+      );
+    } on LocalWriteException {
+      if (mounted) {
+        AppFeedback.writeFailed(context);
+      }
+    }
+  }
+
+  /// 撤销删除：写失败时在提示条位置说明「没生效」。
+  Future<void> _undoDelete(
+    ScaffoldMessengerState messenger,
+    int index,
+    TaskItem task,
+  ) async {
+    try {
+      await DemoTaskStore.instance.restore(index, task);
+    } on LocalWriteException {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text(AppStrings.writeFailed)));
+    }
   }
 
   @override
@@ -227,13 +282,7 @@ class _TaskDetailPageState extends State<TaskDetailPage>
             icon: task.isCompleted
                 ? Icons.undo_rounded
                 : Icons.check_circle_outline_rounded,
-            onPressed: () {
-              _store.toggle(task.id);
-              AppFeedback.message(
-                context,
-                task.isCompleted ? '已恢复为待完成' : '已标记完成 · 演示数据不保存',
-              );
-            },
+            onPressed: () => _toggleCompletion(task),
           ),
           const SizedBox(height: AppSpacing.m),
           SecondaryButton(

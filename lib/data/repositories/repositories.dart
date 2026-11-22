@@ -29,6 +29,13 @@ abstract class DataTransaction {
 
   Future<void> deleteArrangement(String id);
 
+  /// 按给定顺序重写 `sort_index`（结构性变更：插入到最前、删除、撤销删除）。
+  ///
+  /// **必须能在事务里调用**：一次「新建 + 打日志 + 重排」要一起成功或一起失败。
+  /// 早先重排走的是仓储的 [ArrangementRepository.reorder]（自己开事务），
+  /// 于是「记录写进去了、顺序没写进去」这种半截状态在结构上是可能的。
+  Future<void> reorder(List<String> idsInOrder);
+
   Future<void> saveAttachment(AttachmentRecord record);
 
   Future<void> deleteAttachment(String id);

@@ -35,13 +35,13 @@ void main() {
     AppTicker.instance.resetForTest();
   });
 
-  Arrangement convertMsg(String messageId, {String title = '转化出来的安排'}) {
-    return store.convert(
+  Future<Arrangement> convertMsg(String messageId, {String title = '转化出来的安排'}) async {
+    return (await store.convert(
       messageId,
       type: ArrangementType.task,
       title: title,
       dueAt: DateTime(2026, 11, 16, 18),
-    )!;
+    ))!;
   }
 
   void expectSingleRecord(String messageId) {
@@ -53,9 +53,9 @@ void main() {
   }
 
   group('数据层门禁', () {
-    test('已有 active 安排：再次转换返回原记录，不覆盖任何字段', () {
-      final Arrangement first = convertMsg('msg-007', title: '第一次的名称');
-      final Arrangement again = convertMsg('msg-007', title: '第二次的名称');
+    test('已有 active 安排：再次转换返回原记录，不覆盖任何字段', () async {
+      final Arrangement first = await convertMsg('msg-007', title: '第一次的名称');
+      final Arrangement again = await convertMsg('msg-007', title: '第二次的名称');
 
       expect(again.id, first.id);
       expect(again.arrangementTitle, '第一次的名称', reason: '不能覆盖用户确认过的字段');
@@ -70,9 +70,9 @@ void main() {
       );
     });
 
-    test('已有 active 安排：旧入口 addTask(messageId:) 同样不新建、不覆盖', () {
-      convertMsg('msg-007', title: '原安排');
-      final TaskItem? viaLegacy = store.addTask(
+    test('已有 active 安排：旧入口 addTask(messageId:) 同样不新建、不覆盖', () async {
+      await convertMsg('msg-007', title: '原安排');
+      final TaskItem? viaLegacy = await store.addTask(
         TaskItem(
           id: 'draft-x',
           title: '绕过 convert 的草稿',
@@ -86,12 +86,12 @@ void main() {
       expectSingleRecord('msg-007');
     });
 
-    test('processed + deleted：不能直接转换（msg-003 就是这一档）', () {
+    test('processed + deleted：不能直接转换（msg-003 就是这一档）', () async {
       final Arrangement before = store.byMessageId('msg-003')!;
       expect(before.messageState, MessageState.processed);
       expect(before.arrangementState, ArrangementState.deleted);
 
-      final Arrangement? result = store.convert(
+      final Arrangement? result = await store.convert(
         'msg-003',
         type: ArrangementType.task,
         title: '想复活',
@@ -102,41 +102,41 @@ void main() {
       expectSingleRecord('msg-003');
     });
 
-    test('recycle + active：不能直接转换，只能先恢复到清单', () {
-      convertMsg('msg-002', title: '高数作业');
-      store.moveToRecycle('msg-002');
+    test('recycle + active：不能直接转换，只能先恢复到清单', () async {
+      await convertMsg('msg-002', title: '高数作业');
+      await store.moveToRecycle('msg-002');
       expect(store.byMessageId('msg-002')!.messageState, MessageState.recycle);
       expect(store.byMessageId('msg-002')!.arrangementState,
           ArrangementState.active);
 
       expect(
-        store.convert('msg-002', type: ArrangementType.task, title: '再来一条'),
+        await store.convert('msg-002', type: ArrangementType.task, title: '再来一条'),
         isNull,
       );
       expect(store.byMessageId('msg-002')!.arrangementTitle, '高数作业');
       expectSingleRecord('msg-002');
 
       // 恢复到清单：沿用原安排，不新建、不改名
-      final Arrangement? restored = store.restoreFromRecycle('msg-002');
+      final Arrangement? restored = await store.restoreFromRecycle('msg-002');
       expect(restored!.id, 'msg-002');
       expect(restored.arrangementTitle, '高数作业');
       expect(restored.messageState, MessageState.processed);
       expectSingleRecord('msg-002');
     });
 
-    test('recycle + deleted：不能直接转换，只能经回收站恢复', () {
-      store.moveToRecycle('msg-003');
+    test('recycle + deleted：不能直接转换，只能经回收站恢复', () async {
+      await store.moveToRecycle('msg-003');
       final Arrangement recycled = store.byMessageId('msg-003')!;
       expect(recycled.messageState, MessageState.recycle);
       expect(recycled.arrangementState, ArrangementState.deleted);
 
       expect(
-        store.convert('msg-003', type: ArrangementType.task, title: '复活'),
+        await store.convert('msg-003', type: ArrangementType.task, title: '复活'),
         isNull,
       );
 
       // 恢复到清单才会新建一条
-      final Arrangement? restored = store.restoreFromRecycle(
+      final Arrangement? restored = await store.restoreFromRecycle(
         'msg-003',
         type: ArrangementType.task,
         title: '重新做一条',
@@ -147,41 +147,41 @@ void main() {
       expectSingleRecord('msg-003');
     });
 
-    test('processed + none：不能重新转成清单（msg-005 是这一档）', () {
+    test('processed + none：不能重新转成清单（msg-005 是这一档）', () async {
       final Arrangement before = store.byMessageId('msg-005')!;
       expect(before.messageState, MessageState.processed);
       expect(before.arrangementState, ArrangementState.none);
 
       expect(
-        store.convert('msg-005', type: ArrangementType.task, title: '补一条'),
+        await store.convert('msg-005', type: ArrangementType.task, title: '补一条'),
         isNull,
       );
       expect(store.byMessageId('msg-005')!.arrangementState,
           ArrangementState.none);
 
       // markProcessed 对这一档是幂等的（重复点不报错、也不改字段）
-      expect(store.markProcessed('msg-005'), isTrue);
+      expect(await store.markProcessed('msg-005'), isTrue);
       expect(store.byMessageId('msg-005')!.arrangementState,
           ArrangementState.none);
     });
 
-    test('markProcessed 不会降级「已转为清单」的消息', () {
-      convertMsg('msg-007', title: '已转为清单');
-      expect(store.markProcessed('msg-007'), isFalse);
+    test('markProcessed 不会降级「已转为清单」的消息', () async {
+      await convertMsg('msg-007', title: '已转为清单');
+      expect(await store.markProcessed('msg-007'), isFalse);
       final Arrangement after = store.byMessageId('msg-007')!;
       expect(after.arrangementState, ArrangementState.active);
       expect(after.messageState, MessageState.processed);
     });
 
-    test('回收站里的消息不能被 markProcessed 拽回已处理', () {
-      convertMsg('msg-007');
-      store.moveToRecycle('msg-007');
-      expect(store.markProcessed('msg-007'), isFalse);
+    test('回收站里的消息不能被 markProcessed 拽回已处理', () async {
+      await convertMsg('msg-007');
+      await store.moveToRecycle('msg-007');
+      expect(await store.markProcessed('msg-007'), isFalse);
       expect(store.byMessageId('msg-007')!.messageState, MessageState.recycle);
     });
 
-    test('手动安排（messageId == null）永远进不了消息域', () {
-      store.addTask(TaskItem(id: 'manual-1', title: '手动安排'));
+    test('手动安排（messageId == null）永远进不了消息域', () async {
+      await store.addTask(TaskItem(id: 'manual-1', title: '手动安排'));
       expect(
         store.messages.any((Arrangement a) => a.id == 'manual-1'),
         isFalse,
@@ -196,14 +196,14 @@ void main() {
       );
     });
 
-    test('全流程之后：每个 messageId 仍只有一条记录', () {
-      convertMsg('msg-001');
-      convertMsg('msg-007');
-      store.markProcessed('msg-002');
-      store.moveToRecycle('msg-004');
-      store.undoRecycle('msg-004');
-      store.moveToRecycle('msg-003');
-      store.restoreFromRecycle(
+    test('全流程之后：每个 messageId 仍只有一条记录', () async {
+      await convertMsg('msg-001');
+      await convertMsg('msg-007');
+      await store.markProcessed('msg-002');
+      await store.moveToRecycle('msg-004');
+      await store.undoRecycle('msg-004');
+      await store.moveToRecycle('msg-003');
+      await store.restoreFromRecycle(
         'msg-003',
         type: ArrangementType.exam,
         title: '重做',
@@ -254,7 +254,7 @@ void main() {
 
     testWidgets('已处理且有安排：详情里没有「转为清单」，只有查看与删除',
         (WidgetTester tester) async {
-      convertMsg('msg-002', title: '高数作业要交');
+      await convertMsg('msg-002', title: '高数作业要交');
       await openInbox(tester);
       await openProcessed(tester);
 

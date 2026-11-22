@@ -172,7 +172,7 @@ void main() {
     testWidgets('重启后默认关闭 + 先确认（内存演示，不声称已持久化）',
         (WidgetTester tester) async {
       // 先把状态改成「开 + 全自动」，再模拟一次进程重启（Store 归零）。
-      AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
+      await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
       expect(AiTakeoverStore.instance.enabled, isTrue);
 
       AiTakeoverStore.instance.reset();

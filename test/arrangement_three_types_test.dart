@@ -25,9 +25,9 @@ void main() {
     ArrangementStore.instance.resetForTest();
   });
 
-  test('三类都能手动创建，且绝不混进消息域', () {
+  test('三类都能手动创建，且绝不混进消息域', () async {
     for (final ArrangementType type in ArrangementType.values) {
-      final Arrangement created = store.createArrangement(
+      final Arrangement created = await store.createArrangement(
         type: type,
         title: '测试·${type.label}',
         dueAt: DateTime(2026, 11, 17, 9),
@@ -54,11 +54,11 @@ void main() {
     expect(store.processedMessages.where((a) => a.isManual), isEmpty);
   });
 
-  test('同一微秒连建两条：第二个 id 自动加后缀，不覆盖第一条', () {
+  test('同一微秒连建两条：第二个 id 自动加后缀，不覆盖第一条', () async {
     final Arrangement first =
-        store.createArrangement(type: ArrangementType.task, title: '第一条');
+        await store.createArrangement(type: ArrangementType.task, title: '第一条');
     final Arrangement second =
-        store.createArrangement(type: ArrangementType.task, title: '第二条');
+        await store.createArrangement(type: ArrangementType.task, title: '第二条');
 
     expect(second.id, isNot(first.id));
     final List<String> titles = store.arrangements
@@ -68,14 +68,14 @@ void main() {
     expect(titles, containsAll(<String>['第一条', '第二条']));
   });
 
-  test('编辑：三类字段都能改，且允许改类型', () {
-    final Arrangement created = store.createArrangement(
+  test('编辑：三类字段都能改，且允许改类型', () async {
+    final Arrangement created = await store.createArrangement(
       type: ArrangementType.task,
       title: '原任务',
       dueAt: DateTime(2026, 11, 17, 9),
     );
 
-    final bool ok = store.updateArrangement(
+    final bool ok = await store.updateArrangement(
       created.id,
       type: ArrangementType.exam,
       title: '其实是考试',
@@ -96,8 +96,8 @@ void main() {
     // B6：历史「学习计划」那个字段已经删除，类型只有一个来源。
   });
 
-  test('编辑：清空时间与耗时是真的清空，不是回到默认值', () {
-    final Arrangement created = store.createArrangement(
+  test('编辑：清空时间与耗时是真的清空，不是回到默认值', () async {
+    final Arrangement created = await store.createArrangement(
       type: ArrangementType.personal,
       title: '班会',
       dueAt: DateTime(2026, 11, 17, 19),
@@ -105,7 +105,7 @@ void main() {
     );
 
     expect(
-      store.updateArrangement(
+      await store.updateArrangement(
         created.id,
         type: ArrangementType.personal,
         title: '班会',
@@ -118,28 +118,28 @@ void main() {
     expect(updated.durationMinutes, isNull);
   });
 
-  test('三类都能勾完成，且改完成态不影响类型与时间', () {
+  test('三类都能勾完成，且改完成态不影响类型与时间', () async {
     for (final ArrangementType type in ArrangementType.values) {
-      final Arrangement created = store.createArrangement(
+      final Arrangement created = await store.createArrangement(
         type: type,
         title: '勾选·${type.label}',
         dueAt: DateTime(2026, 11, 17, 9),
       );
 
-      expect(store.toggle(created.id), isTrue);
+      expect(await store.toggle(created.id), isTrue);
       final Arrangement done = store.byId(created.id)!;
       expect(done.isCompleted, isTrue, reason: '${type.label} 也必须能勾完成');
       expect(done.arrangementType, type);
       expect(done.dueAt, DateTime(2026, 11, 17, 9));
 
-      expect(store.toggle(created.id), isTrue);
+      expect(await store.toggle(created.id), isTrue);
       expect(store.byId(created.id)!.isCompleted, isFalse);
     }
   });
 
-  test('删除 + 撤销：三类都原样回来，类型与时间一秒不差', () {
+  test('删除 + 撤销：三类都原样回来，类型与时间一秒不差', () async {
     for (final ArrangementType type in ArrangementType.values) {
-      final Arrangement created = store.createArrangement(
+      final Arrangement created = await store.createArrangement(
         type: type,
         title: '删除·${type.label}',
         dueAt: DateTime(2026, 11, 17, 9, 30),
@@ -148,13 +148,13 @@ void main() {
       );
 
       final ({Arrangement snapshot, int index})? removed =
-          store.removeArrangementSnapshot(created.id);
+          await store.removeArrangementSnapshot(created.id);
       expect(removed, isNotNull, reason: '${type.label} 必须能删');
       expect(store.byId(created.id), isNull,
           reason: '手动安排是真删，不是软删除');
 
       expect(
-        store.restoreRemoved(removed!.snapshot, index: removed.index),
+        await store.restoreRemoved(removed!.snapshot, index: removed.index),
         isTrue,
       );
       final Arrangement back = store.byId(created.id)!;
@@ -167,9 +167,9 @@ void main() {
     }
   });
 
-  test('消息派生的安排删除后：原消息留着「关联安排已删除」，撤销后复活', () {
+  test('消息派生的安排删除后：原消息留着「关联安排已删除」，撤销后复活', () async {
     final Arrangement message = store.pendingMessages.first;
-    final Arrangement? converted = store.convert(
+    final Arrangement? converted = await store.convert(
       message.messageId!,
       type: ArrangementType.exam,
       title: '由消息转来的考试',
@@ -178,7 +178,7 @@ void main() {
     expect(converted, isNotNull);
 
     final ({Arrangement snapshot, int index})? removed =
-        store.removeArrangementSnapshot(converted!.id);
+        await store.removeArrangementSnapshot(converted!.id);
     expect(removed, isNotNull);
 
     final Arrangement afterRemove = store.byId(converted.id)!;
@@ -190,7 +190,7 @@ void main() {
       reason: '原消息仍留在已处理列表',
     );
 
-    expect(store.restoreRemoved(removed!.snapshot, index: removed.index),
+    expect(await store.restoreRemoved(removed!.snapshot, index: removed.index),
         isTrue);
     final Arrangement afterUndo = store.byId(converted.id)!;
     expect(afterUndo.isActive, isTrue);
@@ -200,7 +200,7 @@ void main() {
         reason: '撤销也把消息关联带回来');
   });
 
-  test('清单查询只给 active 三类，回收站与待处理消息都不混进来', () {
+  test('清单查询只给 active 三类，回收站与待处理消息都不混进来', () async {
     final List<Arrangement> list = store.arrangements;
     expect(list, isNotEmpty);
 
@@ -215,7 +215,7 @@ void main() {
         containsAll(ArrangementType.values));
   });
 
-  test('正式安排口径：未确认的 AI 建议不进清单，但仍在日历口径里', () {
+  test('正式安排口径：未确认的 AI 建议不进清单，但仍在日历口径里', () async {
     // 种子里本来就带未确认的 AI 学习计划建议。
     final List<Arrangement> suggestions = store.aiSuggestions;
     expect(suggestions, isNotEmpty, reason: '这条用例需要至少一条未确认的 AI 建议');
@@ -250,12 +250,12 @@ void main() {
         containsAll(ArrangementType.values));
   });
 
-  test('确认 AI 建议后它才进正式清单（B7 确认动作的数据前提）', () {
+  test('确认 AI 建议后它才进正式清单（B7 确认动作的数据前提）', () async {
     final Arrangement suggestion = store.aiSuggestions.first;
     expect(store.confirmedArrangements.map((Arrangement a) => a.id),
         isNot(contains(suggestion.id)));
 
-    expect(store.confirmSuggestion(suggestion.id), isTrue);
+    expect(await store.confirmSuggestion(suggestion.id), isTrue);
 
     expect(
       store.confirmedArrangements.map((Arrangement a) => a.id),

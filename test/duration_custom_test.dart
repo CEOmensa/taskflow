@@ -140,13 +140,13 @@ void main() {
   testWidgets('日历联动：未设置只标截止点，自定义按耗时反推时段',
       (WidgetTester tester) async {
     // 直接写数据源，绕开日期选择器——这里验的是日历的派生规则，不是选日期。
-    DemoTaskStore.instance.add(const TaskItem(
+    await DemoTaskStore.instance.add(const TaskItem(
       id: 'dur-none',
       title: '没有耗时的任务',
       dueAt: null,
       durationMinutes: null,
     ));
-    DemoTaskStore.instance.add(TaskItem(
+    await DemoTaskStore.instance.add(TaskItem(
       id: 'dur-90',
       title: '有耗时的任务',
       dueAt: DateTime(2026, 11, 15, 9, 30),
@@ -164,7 +164,7 @@ void main() {
         .where((CalendarEvent e) => e.id.startsWith('dur-'));
     expect(derived.any((CalendarEvent e) => e.id == 'dur-none'), isFalse);
 
-    DemoTaskStore.instance.add(TaskItem(
+    await DemoTaskStore.instance.add(TaskItem(
       id: 'dur-null',
       title: '有截止没耗时',
       dueAt: DateTime(2026, 11, 15, 19, 0),

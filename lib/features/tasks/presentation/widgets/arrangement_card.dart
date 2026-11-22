@@ -38,6 +38,7 @@ class ArrangementCard extends StatelessWidget {
     required this.now,
     this.onTap,
     this.onToggle,
+    this.pending = false,
     this.onConfirmDelete,
     this.onDismissed,
   });
@@ -46,6 +47,13 @@ class ArrangementCard extends StatelessWidget {
   final DateTime now;
   final VoidCallback? onTap;
   final VoidCallback? onToggle;
+
+  /// 这条记录正在提交（等数据库提交）。
+  ///
+  /// 为 true 时勾选圈换成转圈、点击失效——这是「处理中状态 + 禁止重复点击」
+  /// 在卡片上的落地。写入通常在几毫秒内完成，用户几乎看不到；
+  /// 但慢盘或被系统抢占时，它会明确告诉用户「还没好，别急」。
+  final bool pending;
 
   /// 左滑越过触发位时询问是否删除；返回 true 才继续滑出并移除。
   final Future<bool> Function()? onConfirmDelete;
@@ -76,19 +84,32 @@ class ArrangementCard extends StatelessWidget {
             width: 48,
             height: 48,
             child: Semantics(
-              button: true,
+              button: !pending,
               checked: completed,
-              label: completed ? '标记为未完成' : '标记为已完成',
+              label: pending
+                  ? '正在保存'
+                  : (completed ? '标记为未完成' : '标记为已完成'),
               child: InkResponse(
-                onTap: onToggle,
+                onTap: pending ? null : onToggle,
                 radius: 24,
                 child: Center(
-                  child: CheckCircle(
-                    checked: completed,
-                    color: palette.successInk,
-                    checkColor: palette.surface,
-                    borderColor: palette.divider,
-                  ),
+                  child: pending
+                      // 提交中：转圈代替勾选圈。字号与圆环同尺寸，
+                      // 避免卡片在写入的几毫秒里高度抖一下。
+                      ? SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: palette.textHint,
+                          ),
+                        )
+                      : CheckCircle(
+                          checked: completed,
+                          color: palette.successInk,
+                          checkColor: palette.surface,
+                          borderColor: palette.divider,
+                        ),
                 ),
               ),
             ),

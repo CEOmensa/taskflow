@@ -68,40 +68,42 @@ class DemoTaskStore implements Listenable {
   /// 返回 `null` 表示被门禁拒绝（消息已在回收站、安排已删除、
   /// 或已经「转化为已处理」）。此时**没有任何数据被写入**，
   /// 调用方必须提示失败，不能自己再补一条。
-  TaskItem? add(TaskItem task, {String? messageId}) {
+  ///
+  /// **写入失败会抛 [LocalWriteException]**，而不是返回 null——
+  /// 「规则不允许」和「磁盘写不进去」必须分开。
+  Future<TaskItem?> add(TaskItem task, {String? messageId}) {
     return _store.addTask(task, messageId: messageId);
   }
 
-  void toggle(String id) {
-    _store.toggle(id);
-  }
+  /// 勾选 / 取消勾选。**落库之后才返回**。
+  Future<bool> toggle(String id) => _store.toggle(id);
 
   /// 按 id 就地更新一条安排，找不到返回 false。
-  bool update(TaskItem task) => _store.updateTask(task);
+  Future<bool> update(TaskItem task) => _store.updateTask(task);
 
   /// 按 id 删除，返回它在清单里的下标（撤销时用），找不到返回 -1。
   ///
   /// 有消息来源的安排会被标记成「安排已删除」而不是物理删除——
   /// 原消息要留在已处理列表里并显示「关联安排已删除」。
-  int removeById(String id) {
+  Future<int> removeById(String id) async {
     final int index = items.indexWhere((TaskItem t) => t.id == id);
     if (index < 0) {
       return -1;
     }
-    _store.removeArrangement(id);
-    return index;
+    final bool removed = await _store.removeArrangement(id);
+    return removed ? index : -1;
   }
 
   /// 撤销删除：按原下标插回。
-  void restore(int index, TaskItem task) {
-    _store.restoreArrangement(task, index);
+  Future<void> restore(int index, TaskItem task) {
+    return _store.restoreArrangement(task, index);
   }
 
   /// 把一条安排的时间挪到当天第 [newStartMinutes] 分钟。
   ///
   /// **已完成的安排也允许挪，且不会因此变回未完成**（V2.7 用户定）：
   /// 「改时间」与「完成没完成」是两条独立的轴。
-  bool reschedule(String id, int newStartMinutes) {
+  Future<bool> reschedule(String id, int newStartMinutes) {
     return _store.move(id, newStartMinutes);
   }
 
@@ -122,7 +124,7 @@ class DemoTaskStore implements Listenable {
     return a.toTask();
   }
 
-  void resetToSeed() => _store.resetToSeed();
+  Future<void> resetToSeed() => _store.resetToSeed();
 
   @visibleForTesting
   void resetForTest() => _store.resetForTest();

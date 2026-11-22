@@ -144,7 +144,7 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('一、正式集合口径', () {
-    test('三端读同一个 getter：active 且非 AI 建议，id 不重复', () {
+    test('三端读同一个 getter：active 且非 AI 建议，id 不重复', () async {
       final List<Arrangement> items = store.confirmedArrangements;
       expect(items, isNotEmpty);
 
@@ -157,7 +157,7 @@ void main() {
       expect(ids.toSet().length, ids.length, reason: '同一安排不能出现两次');
     });
 
-    test('日历正式投影 = 正式集合里有日期的那些，字段逐条对得上', () {
+    test('日历正式投影 = 正式集合里有日期的那些，字段逐条对得上', () async {
       final List<CalendarEvent> events =
           DemoCalendarStore.instance.confirmedEvents;
 
@@ -180,7 +180,7 @@ void main() {
       }
     });
 
-    test('未确认的 AI 建议不在正式集合里，也没有被投影成正式事件', () {
+    test('未确认的 AI 建议不在正式集合里，也没有被投影成正式事件', () async {
       final Set<String> aiIds =
           store.aiSuggestions.map((Arrangement a) => a.id).toSet();
       expect(aiIds, isNotEmpty, reason: '种子里应当有未确认建议');
@@ -216,7 +216,7 @@ void main() {
 
     testWidgets('已删除的安排三端都不显示', (WidgetTester tester) async {
       await openApp(tester);
-      expect(store.removeArrangement('personal-003'), isTrue);
+      expect(await store.removeArrangement('personal-003'), isTrue);
 
       await gotoTab(tester, '清单');
       expect(inTasks('校医院体检'), findsNothing);
@@ -230,7 +230,7 @@ void main() {
     testWidgets('回收站消息关联的 active 安排仍在三端（消息页不在本次范围）',
         (WidgetTester tester) async {
       // task-001 的来源是 msg-002；把消息丢进回收站，安排本身不动。
-      expect(store.moveToRecycle('msg-002'), isTrue);
+      expect(await store.moveToRecycle('msg-002'), isTrue);
       expect(store.byId('task-001')!.isActive, isTrue);
 
       await openApp(tester);
@@ -254,7 +254,7 @@ void main() {
       // 日历下方列表只列**选中日**的安排，种子里三条个人安排分别在前天 /
       // 明天 / 四天后，拿它们测「今天都看得见」会是假失败。这里补一条
       // 今天的个人安排，三条正好凑齐三类且都落在今天。
-      final Arrangement dinner = store.createArrangement(
+      final Arrangement dinner = await store.createArrangement(
         type: ArrangementType.personal,
         title: '和同学吃饭',
         dueAt: DateTime(2026, 11, 15, 14),
@@ -287,7 +287,7 @@ void main() {
 
     testWidgets('无日期安排：三端都看得见，日历放进「未安排时间」且不编造时间',
         (WidgetTester tester) async {
-      final Arrangement created = store.createArrangement(
+      final Arrangement created = await store.createArrangement(
         type: ArrangementType.personal,
         title: '整理书桌',
         dueAt: null,
@@ -325,7 +325,7 @@ void main() {
 
     testWidgets('设置日期后进日历对应日期，清空后回到「未安排时间」',
         (WidgetTester tester) async {
-      final Arrangement created = store.createArrangement(
+      final Arrangement created = await store.createArrangement(
         type: ArrangementType.exam,
         title: '模拟电路补测',
         dueAt: null,
@@ -340,7 +340,7 @@ void main() {
 
       // 设成明天 9:00：投影出现，日期就是那一天。
       expect(
-        store.updateArrangement(
+        await store.updateArrangement(
           created.id,
           type: ArrangementType.exam,
           title: '模拟电路补测',
@@ -360,7 +360,7 @@ void main() {
 
       // 清空日期：回到未安排时间区，且不留在时间轴上。
       expect(
-        store.updateArrangement(
+        await store.updateArrangement(
           created.id,
           type: ArrangementType.exam,
           title: '模拟电路补测',
@@ -434,7 +434,7 @@ void main() {
 
       // 拖动的数据结果与手势层解耦：`move` 就是拖动松手后打的那一次写。
       // 手势本身由 `calendar_block_drag_test` 的 22 条覆盖。
-      expect(store.move('task-002', 9 * 60), isTrue);
+      expect(await store.move('task-002', 9 * 60), isTrue);
       await settle(tester);
 
       final Arrangement a = store.byId('task-002')!;
@@ -467,7 +467,7 @@ void main() {
         (WidgetTester tester) async {
       await openApp(tester);
       expect(
-        store.updateArrangement(
+        await store.updateArrangement(
           'personal-001',
           type: ArrangementType.task,
           title: '班会（改）',
@@ -501,7 +501,7 @@ void main() {
       // 会因为本来就不在列表里而变成假通过。
       await openApp(tester);
       final ({Arrangement snapshot, int index}) removed =
-          store.removeArrangementSnapshot('task-001')!;
+          (await store.removeArrangementSnapshot('task-001'))!;
       await settle(tester);
       expect(removed.snapshot.arrangementTitle, taskTitle);
 
@@ -513,7 +513,7 @@ void main() {
       expect(inCalendar(find.text(taskTitle)), findsNothing);
 
       // 撤销：按快照原样放回，类型与时间都不许退化。
-      expect(store.restoreRemoved(removed.snapshot, index: removed.index), isTrue);
+      expect(await store.restoreRemoved(removed.snapshot, index: removed.index), isTrue);
       await settle(tester);
       expect(store.byId('task-001')!.arrangementType, ArrangementType.task);
       expect(store.byId('task-001')!.dueAt, removed.snapshot.dueAt);
@@ -537,7 +537,7 @@ void main() {
     testWidgets('三个胶囊都在，默认三类全部显示', (WidgetTester tester) async {
       // 三类都要有「今天」的代表：日历列表只列选中日，种子的个人安排
       // 都不在今天，补一条今天的。
-      store.createArrangement(
+      await store.createArrangement(
         type: ArrangementType.personal,
         title: '和同学吃饭',
         dueAt: DateTime(2026, 11, 15, 14),

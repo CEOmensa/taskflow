@@ -58,7 +58,7 @@ void main() {
 
   testWidgets('模拟新消息（先确认）：生成草稿，消息仍在待处理',
       (WidgetTester tester) async {
-    AiTakeoverStore.instance.enable();
+    await AiTakeoverStore.instance.enable();
     await openInbox(tester);
 
     expect(store.pendingMessageCount, 8);
@@ -88,7 +88,7 @@ void main() {
 
   testWidgets('模拟新消息（全自动）：当场转成安排，四端同步',
       (WidgetTester tester) async {
-    AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
+    await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
     await openInbox(tester);
 
     // 种子里 6 条高置信度已经转走，剩 2 条判不了的。
@@ -122,7 +122,7 @@ void main() {
   });
 
   testWidgets('手动导入：真的写进待处理，并带上来源', (WidgetTester tester) async {
-    AiTakeoverStore.instance.enable();
+    await AiTakeoverStore.instance.enable();
     await openInbox(tester);
 
     await tester.tap(find.byKey(const Key('inbox-import')));

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../core/utils/app_clock.dart';
@@ -49,7 +51,7 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     _store.addListener(_onChanged);
     // 进页面清一次。放在首帧之后：initState 里不能碰 ScaffoldMessenger，
     // 而清理结果要用提示条告诉用户「刚才有几条被自动删掉了」。
-    WidgetsBinding.instance.addPostFrameCallback((_) => _purgeExpired());
+    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_purgeExpired()));
   }
 
   @override
@@ -65,14 +67,22 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
   }
 
   /// 进入页面时的过期清理。返回清理条数用于提示。
-  void _purgeExpired() {
-    final int removed = _store.purgeExpired(now: AppClock.now());
+  ///
+  /// 每条清理都是一次独立事务，写失败只影响那一条；整体失败就静默记日志
+  /// （这不是用户主动发起的操作，不该弹「保存失败」打断他）。
+  Future<void> _purgeExpired() async {
+    final int removed;
+    try {
+      removed = await _store.purgeExpired(now: AppClock.now());
+    } on LocalWriteException {
+      return;
+    }
     if (!mounted) {
       return;
     }
     setState(() {});
     if (removed > 0) {
-      AppFeedback.message(context, '已自动清理 $removed 条超过 7 天的消息（本地演示数据）');
+      AppFeedback.message(context, '已自动清理 $removed 条超过 7 天的消息');
     }
   }
 
@@ -198,7 +208,15 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     if (item.isActive) {
       // 已有安排：store 这条分支不读类型和名称，所以这里**不传**，
       // 也就不需要为它编一个「个人安排」当默认值。
-      final Arrangement? restored = _store.restoreFromRecycle(messageId);
+      final Arrangement? restored;
+      try {
+        restored = await _store.restoreFromRecycle(messageId);
+      } on LocalWriteException {
+        if (mounted) {
+          AppFeedback.writeFailed(context);
+        }
+        return;
+      }
       if (!mounted) {
         return;
       }
@@ -235,15 +253,23 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     if (!mounted || draft == null) {
       return;
     }
-    final Arrangement? restored = _store.restoreFromRecycle(
-      messageId,
-      type: _typeOf(draft.kind),
-      title: draft.title,
-      dueAt: draft.dueAt,
-      dueHasTime: draft.dueHasTime,
-      durationMinutes: draft.durationMinutes,
-      note: draft.note,
-    );
+    final Arrangement? restored;
+    try {
+      restored = await _store.restoreFromRecycle(
+        messageId,
+        type: _typeOf(draft.kind),
+        title: draft.title,
+        dueAt: draft.dueAt,
+        dueHasTime: draft.dueHasTime,
+        durationMinutes: draft.durationMinutes,
+        note: draft.note,
+      );
+    } on LocalWriteException {
+      if (mounted) {
+        AppFeedback.writeFailed(context);
+      }
+      return;
+    }
     if (!mounted) {
       return;
     }
@@ -267,7 +293,7 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
                   '${item.displayTitle}」会保留在清单里，'
                   '但不再与这条消息关联。'
               : '消息会从回收站彻底移除，无法恢复。',
-          footnote: '本地演示数据：只在当前运行会话里移除。',
+          footnote: '此操作会写入本机加密数据库，无法撤销。',
           confirmLabel: '永久删除',
           cancelLabel: '取消',
           dangerous: true,
@@ -279,7 +305,15 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     }
     final bool hadArrangement = item.isActive;
     final String arrangementTitle = item.displayTitle;
-    final bool purged = _store.purgeMessage(messageId);
+    final bool purged;
+    try {
+      purged = await _store.purgeMessage(messageId);
+    } on LocalWriteException {
+      if (mounted) {
+        AppFeedback.writeFailed(context);
+      }
+      return;
+    }
     if (!mounted) {
       return;
     }
@@ -393,7 +427,7 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
       padding: const EdgeInsets.only(bottom: AppSpacing.xs),
       child: Text(
         '按删除时间从新到旧排列；超过 7 天会在打开应用或进入本页时自动永久删除。'
-        '当前是本地演示数据，退出应用后恢复初始状态。',
+        '回收站与删除时间都存在本机加密数据库里，重启应用后仍然保留。',
         style: AppTypography.caption(context).copyWith(color: palette.textHint),
       ),
     );

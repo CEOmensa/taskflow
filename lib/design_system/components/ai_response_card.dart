@@ -322,7 +322,7 @@ class AiStudyPlanCard extends StatelessWidget {
           const SizedBox(height: AppSpacing.s),
           Text(
             '确认后会打开统一安排设置：选择考试 / 任务 / 个人安排，'
-            '核对时间后写入清单（退出应用后不保存）。'
+            '核对时间后写入清单（会保存到本机）。'
             '冲突检测与自动排期属于后续项目，这里只做提示。',
             style: AppTypography.caption(context).copyWith(color: palette.textHint),
           ),

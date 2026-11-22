@@ -153,7 +153,7 @@ void main() {
     const String longSource = '班长转发的教务处通知：本次复习课安排在博雅楼 A203，'
         '请同学们提前十分钟到场，迟到不得入场，缺席需要补交书面说明。';
 
-    ArrangementStore.instance.add(
+    await ArrangementStore.instance.add(
       Arrangement(
         id: 'long-1',
         messageId: 'long-1',

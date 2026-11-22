@@ -229,13 +229,13 @@ void main() {
 
     final List<String> ids = <String>[];
     for (final (String messageId, ArrangementType type) in plan) {
-      final Arrangement saved = store.convert(
+      final Arrangement saved = (await store.convert(
         messageId,
         type: type,
         title: '转出来的${type.label}',
         dueAt: planDue,
         durationMinutes: 60,
-      )!;
+      ))!;
       ids.add(saved.id);
       expect(saved.arrangementType, type);
       expect(saved.dueAt, planDue);
@@ -265,7 +265,7 @@ void main() {
     final String title = saved.arrangementTitle!;
 
     // 删消息：只动 messageState，安排原样保留（B2 的规则）。
-    expect(store.moveToRecycle('msg-007'), isTrue);
+    expect(await store.moveToRecycle('msg-007'), isTrue);
     expect(store.pendingMessages.any((Arrangement m) => m.id == saved.id), isFalse);
     expect(store.processedMessages.any((Arrangement m) => m.id == saved.id), isFalse);
     expect(store.recycled.any((Arrangement m) => m.id == saved.id), isTrue);
@@ -280,7 +280,7 @@ void main() {
     expect(DemoCalendarStore.instance.eventById(saved.id), isNotNull);
 
     // 永久删除：消息字段剥离，安排变成「手动安排」，仍然显示。
-    expect(store.purgeMessage('msg-007'), isTrue);
+    expect(await store.purgeMessage('msg-007'), isTrue);
     final Arrangement after = store.byId(saved.id)!;
     expect(after.messageId, isNull);
     expect(after.origin, isNull);
@@ -336,11 +336,11 @@ void main() {
     final Arrangement saved = await convertByUi(tester, ArrangementType.task);
 
     // 先标完成，再挪时间：完成态不能被「改时间」撤销（B6 用户定的规则）。
-    expect(store.toggle(saved.id), isTrue);
+    expect(await store.toggle(saved.id), isTrue);
     expect(store.byId(saved.id)!.isCompleted, isTrue);
 
     // 日历拖动走的就是这个入口（TimeBlock 松手后调 move）。
-    expect(store.move(saved.id, 9 * 60), isTrue);
+    expect(await store.move(saved.id, 9 * 60), isTrue);
 
     final Arrangement after = store.byId(saved.id)!;
     expect(after.dueAt, DateTime(2026, 11, 16, 9), reason: '清单读到的时间');
@@ -378,7 +378,7 @@ void main() {
 
     final DateTime moved = DateTime(2026, 11, 18, 14, 30);
     expect(
-      store.updateArrangement(
+      await store.updateArrangement(
         saved.id,
         type: ArrangementType.exam,
         title: '改过时间的期中考试',

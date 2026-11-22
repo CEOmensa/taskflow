@@ -273,7 +273,7 @@ class MessageDetailSheet extends StatelessWidget {
         ),
         const SizedBox(height: AppSpacing.m),
         Text(
-          '演示数据：消息与安排都只存在当前运行会话里，退出应用后恢复初始状态。',
+          '消息与安排都存在本机加密数据库里；关掉应用再打开，状态还是你离开时的样子。',
           style: AppTypography.caption(context).copyWith(color: palette.textHint),
         ),
       ],

@@ -930,7 +930,7 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
             // `_kind == null` 时不标：那时还没选，标「类型：null」既没意义又难看。
             if (_kind != null && _kind != QuickAddKind.task)
               StatusTag(label: '类型：${_kind!.label}', tone: StatusTone.brand),
-            const StatusTag(label: '演示数据 · 退出后不保存', tone: StatusTone.neutral),
+            const StatusTag(label: '保存到本机', tone: StatusTone.neutral),
           ],
         ),
         const SizedBox(height: AppSpacing.l),
@@ -953,14 +953,14 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
         Text(
           widget.isEditing
               ? '保存后立刻更新清单、详情和日历。改错了可以在提示条上撤销；'
-                  '这些改动仍然只存在当前运行会话里，退出应用后恢复初始演示数据。'
+                  '改动会写进本机加密数据库，关掉应用再打开也还在。'
               : switch (_kind) {
                   null =>
                     '类型还没定：先在上面选一个，三类都会写进清单、概览和日历。'
                         '我不替你默认成任务——猜错了你反而要去改两遍。',
                   QuickAddKind.task =>
-                    '保存后只写入当前运行会话：清单、概览统计、日历都会立刻变化，'
-                        '退出应用后恢复初始演示数据。',
+                    '保存后清单、概览统计、日历都会立刻变化，'
+                        '改动会写进本机加密数据库，关掉应用再打开也还在。',
                   QuickAddKind.exam =>
                     '考试会同时进清单和日历（橙色事件）——清单里要能看到它，'
                         '否则只剩日历时容易漏。勾完成表示这场已经考过。',

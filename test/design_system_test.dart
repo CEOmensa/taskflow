@@ -23,14 +23,14 @@ Widget wrap(Widget child) => MaterialApp(
 
 void main() {
   group('设计系统与日期工具', () {
-    test('浅色与深色色板均可用且主色不同', () {
+    test('浅色与深色色板均可用且主色不同', () async {
       expect(AppPalette.light.brand, isNot(AppPalette.dark.brand));
       expect(AppPalette.light.surface, isNot(AppPalette.dark.surface));
       expect(AppPalette.light.textPrimary,
           isNot(AppPalette.dark.textPrimary));
     });
 
-    test('月视图网格固定 42 格且从周一开始', () {
+    test('月视图网格固定 42 格且从周一开始', () async {
       final List<DateTime> grid =
           AppDateUtils.monthGrid(DateTime(2026, 11, 1));
       expect(grid.length, 42);
@@ -38,7 +38,7 @@ void main() {
       expect(grid.last.weekday, DateTime.sunday);
     });
 
-    test('跨月加减会处理月末溢出', () {
+    test('跨月加减会处理月末溢出', () async {
       final DateTime result =
           AppDateUtils.addMonths(DateTime(2026, 1, 31), 1);
       expect(result.year, 2026);
@@ -46,7 +46,7 @@ void main() {
       expect(result.day, 28);
     });
 
-    test('同一天判断忽略时分秒', () {
+    test('同一天判断忽略时分秒', () async {
       expect(
         AppDateUtils.isSameDay(
           DateTime(2026, 11, 14, 8, 30),
@@ -57,7 +57,7 @@ void main() {
       expect(AppDateUtils.weekDays(DateTime(2026, 11, 14)).length, 7);
     });
 
-    test('演示数据符合预期，且概览统计与统一数据源同一口径', () {
+    test('演示数据符合预期，且概览统计与统一数据源同一口径', () async {
       final DateTime now = DateTime(2026, 11, 14, 10);
       // 种子数据按 AppClock 生成，不把时钟钉住的话「今天」就对不上。
       AppClock.use(() => now);

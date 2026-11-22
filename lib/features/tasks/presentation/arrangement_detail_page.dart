@@ -92,13 +92,25 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
     if (confirmed != true || !mounted) {
       return;
     }
+    final ({Arrangement snapshot, int index})? removed;
+    try {
+      removed = await _store.removeArrangementSnapshot(arrangement.id);
+    } on LocalWriteException {
+      // 没删掉就别关页面：用户还停在原处，能看清「没生效」并重试。
+      if (mounted) {
+        AppFeedback.writeFailed(context);
+      }
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
     final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
-    final ({Arrangement snapshot, int index})? removed =
-        _store.removeArrangementSnapshot(arrangement.id);
     Navigator.of(context).pop();
     if (removed == null) {
       return;
     }
+    final ({Arrangement snapshot, int index}) result = removed;
     messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(
@@ -109,13 +121,47 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
           persist: false,
           action: SnackBarAction(
             label: '撤销',
-            onPressed: () => _store.restoreRemoved(
-              removed.snapshot,
-              index: removed.index,
-            ),
+            onPressed: () => _undoDelete(messenger, result),
           ),
         ),
       );
+  }
+
+  /// 勾选 / 取消勾选。**落库成功才提示**。
+  Future<void> _toggleCompletion(Arrangement arrangement) async {
+    final bool wasCompleted = arrangement.isCompleted;
+    try {
+      final bool ok = await _store.toggle(arrangement.id);
+      if (!mounted) {
+        return;
+      }
+      if (!ok) {
+        AppFeedback.message(context, '这条安排已经不在了');
+        return;
+      }
+      AppFeedback.message(
+        context,
+        wasCompleted ? '已恢复为待完成' : '已标记完成',
+      );
+    } on LocalWriteException {
+      if (mounted) {
+        AppFeedback.writeFailed(context);
+      }
+    }
+  }
+
+  /// 撤销删除。写失败就在同一条提示条的位置说明「没生效」。
+  Future<void> _undoDelete(
+    ScaffoldMessengerState messenger,
+    ({Arrangement snapshot, int index}) removed,
+  ) async {
+    try {
+      await _store.restoreRemoved(removed.snapshot, index: removed.index);
+    } on LocalWriteException {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text(AppStrings.writeFailed)));
+    }
   }
 
   @override
@@ -274,17 +320,16 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
           ),
           const SizedBox(height: AppSpacing.m),
           SecondaryButton(
-            label: arrangement.isCompleted ? '标记为未完成' : '标记为已完成',
+            label: _store.isWriting(arrangement.id)
+                ? '正在保存…'
+                : (arrangement.isCompleted ? '标记为未完成' : '标记为已完成'),
             icon: arrangement.isCompleted
                 ? Icons.undo_rounded
                 : Icons.check_circle_outline_rounded,
-            onPressed: () {
-              _store.toggle(arrangement.id);
-              AppFeedback.message(
-                context,
-                arrangement.isCompleted ? '已恢复为待完成' : '已标记完成 · 演示数据不保存',
-              );
-            },
+            // 提交中禁点：重复点会把同一状态来回翻两次。
+            onPressed: _store.isWriting(arrangement.id)
+                ? null
+                : () => _toggleCompletion(arrangement),
           ),
           const SizedBox(height: AppSpacing.m),
           SecondaryButton(

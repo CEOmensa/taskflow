@@ -144,7 +144,7 @@ void main() {
   ///
   /// 不用种子里的那条 AI 建议当目标：建议不参与冲突检查（它还没被认下），
   /// 拿它当靶子，用例会「通过」但通过的理由是错的。
-  Arrangement conflictTarget({int hour = 20}) {
+  Future<Arrangement> conflictTarget({int hour = 20}) async {
     return arrangements.createArrangement(
       id: 'conflict-target',
       type: ArrangementType.personal,
@@ -384,7 +384,7 @@ void main() {
   group('冲突：先问再写', () {
     testWidgets('有冲突时弹确认框；取消则一个字都不写',
         (WidgetTester tester) async {
-      conflictTarget();
+      await conflictTarget();
       await openCalendar(tester);
       await switchTo(tester, '日视图');
 
@@ -414,7 +414,7 @@ void main() {
 
     testWidgets('有冲突但选「仍然保存」：两条都留着，并说明重叠',
         (WidgetTester tester) async {
-      conflictTarget();
+      await conflictTarget();
       await openCalendar(tester);
       await switchTo(tester, '日视图');
 

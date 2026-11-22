@@ -90,8 +90,8 @@ void main() {
     expect(tester.widget<PrimaryButton>(deleteBtn).dangerous, isTrue,
         reason: '删除是破坏性操作，必须用危险样式');
 
-    // 要求 6：让用户知道这次操作不会写真实数据库（V2.7 B2 改成「本地演示数据」）。
-    expect(find.textContaining('本地演示数据'), findsOneWidget);
+    // 要求 6：让用户知道这次操作会真的落库（V2.8 起改为加密数据库）。
+    expect(find.textContaining('写入本机加密数据库'), findsOneWidget);
   });
 
   testWidgets('点「删除」才真的移除，并给出可撤销的底部提示',
@@ -107,7 +107,7 @@ void main() {
 
     expect(find.text('删除这条消息？'), findsNothing);
     expect(cardCount(tester), before - 1);
-    expect(find.text('已移入回收站，7 天后自动清除（演示数据）'), findsOneWidget);
+    expect(find.text('已移入回收站，7 天后自动清除'), findsOneWidget);
 
     // 删除是**改状态**不是删记录：回收站里那条仍然在中央 Store 里。
     expect(ArrangementStore.instance.all.length, records,

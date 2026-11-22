@@ -85,7 +85,7 @@ void main() {
       (WidgetTester tester) async {
     final DemoInboxStore store = DemoInboxStore.instance;
     final int index = store.indexOfId('msg-001');
-    store.setAt(index, store.items[index].copyWith(detail: ''));
+    await store.setAt(index, store.items[index].copyWith(detail: ''));
 
     await openInbox(tester);
     const String summary = '【教务通知】关于第 10 周课程调整的说明';
@@ -105,7 +105,7 @@ void main() {
     // 这里只验面板自身在放大字体下的换行与滚动。
     final DemoInboxStore store = DemoInboxStore.instance;
     final int index = store.indexOfId('msg-002');
-    store.setAt(
+    await store.setAt(
       index,
       store.items[index].copyWith(
         // 一段足够长的原文，必须能在面板内部滚动，而不是把面板撑出屏幕。

@@ -16,18 +16,18 @@ import 'package:taskflow/design_system/spacing.dart';
 /// 与 `contrast_test.dart` 分工：那边算对比度，这边核对「值是策划案要的那个」。
 void main() {
   group('颜色令牌', () {
-    test('主色是 #2563EB', () {
+    test('主色是 #2563EB', () async {
       expect(AppColors.primaryLight, const Color(0xFF2563EB));
       // 实心按钮底必须是能放白字的那一档。
       expect(AppColors.brandFill, const Color(0xFF2563EB));
     });
 
-    test('背景 / 卡片底与策划案一致', () {
+    test('背景 / 卡片底与策划案一致', () async {
       expect(AppColors.backgroundLight, const Color(0xFFF8FAFC));
       expect(AppColors.surfaceLight, const Color(0xFFFFFFFF));
     });
 
-    test('信息色与主色不再撞色（info 已让位给 Sky）', () {
+    test('信息色与主色不再撞色（info 已让位给 Sky）', () async {
       expect(AppColors.infoLight, isNot(AppColors.primaryLight),
           reason: '「信息」和「品牌」同色值等于没有语义');
       expect(AppColors.infoLight, const Color(0xFF0284C7));
@@ -36,7 +36,7 @@ void main() {
   });
 
   group('圆角令牌', () {
-    test('大卡片 16 / 普通卡片 12 / 按钮 12 / 输入框 12 / 标签 6', () {
+    test('大卡片 16 / 普通卡片 12 / 按钮 12 / 输入框 12 / 标签 6', () async {
       expect(AppRadius.card, 16);
       expect(AppRadius.cardSmall, 12);
       expect(AppRadius.button, 12);
@@ -46,7 +46,7 @@ void main() {
   });
 
   group('间距令牌', () {
-    test('全部落在 4dp 网格上', () {
+    test('全部落在 4dp 网格上', () async {
       const List<double> tokens = <double>[
         AppSpacing.xs,
         AppSpacing.s,
@@ -67,7 +67,7 @@ void main() {
   });
 
   group('阴影策略', () {
-    test('深色调色板不提供投影色（靠色阶分层）', () {
+    test('深色调色板不提供投影色（靠色阶分层）', () async {
       // 浅色有阴影色，深色用透明 —— 深底上的投影等于糊一层脏灰。
       expect(AppPalette.light.shadow.a, greaterThan(0));
       expect(AppPalette.dark.shadow.a, 0);

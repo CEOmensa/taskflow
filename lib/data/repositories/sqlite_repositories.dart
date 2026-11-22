@@ -190,6 +190,22 @@ class SqliteDataTransaction implements DataTransaction {
   }
 
   @override
+  Future<void> reorder(List<String> idsInOrder) async {
+    if (idsInOrder.isEmpty) {
+      return;
+    }
+    // 放在同一个事务里：只更新排序值，不动其他列，也不刷新 updated_at。
+    final Batch batch = _txn.batch();
+    for (int i = 0; i < idsInOrder.length; i++) {
+      batch.rawUpdate(
+        'UPDATE ${Tables.arrangements} SET sort_index = ? WHERE id = ?',
+        <Object?>[i.toDouble(), idsInOrder[i]],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  @override
   Future<void> saveAttachment(AttachmentRecord record) {
     return _txn.insert(
       Tables.attachments,

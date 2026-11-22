@@ -440,8 +440,8 @@ class _AiAssistantPageState extends State<AiAssistantPage>
           StatusTag(label: '演示对话 · 无模型推理', tone: StatusTone.neutral, compact: true),
           const SizedBox(height: AppSpacing.s),
           Text(
-            '回复由本地固定规则生成，不联网；「确认加入」会写入当前会话的演示任务，'
-            '退出应用后不保存。',
+            '回复由本地固定规则生成，不联网；「确认加入」会写入本机加密数据库，'
+            '关掉应用再打开也还在。',
             textAlign: TextAlign.center,
             style: AppTypography.caption(context),
           ),

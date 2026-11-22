@@ -20,7 +20,7 @@ void main() {
   }
 
   group('三类识别', () {
-    test('考试关键词 → 考试', () {
+    test('考试关键词 → 考试', () async {
       final ClassificationResult result =
           classify('下周三上午 9:00 在教三楼 401 参加高等数学期中考试，请带学生证。');
 
@@ -34,7 +34,7 @@ void main() {
       expect(result.dueHasTime, isTrue);
     });
 
-    test('体测 / 体能测试 → 考试', () {
+    test('体测 / 体能测试 → 考试', () async {
       expect(classify('体育委员：11 月 25 日上午进行体测。').type,
           ArrangementType.exam);
       expect(classify('体育委员：11 月 25 日上午 8:30 进行体能测试。').type,
@@ -43,7 +43,7 @@ void main() {
       expect(classify('导师：下周五下午两点开题答辩。').type, ArrangementType.exam);
     });
 
-    test('作业 / 提交 / 报告 → 任务', () {
+    test('作业 / 提交 / 报告 → 任务', () async {
       final ClassificationResult homework =
           classify('学习委员：高数作业请在周五 17:00 前提交到学习通。');
       expect(homework.type, ArrangementType.task);
@@ -57,7 +57,7 @@ void main() {
       expect(classify('实验室：周六前提交预习报告。').type, ArrangementType.task);
     });
 
-    test('社团 / 老师 / 学校派发的工作 → 任务', () {
+    test('社团 / 老师 / 学校派发的工作 → 任务', () async {
       // 注意不能带「活动」二字：那是个人安排线索，会让这条变成低置信度
       // （「社团 + 活动」正是下面那条用例要考的组合）。
       expect(classify('社团部长：把策划发我，记得带预算表。').type,
@@ -66,7 +66,7 @@ void main() {
       expect(classify('学校要求各班完成安全教育材料。').type, ArrangementType.task);
     });
 
-    test('讲座 / 宣讲 / 聚会 / 约饭 → 个人安排', () {
+    test('讲座 / 宣讲 / 聚会 / 约饭 → 个人安排', () async {
       for (final String text in <String>[
         '周六晚上一起去南门约饭。',
         '学院周五晚上有讲座，去听吗？',
@@ -77,7 +77,7 @@ void main() {
       }
     });
 
-    test('个人参加的竞赛 / 比赛 → 个人安排', () {
+    test('个人参加的竞赛 / 比赛 → 个人安排', () async {
       expect(classify('我报名了校数学竞赛，周日上午。').type,
           ArrangementType.personal);
       // B9 起要能看出「谁报的名」：只写「比赛」不说明是考试、学校派发
@@ -88,7 +88,7 @@ void main() {
   });
 
   group('低置信度', () {
-    test('两类线索都只有名词、都不足以定类型 → 不静默选择', () {
+    test('两类线索都只有名词、都不足以定类型 → 不静默选择', () async {
       // 「社团」是任务侧的角色词，「活动」是个人侧的活动词——两个都只是
       // 名词，既没有「谁要求」，也没有「我报名」，所以判不了。
       final ClassificationResult result =
@@ -101,7 +101,7 @@ void main() {
       expect(result.matched.length, 2);
     });
 
-    test('一边是工作、一边是个人安排 → 也算判不了', () {
+    test('一边是工作、一边是个人安排 → 也算判不了', () async {
       // 「提交活动策划」确实是工作，「约饭」确实是个人安排，
       // 两边都够强，谁也不能压过谁 → 交给人选。
       final ClassificationResult result =
@@ -113,7 +113,7 @@ void main() {
       expect(result.matched.length, 2);
     });
 
-    test('一个关键词都没有 → 不编造类型', () {
+    test('一个关键词都没有 → 不编造类型', () async {
       final ClassificationResult result =
           classify('【图书馆】您预约的研讨间 2 将于 19:30 到期，如需续用请在小程序内操作。');
 
@@ -127,7 +127,7 @@ void main() {
   });
 
   group('名称 / 时间 / 耗时', () {
-    test('名称去掉【】前缀与「说话人：」前缀', () {
+    test('名称去掉【】前缀与「说话人：」前缀', () async {
       expect(
         classify('原文', summary: '【教务通知】关于第 10 周课程调整的说明').title,
         '关于第 10 周课程调整的说明',
@@ -143,13 +143,13 @@ void main() {
       );
     });
 
-    test('只识别出日期时不补时刻', () {
+    test('只识别出日期时不补时刻', () async {
       final ClassificationResult result = classify('学习委员：作业周三前交。');
       expect(result.dueAt, isNotNull);
       expect(result.dueHasTime, isFalse, reason: '原文没写几点，不能补 00:00');
     });
 
-    test('预计耗时按原文读，读不出来就留空', () {
+    test('预计耗时按原文读，读不出来就留空', () async {
       expect(
         classify('实验报告周五前提交，大约需要两小时。').durationMinutes,
         120,
@@ -169,7 +169,7 @@ void main() {
       );
     });
 
-    test('原文与摘要都空时，结果是「判不了」而不是异常', () {
+    test('原文与摘要都空时，结果是「判不了」而不是异常', () async {
       final ClassificationResult result =
           classify('', summary: '');
       expect(result.type, isNull);

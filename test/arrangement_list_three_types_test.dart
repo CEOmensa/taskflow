@@ -124,19 +124,19 @@ void main() {
   testWidgets('清单页同屏展示三类安排，每张卡片都带类型标签',
       (WidgetTester tester) async {
     // 三类各建一条，时间都落在今天下午：会排进「今天」分组，不用翻很远。
-    store.createArrangement(
+    await store.createArrangement(
       type: ArrangementType.exam,
       title: '期中考试·电磁场',
       dueAt: DateTime(2026, 11, 16, 15),
       durationMinutes: 120,
     );
-    store.createArrangement(
+    await store.createArrangement(
       type: ArrangementType.task,
       title: '交大学物理实验报告',
       dueAt: DateTime(2026, 11, 16, 16),
       durationMinutes: 45,
     );
-    store.createArrangement(
+    await store.createArrangement(
       type: ArrangementType.personal,
       title: '去取快递·三号柜',
       dueAt: DateTime(2026, 11, 16, 17),
@@ -201,17 +201,17 @@ void main() {
   });
 
   testWidgets('三类都能在清单里直接勾完成', (WidgetTester tester) async {
-    final Arrangement exam = store.createArrangement(
+    final Arrangement exam = await store.createArrangement(
       type: ArrangementType.exam,
       title: '单元测验·信号与系统',
       dueAt: DateTime(2026, 11, 16, 15),
     );
-    final Arrangement task = store.createArrangement(
+    final Arrangement task = await store.createArrangement(
       type: ArrangementType.task,
       title: '写概率论作业',
       dueAt: DateTime(2026, 11, 16, 16),
     );
-    final Arrangement personal = store.createArrangement(
+    final Arrangement personal = await store.createArrangement(
       type: ArrangementType.personal,
       title: '班会·选课说明',
       dueAt: DateTime(2026, 11, 16, 17),
@@ -255,7 +255,7 @@ void main() {
 
   testWidgets('点考试卡片进的是统一安排详情：类型标签 + 「时间」而不是「截止时间」',
       (WidgetTester tester) async {
-    final Arrangement exam = store.createArrangement(
+    final Arrangement exam = await store.createArrangement(
       type: ArrangementType.exam,
       title: '期末考试·数字电路',
       dueAt: DateTime(2026, 11, 16, 15),
@@ -296,7 +296,7 @@ void main() {
       (WidgetTester tester) async {
     final Arrangement message = store.pendingMessages.first;
     final String originalText = message.originalText.trim();
-    final Arrangement? converted = store.convert(
+    final Arrangement? converted = await store.convert(
       message.messageId!,
       type: ArrangementType.exam,
       title: '转成考试的消息安排',
@@ -325,7 +325,7 @@ void main() {
 
   testWidgets('编辑安排：三类都能改，且允许把任务改成考试',
       (WidgetTester tester) async {
-    final Arrangement task = store.createArrangement(
+    final Arrangement task = await store.createArrangement(
       type: ArrangementType.task,
       title: '原来以为是作业',
       dueAt: DateTime(2026, 11, 16, 15),
@@ -378,7 +378,7 @@ void main() {
 
   testWidgets('删除考试安排：确认后从清单消失，撤销回来还是考试',
       (WidgetTester tester) async {
-    final Arrangement exam = store.createArrangement(
+    final Arrangement exam = await store.createArrangement(
       type: ArrangementType.exam,
       title: '待删的考试安排',
       dueAt: DateTime(2026, 11, 16, 15),
@@ -417,7 +417,7 @@ void main() {
 
   testWidgets('清单左滑删除个人安排：确认文案说「安排」而不是「任务」',
       (WidgetTester tester) async {
-    store.createArrangement(
+    await store.createArrangement(
       type: ArrangementType.personal,
       title: '待滑走的个人安排',
       dueAt: DateTime(2026, 11, 16, 15),
@@ -442,7 +442,7 @@ void main() {
     // 种子数据自带 AI 建议；没有就自己造一条，保证这条用例不是空转。
     if (store.aiSuggestions.isEmpty) {
       // B6 起没有 addEvent 这条中间层：建议就是一条带 isAiSuggested 的普通安排。
-      store.add(
+      await store.add(
         Arrangement(
           id: 'ai-test-1',
           messageState: MessageState.processed,

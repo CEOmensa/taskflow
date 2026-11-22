@@ -125,7 +125,7 @@ void main() {
 
   testWidgets('回收站里的消息不在待处理、也不在已处理', (WidgetTester tester) async {
     // msg-002 原本是待处理。
-    ArrangementStore.instance.moveToRecycle('msg-002');
+    await ArrangementStore.instance.moveToRecycle('msg-002');
     await openInbox(tester);
 
     expect(find.text('共 7 条'), findsOneWidget);
@@ -139,7 +139,7 @@ void main() {
   });
 
   testWidgets('手动创建的安排不出现在消息区域', (WidgetTester tester) async {
-    ArrangementStore.instance.addTask(
+    await ArrangementStore.instance.addTask(
       TaskItem(
         id: 'manual-b3-1',
         title: '手动建的安排不该出现在消息里',

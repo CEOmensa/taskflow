@@ -96,7 +96,7 @@ void main() {
   final DateTime today = AppDateUtils.dateOnly(fixedNow);
 
   group('类型体系', () {
-    test('只有三类，顺序固定为 考试 → 任务 → 个人安排', () {
+    test('只有三类，顺序固定为 考试 → 任务 → 个人安排', () async {
       expect(
         ArrangementType.values.map((ArrangementType t) => t.label).toList(),
         <String>['考试', '任务', '个人安排'],
@@ -108,7 +108,7 @@ void main() {
       );
     });
 
-    test('三类在演示数据里都出现，且没有第四种', () {
+    test('三类在演示数据里都出现，且没有第四种', () async {
       final List<CalendarEvent> events = DemoCalendarStore.instance.boardEvents;
       expect(events, isNotEmpty);
       for (final ArrangementType type in ArrangementType.values) {
@@ -120,7 +120,7 @@ void main() {
       }
     });
 
-    test('历史「学习计划」种子已按内容迁移成任务，未确认的仍是建议', () {
+    test('历史「学习计划」种子已按内容迁移成任务，未确认的仍是建议', () async {
       final ArrangementStore store = ArrangementStore.instance;
 
       // 原来那三条紫色块：复习、听力训练、错题复盘——都是「要做完的事」。
@@ -138,7 +138,7 @@ void main() {
           reason: '这条原来就是确认过的，迁移后不该突然变成建议');
     });
 
-    test('全应用不再有「学习计划」这类文案', () {
+    test('全应用不再有「学习计划」这类文案', () async {
       final List<String> forbidden = <String>[
         '学习计划',
         '课程任务',
@@ -162,7 +162,7 @@ void main() {
       );
     });
 
-    test('收集箱转安排：课程调整按「任务」预选，不凭空猜成考试', () {
+    test('收集箱转安排：课程调整按「任务」预选，不凭空猜成考试', () async {
       final InboxMessage message = InboxMockData.items(fixedNow).firstWhere(
         (InboxMessage m) => m.detail.contains('课程调整'),
       );
@@ -172,7 +172,7 @@ void main() {
       );
     });
 
-    test('收集箱转安排：写了「考试」的消息预选为考试', () {
+    test('收集箱转安排：写了「考试」的消息预选为考试', () async {
       final InboxMessage message = InboxMessage(
         id: 'msg-exam',
         summary: '高数期末考试安排',
@@ -188,7 +188,7 @@ void main() {
   });
 
   group('数据口径', () {
-    test('正式事件来自 confirmedArrangements，建议来自 aiSuggestions', () {
+    test('正式事件来自 confirmedArrangements，建议来自 aiSuggestions', () async {
       final ArrangementStore store = ArrangementStore.instance;
       final DemoCalendarStore calendar = DemoCalendarStore.instance;
 
@@ -219,7 +219,7 @@ void main() {
       expect(formalIds.intersection(suggestionIds), isEmpty);
     });
 
-    test('未确认 AI 建议不进正式区，也不进类型筛选的计数', () {
+    test('未确认 AI 建议不进正式区，也不进类型筛选的计数', () async {
       final DemoCalendarStore calendar = DemoCalendarStore.instance;
       final List<String> suggested = calendar.aiSuggestionEvents
           .map((CalendarEvent e) => e.id)
@@ -242,22 +242,22 @@ void main() {
           reason: '三类计数之和应当等于正式事件总数（建议不计入）');
     });
 
-    test('确认建议后，它立刻进入正式区（三处共用同一个 id）', () {
+    test('确认建议后，它立刻进入正式区（三处共用同一个 id）', () async {
       final DemoCalendarStore calendar = DemoCalendarStore.instance;
       final ArrangementStore store = ArrangementStore.instance;
       final String id = calendar.aiSuggestionEvents.first.id;
 
-      expect(store.confirmSuggestion(id), isTrue);
+      expect(await store.confirmSuggestion(id), isTrue);
 
       expect(calendar.confirmedEvents.any((CalendarEvent e) => e.id == id), isTrue);
       expect(calendar.aiSuggestionEvents.any((CalendarEvent e) => e.id == id), isFalse);
       expect(store.confirmedArrangements.any((Arrangement a) => a.id == id), isTrue);
     });
 
-    test('任务改了，日历跟着变（同一份数据，不是各算各的）', () {
+    test('任务改了，日历跟着变（同一份数据，不是各算各的）', () async {
       final int before = DemoCalendarStore.instance.onDay(today).length;
 
-      DemoTaskStore.instance.add(
+      await DemoTaskStore.instance.add(
         TaskItem(
           id: 'sync-1',
           title: '临时加的任务',
@@ -277,8 +277,8 @@ void main() {
       );
     });
 
-    test('任务删了，日历跟着消失', () {
-      DemoTaskStore.instance.add(
+    test('任务删了，日历跟着消失', () async {
+      await DemoTaskStore.instance.add(
         TaskItem(
           id: 'sync-2',
           title: '待删除的任务',
@@ -294,7 +294,7 @@ void main() {
         isTrue,
       );
 
-      DemoTaskStore.instance.removeById('sync-2');
+      await DemoTaskStore.instance.removeById('sync-2');
 
       expect(
         DemoCalendarStore.instance
@@ -305,11 +305,11 @@ void main() {
       );
     });
 
-    test('任务勾完成后，日历上的那一条也标记为完成', () {
+    test('任务勾完成后，日历上的那一条也标记为完成', () async {
       final String id = DemoTaskStore.instance.items
           .firstWhere((TaskItem t) => t.dueAt != null)
           .id;
-      DemoTaskStore.instance.toggle(id);
+      await DemoTaskStore.instance.toggle(id);
 
       final CalendarEvent event = DemoCalendarStore.instance.confirmedEvents
           .firstWhere((CalendarEvent e) => e.id == id);
@@ -317,9 +317,9 @@ void main() {
           reason: '任务已完成，日历上还画成未完成，两边状态对不上');
     });
 
-    test('没有截止时间的任务不进日历', () {
+    test('没有截止时间的任务不进日历', () async {
       final int before = DemoCalendarStore.instance.boardEvents.length;
-      DemoTaskStore.instance.add(
+      await DemoTaskStore.instance.add(
         const TaskItem(
           id: 'no-due',
           title: '没定时间的任务',

@@ -114,7 +114,7 @@ void main() {
     // （personal-002），那样就分不清点到的是哪一条了。
     // B6 起没有「日历独立事件」这条中间层：三类都走 createArrangement，
     // 写完立刻出现在概览（同一份 confirmedArrangements）。
-    ArrangementStore.instance.createArrangement(
+    await ArrangementStore.instance.createArrangement(
       id: 'ev-social',
       type: ArrangementType.personal,
       title: '班级团建',

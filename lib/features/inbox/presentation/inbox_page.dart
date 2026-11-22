@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_strings.dart';
@@ -138,15 +140,30 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
   /// 项目一没有通知监听，所以 AI 接管需要一个「消息从哪来」的演示入口。
   /// 生成之后如果接管是开着的，立刻跑一遍识别：
   /// 全自动模式下高置信度的那条会当场变成安排，先确认模式下会出现草稿。
-  void _simulateMessage() {
+  Future<void> _simulateMessage() async {
     final InboxMessage message = InboxMockData.simulated(now, _simulatedSeq++);
-    final bool added = DemoInboxStore.instance.addMessage(message);
+    final bool added;
+    try {
+      added = await DemoInboxStore.instance.addMessage(message);
+    } on LocalWriteException {
+      if (mounted) {
+        AppFeedback.writeFailed(context);
+      }
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
     if (!added) {
       AppFeedback.message(context, '这条演示消息已经生成过了，再点一次试试');
       return;
     }
+    // 「已生成」必须等消息真的落库之后再说（V2.8 R1）。
     final ({int drafted, int converted})? result =
-        _aiTakeover.enabled ? _aiTakeover.runPending() : null;
+        _aiTakeover.enabled ? await _aiTakeover.runPending() : null;
+    if (!mounted) {
+      return;
+    }
     if (result == null) {
       AppFeedback.message(context, '已生成一条演示消息（AI 接管未开启）');
       return;
@@ -252,7 +269,9 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
                     onMarkProcessed: () =>
                         InboxMessageActions.markProcessed(context, pending[i]),
                     onDelete: () =>
-                        InboxMessageActions.recycle(context, pending[i]),
+                        unawaited(
+                          InboxMessageActions.recycle(context, pending[i]),
+                        ),
                     onConfirmDelete: () =>
                         InboxMessageActions.confirmDelete(context),
                   ),

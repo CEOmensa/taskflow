@@ -85,13 +85,13 @@ void main() {
       (WidgetTester tester) async {
     // 两条消息分别转成考试和个人安排：B3 时这两类只能看到
     // 「考试，请在日历中查看」，B4 必须能真的点进去。
-    final Arrangement? exam = store.convert(
+    final Arrangement? exam = await store.convert(
       'msg-001',
       type: ArrangementType.exam,
       title: '消息转来的考试安排',
       dueAt: DateTime(2026, 11, 16, 9),
     );
-    final Arrangement? personal = store.convert(
+    final Arrangement? personal = await store.convert(
       'msg-004',
       type: ArrangementType.personal,
       title: '消息转来的个人安排',
@@ -139,7 +139,7 @@ void main() {
 
   testWidgets('已删除安排的考试消息：不给「查看关联安排」，只说安排已删除',
       (WidgetTester tester) async {
-    final Arrangement? exam = store.convert(
+    final Arrangement? exam = await store.convert(
       'msg-006',
       type: ArrangementType.exam,
       title: '会被删掉的考试安排',
@@ -147,7 +147,7 @@ void main() {
     );
     expect(exam, isNotNull);
     // 消息派生的安排是软删除：原消息还在已处理里，但不再给入口。
-    store.removeArrangementSnapshot(exam!.id);
+    await store.removeArrangementSnapshot(exam!.id);
 
     await openProcessed(tester);
     final Finder entry = find.text('会被删掉的考试安排');
@@ -168,19 +168,19 @@ void main() {
 
   testWidgets('三类安排都进同一个详情页，只有任务给「启动专注」',
       (WidgetTester tester) async {
-    final Arrangement exam = store.createArrangement(
+    final Arrangement exam = await store.createArrangement(
       type: ArrangementType.exam,
       title: '日历里的考试',
       dueAt: DateTime(2026, 11, 16, 9),
       durationMinutes: 90,
     );
-    final Arrangement task = store.createArrangement(
+    final Arrangement task = await store.createArrangement(
       type: ArrangementType.task,
       title: '日历里的任务',
       dueAt: DateTime(2026, 11, 16, 13),
       durationMinutes: 30,
     );
-    final Arrangement personal = store.createArrangement(
+    final Arrangement personal = await store.createArrangement(
       type: ArrangementType.personal,
       title: '日历里的个人安排',
       dueAt: DateTime(2026, 11, 16, 15),
@@ -252,7 +252,7 @@ void main() {
   testWidgets('AI 建议点开是只读面板：有「确认加入」，没有「编辑安排」',
       (WidgetTester tester) async {
     // 建议不是正式安排：它没有清单位置，也不该有编辑 / 删除这些动作。
-    store.add(
+    await store.add(
       Arrangement(
         id: 'suggest-enter',
         messageState: MessageState.processed,

@@ -58,21 +58,21 @@ class DemoInboxStore implements Listenable {
   /// 就地替换一条（转化、标记已处理、撤销都走这里）。
   ///
   /// 安排侧字段不会被抹掉：只按新消息更新原文 / 来源 / 状态。
-  void setAt(int index, InboxMessage message) {
-    _store.applyMessage(message);
+  Future<bool> setAt(int index, InboxMessage message) {
+    return _store.applyMessage(message);
   }
 
-  void removeAt(int index) {
+  Future<void> removeAt(int index) {
     final List<InboxMessage> list = items;
     if (index < 0 || index >= list.length) {
-      return;
+      return Future<void>.value();
     }
-    _store.removeMessage(list[index].id);
+    return _store.removeMessage(list[index].id);
   }
 
   /// 按原下标插回（撤销删除用）。
-  void insert(int index, InboxMessage message) {
-    _store.insertMessage(index, message);
+  Future<void> insert(int index, InboxMessage message) {
+    return _store.insertMessage(index, message);
   }
 
   /// 新增一条消息（手动导入 / 「模拟新消息」用），插到列表最前。
@@ -83,14 +83,14 @@ class DemoInboxStore implements Listenable {
   /// - 插入不会触发 AI 识别。识别由调用方显式调用
   ///   `AiTakeoverStore.runPending()`，因为「谁在什么时机触发 AI」属于
   ///   流程决策，不该藏在数据源里。
-  bool addMessage(InboxMessage message) {
+  Future<bool> addMessage(InboxMessage message) async {
     if (message.id.trim().isEmpty) {
       return false;
     }
     if (_store.byId(message.id) != null) {
       return false;
     }
-    _store.insertMessage(0, message);
+    await _store.insertMessage(0, message);
     return true;
   }
 
@@ -98,13 +98,13 @@ class DemoInboxStore implements Listenable {
   ///
   /// 不再物理删除：删掉的消息要在回收站里留 7 天，期间能恢复到清单。
   /// 返回 `false` 表示这条不是消息（手动安排）或找不到，调用方不该动界面。
-  bool moveToRecycle(String messageId) => _store.moveToRecycle(messageId);
+  Future<bool> moveToRecycle(String messageId) => _store.moveToRecycle(messageId);
 
   /// 撤销「删除」：把消息从回收站拿回删除前的状态（不建安排）。
-  bool undoRecycle(String messageId) => _store.undoRecycle(messageId);
+  Future<bool> undoRecycle(String messageId) => _store.undoRecycle(messageId);
 
   /// 把演示消息恢复成初始状态（「清理演示数据」用）。
-  void resetToSeed() => _store.resetToSeed();
+  Future<void> resetToSeed() => _store.resetToSeed();
 
   @visibleForTesting
   void resetForTest() => _store.resetForTest();

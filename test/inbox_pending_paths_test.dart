@@ -162,7 +162,7 @@ void main() {
     await expectPendingCount(tester, 7);
     expect(find.text(noticeSummary), findsNothing);
     expect(ArrangementStore.instance.recycledCount, 1);
-    expect(find.text('已移入回收站，7 天后自动清除（演示数据）'), findsOneWidget);
+    expect(find.text('已移入回收站，7 天后自动清除'), findsOneWidget);
 
     // 撤销：原地改状态，不新增记录
     final int recordsBefore = ArrangementStore.instance.all.length;

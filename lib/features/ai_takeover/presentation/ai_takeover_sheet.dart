@@ -55,9 +55,14 @@ class _AiTakeoverSheetState extends State<AiTakeoverSheet> {
     }
   }
 
-  void _toggle(bool value) {
+  Future<void> _toggle(bool value) async {
     if (value) {
-      final ({int drafted, int converted}) result = _store.enable();
+      // 开启接管期间会真的写库（生成草稿 / 转换安排），
+      // 所以「已启动」必须等提交完成再说（V2.8 R1）。
+      final ({int drafted, int converted}) result = await _store.enable();
+      if (!mounted) {
+        return;
+      }
       _notify(result);
     } else {
       _store.disable();
@@ -65,8 +70,12 @@ class _AiTakeoverSheetState extends State<AiTakeoverSheet> {
     }
   }
 
-  void _start() {
-    final ({int drafted, int converted}) result = _store.enable(mode: _store.mode);
+  Future<void> _start() async {
+    final ({int drafted, int converted}) result =
+        await _store.enable(mode: _store.mode);
+    if (!mounted) {
+      return;
+    }
     _notify(result);
     Navigator.of(context).pop();
   }

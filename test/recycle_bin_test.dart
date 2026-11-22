@@ -84,10 +84,10 @@ void main() {
   // ① 排序与剩余天数
   // ---------------------------------------------------------------------------
 
-  test('回收站按删除时间从晚到早排列', () {
-    store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 6)));
-    store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(hours: 1)));
-    store.moveToRecycle('msg-004', now: fixedNow.subtract(const Duration(days: 2)));
+  test('回收站按删除时间从晚到早排列', () async {
+    await store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 6)));
+    await store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(hours: 1)));
+    await store.moveToRecycle('msg-004', now: fixedNow.subtract(const Duration(days: 2)));
 
     final List<String?> order =
         store.recycled.map((Arrangement a) => a.messageId).toList();
@@ -96,7 +96,7 @@ void main() {
   });
 
   testWidgets('卡片显示正确的剩余天数', (WidgetTester tester) async {
-    store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 3)));
+    await store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 3)));
     await openRecycle(tester);
 
     // 7 天保留期 - 已过 3 天 = 还剩 4 天
@@ -106,7 +106,7 @@ void main() {
 
   testWidgets('卡片只显示一行辅助信息，不铺原消息长正文',
       (WidgetTester tester) async {
-    store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
+    await store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
     await openRecycle(tester);
 
     final Arrangement item = store.recycled.single;
@@ -122,11 +122,11 @@ void main() {
   // ② 7 天清理
   // ---------------------------------------------------------------------------
 
-  test('超过 7 天的清掉，未满 7 天的不动', () {
-    store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 7)));
-    store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 6, hours: 23)));
+  test('超过 7 天的清掉，未满 7 天的不动', () async {
+    await store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 7)));
+    await store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 6, hours: 23)));
 
-    final int removed = store.purgeExpired(now: fixedNow);
+    final int removed = await store.purgeExpired(now: fixedNow);
 
     expect(removed, 1);
     expect(store.byMessageId('msg-001'), isNull, reason: '整 7 天就该清');
@@ -135,8 +135,8 @@ void main() {
 
   testWidgets('进入回收站时自动清理过期记录，并如实提示',
       (WidgetTester tester) async {
-    store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 8)));
-    store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
+    await store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 8)));
+    await store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
 
     await openRecycle(tester);
 
@@ -151,7 +151,7 @@ void main() {
 
   testWidgets('永久删除必须先二次确认；取消后数据一点没变',
       (WidgetTester tester) async {
-    store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
+    await store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
     await openRecycle(tester);
 
     await openFirstDetail(tester);
@@ -172,7 +172,7 @@ void main() {
   });
 
   testWidgets('确认永久删除后记录消失', (WidgetTester tester) async {
-    store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
+    await store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
     await openRecycle(tester);
 
     await openFirstDetail(tester);
@@ -186,15 +186,15 @@ void main() {
     expect(find.text('回收站是空的'), findsOneWidget);
   });
 
-  test('永久删除挂着有效安排的消息：安排保留，转成没有来源的普通安排', () {
+  test('永久删除挂着有效安排的消息：安排保留，转成没有来源的普通安排', () async {
     // 先转成安排，再删消息（安排保持 active）
-    store.convert('msg-002',
+    await store.convert('msg-002',
         type: ArrangementType.task, title: '会被保留的安排');
-    store.moveToRecycle('msg-002', now: fixedNow);
+    await store.moveToRecycle('msg-002', now: fixedNow);
 
     expect(store.byMessageId('msg-002')!.arrangementState, ArrangementState.active);
 
-    store.purgeMessage('msg-002');
+    await store.purgeMessage('msg-002');
 
     final Arrangement? kept =
         store.arrangements.where((Arrangement a) => a.arrangementTitle == '会被保留的安排').firstOrNull;
@@ -212,7 +212,7 @@ void main() {
 
   testWidgets('从未生成过安排的消息：恢复时打开安排设置，可以改类型和名称',
       (WidgetTester tester) async {
-    store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
+    await store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
     await openRecycle(tester);
 
     await openFirstDetail(tester);
@@ -240,14 +240,14 @@ void main() {
     expect(after.deletedAt, isNull);
   });
 
-  test('安排已删除的消息：恢复后仍只有一条 active 安排，且复用原记录', () {
+  test('安排已删除的消息：恢复后仍只有一条 active 安排，且复用原记录', () async {
     // 种子里的 msg-003 就是 processed + deleted（标了已转化、任务已不存在）
     final Arrangement before = store.byMessageId('msg-003')!;
     expect(before.arrangementState, ArrangementState.deleted);
     final int total = store.all.length;
 
-    store.moveToRecycle('msg-003', now: fixedNow);
-    final Arrangement? restored = store.restoreFromRecycle(
+    await store.moveToRecycle('msg-003', now: fixedNow);
+    final Arrangement? restored = await store.restoreFromRecycle(
       'msg-003',
       type: ArrangementType.task,
       title: '恢复的安排',
@@ -264,9 +264,9 @@ void main() {
 
   testWidgets('已经挂着有效安排的消息：恢复不打开表单，也不建第二条',
       (WidgetTester tester) async {
-    store.convert('msg-002',
+    await store.convert('msg-002',
         type: ArrangementType.task, title: '原本就有的安排');
-    store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
+    await store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
     await openRecycle(tester);
 
     await openDetailOf(tester, '原本就有的安排');
@@ -286,7 +286,7 @@ void main() {
   });
 
   testWidgets('恢复之后：清单里立刻能看到这条安排', (WidgetTester tester) async {
-    store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
+    await store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
     await openRecycle(tester);
 
     await openFirstDetail(tester);
@@ -307,9 +307,9 @@ void main() {
   // ⑤ 域隔离与入口
   // ---------------------------------------------------------------------------
 
-  test('回收站消息不出现在待处理或已处理列表', () {
-    store.moveToRecycle('msg-001', now: fixedNow); // 原待处理
-    store.moveToRecycle('msg-005', now: fixedNow); // 原已处理
+  test('回收站消息不出现在待处理或已处理列表', () async {
+    await store.moveToRecycle('msg-001', now: fixedNow); // 原待处理
+    await store.moveToRecycle('msg-005', now: fixedNow); // 原已处理
 
     final Set<String> visible =
         DemoInboxStore.instance.items.map((InboxMessage m) => m.id).toSet();
@@ -321,26 +321,26 @@ void main() {
         isFalse);
   });
 
-  test('手动创建的安排不能进回收站', () {
-    final TaskItem created = DemoTaskStore.instance.add(
+  test('手动创建的安排不能进回收站', () async {
+    final TaskItem created = (await DemoTaskStore.instance.add(
       const TaskItem(id: 'task-b2-manual', title: '手动安排'),
-    )!;
+    ))!;
 
-    expect(store.moveToRecycle(created.id), isFalse,
+    expect(await store.moveToRecycle(created.id), isFalse,
         reason: '没有消息来源的安排进回收站没有意义');
     expect(store.recycled, isEmpty);
     expect(store.byId(created.id), isNotNull);
   });
 
-  test('「我的」页显示回收站真实条数', () {
+  test('「我的」页显示回收站真实条数', () async {
     expect(store.recycledCount, 0);
-    store.moveToRecycle('msg-001', now: fixedNow);
-    store.moveToRecycle('msg-002', now: fixedNow);
+    await store.moveToRecycle('msg-001', now: fixedNow);
+    await store.moveToRecycle('msg-002', now: fixedNow);
     expect(store.recycledCount, 2);
   });
 
   testWidgets('从「我的」点回收站能进到回收站页面', (WidgetTester tester) async {
-    store.moveToRecycle('msg-001', now: fixedNow);
+    await store.moveToRecycle('msg-001', now: fixedNow);
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light,
@@ -367,9 +367,9 @@ void main() {
   testWidgets('小屏 + 深色 + 1.35 倍字体：卡片不溢出、不裁字',
       (WidgetTester tester) async {
     // 三条不同长度的标题，最长的那条会占满两行
-    store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(hours: 2)));
-    store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 1)));
-    store.moveToRecycle('msg-009', now: fixedNow.subtract(const Duration(days: 5)));
+    await store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(hours: 2)));
+    await store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 1)));
+    await store.moveToRecycle('msg-009', now: fixedNow.subtract(const Duration(days: 5)));
 
     await openRecycle(
       tester,
@@ -397,7 +397,7 @@ void main() {
       'msg-006', 'msg-008', 'msg-009', 'msg-010',
     ];
     for (final String id in ids) {
-      store.moveToRecycle(id, now: fixedNow);
+      await store.moveToRecycle(id, now: fixedNow);
     }
 
     await openRecycle(tester);
@@ -417,7 +417,7 @@ void main() {
 
   testWidgets('未生成安排的回收站消息：卡片显示消息摘要，不显示「（无名称）」',
       (WidgetTester tester) async {
-    store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
+    await store.moveToRecycle('msg-002', now: fixedNow.subtract(const Duration(days: 1)));
     await openRecycle(tester);
 
     final Arrangement item = store.recycled.single;
@@ -432,7 +432,7 @@ void main() {
   testWidgets('未设置类型的回收站消息：卡片不虚构「个人安排」',
       (WidgetTester tester) async {
     // msg-001 是 pending + none：从未生成过安排，arrangementType 一定是空
-    store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 1)));
+    await store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 1)));
     await openRecycle(tester);
 
     expect(store.recycled.single.arrangementType, isNull);
@@ -448,11 +448,11 @@ void main() {
 
   testWidgets('已设置类型的回收站消息：只显示考试 / 任务 / 个人安排三者之一',
       (WidgetTester tester) async {
-    store.convert('msg-002', type: ArrangementType.exam, title: '高数期末');
-    store.convert('msg-007', type: ArrangementType.task, title: '策划稿');
-    store.convert('msg-004', type: ArrangementType.personal, title: '体检');
+    await store.convert('msg-002', type: ArrangementType.exam, title: '高数期末');
+    await store.convert('msg-007', type: ArrangementType.task, title: '策划稿');
+    await store.convert('msg-004', type: ArrangementType.personal, title: '体检');
     for (final String id in <String>['msg-002', 'msg-007', 'msg-004']) {
-      store.moveToRecycle(id, now: fixedNow.subtract(const Duration(days: 1)));
+      await store.moveToRecycle(id, now: fixedNow.subtract(const Duration(days: 1)));
     }
     await openRecycle(tester);
 
@@ -464,10 +464,10 @@ void main() {
     expect(find.textContaining('个人安排'), findsOneWidget);
   });
 
-  test('标题取值链：安排名 → 摘要 → 原文首行 → （无名称）', () {
+  test('标题取值链：安排名 → 摘要 → 原文首行 → （无名称）', () async {
     // ① 有安排名：用安排名，摘要不抢
-    final Arrangement withTitle = store.convert('msg-002',
-        type: ArrangementType.task, title: '安排名优先')!;
+    final Arrangement withTitle = (await store.convert('msg-002',
+        type: ArrangementType.task, title: '安排名优先'))!;
     expect(withTitle.suggestedTitle, '安排名优先');
     expect(withTitle.displayTitle, '安排名优先');
 
@@ -508,19 +508,19 @@ void main() {
   // ⑧ 撤销删除：守住「同一消息不能出现两条记录」
   // ---------------------------------------------------------------------------
 
-  test('撤销删除：记录数不增、复用原 id、deletedAt 清空、状态完整回滚', () {
+  test('撤销删除：记录数不增、复用原 id、deletedAt 清空、状态完整回滚', () async {
     const String id = 'msg-002';
     final Arrangement before = store.byMessageId(id)!;
     final int total = store.all.length;
     expect(before.messageState, MessageState.pending);
 
-    expect(store.moveToRecycle(id, now: fixedNow), isTrue);
+    expect(await store.moveToRecycle(id, now: fixedNow), isTrue);
     final Arrangement recycled = store.byMessageId(id)!;
     expect(recycled.messageState, MessageState.recycle);
     expect(recycled.deletedAt, isNotNull);
     expect(store.all.length, total, reason: '删除只是改状态，不新增也不删除记录');
 
-    expect(store.undoRecycle(id), isTrue);
+    expect(await store.undoRecycle(id), isTrue);
     final Arrangement after = store.byMessageId(id)!;
 
     expect(store.all.length, total, reason: '撤销不能新增记录');
@@ -537,16 +537,16 @@ void main() {
     expect(after.arrangementState, before.arrangementState);
   });
 
-  test('撤销删除：挂着有效安排的消息回到「已处理 + 有效安排」', () {
+  test('撤销删除：挂着有效安排的消息回到「已处理 + 有效安排」', () async {
     const String id = 'msg-002';
-    store.convert(id, type: ArrangementType.task, title: '撤销前就有的安排');
+    await store.convert(id, type: ArrangementType.task, title: '撤销前就有的安排');
     final int total = store.all.length;
 
-    store.moveToRecycle(id, now: fixedNow);
+    await store.moveToRecycle(id, now: fixedNow);
     expect(store.byMessageId(id)!.arrangementState, ArrangementState.active,
         reason: '删除消息不动安排');
 
-    expect(store.undoRecycle(id), isTrue);
+    expect(await store.undoRecycle(id), isTrue);
     final Arrangement after = store.byMessageId(id)!;
     expect(store.all.length, total);
     expect(after.messageState, MessageState.processed);
@@ -559,7 +559,7 @@ void main() {
       (WidgetTester tester) async {
     // 这条守的是「恢复路径也不许猜类型」：表单默认值可以改，
     // 但用户什么都没动就点确认时，落库的必须是他看到的那一个。
-    store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 1)));
+    await store.moveToRecycle('msg-001', now: fixedNow.subtract(const Duration(days: 1)));
     await openRecycle(tester);
     await openFirstDetail(tester);
     await tester.tap(find.widgetWithText(PrimaryButton, '恢复到清单'));

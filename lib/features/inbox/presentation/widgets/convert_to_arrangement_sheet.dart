@@ -601,7 +601,7 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
           children: <Widget>[
             StatusTag(label: '类型：${_type.label}', tone: StatusTone.brand),
             const StatusTag(
-                label: '演示数据 · 退出后不保存', tone: StatusTone.neutral),
+                label: '保存到本机', tone: StatusTone.neutral),
           ],
         ),
         const SizedBox(height: AppSpacing.l),

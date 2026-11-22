@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../app/app_config.dart';
@@ -136,7 +138,7 @@ class _DashboardPageState extends State<DashboardPage>
         break;
       }
     }
-    _motion.toggle(
+    unawaited(_motion.toggle(
       arrangement,
       // 找不到落点（理论上不会发生：卡片就是从这些分组里画出来的）
       // 时退回直接改状态，不硬塞一个假位置。
@@ -144,7 +146,7 @@ class _DashboardPageState extends State<DashboardPage>
       index: index,
       nextId: nextId,
       reduceMotion: context.reduceMotion || group == null,
-    );
+    ));
   }
 
   /// 完成反馈：短句 + 4 秒内可撤销（撤销动作由共享动效层给）。

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../../core/utils/app_clock.dart';
@@ -192,7 +194,7 @@ class AiTakeoverStore extends ChangeNotifier {
   ///
   /// 返回这一趟处理的结果，调用方据此给一句如实的提示
   /// （「已生成 3 条待确认内容」/「自动加入了 1 条安排」）。
-  ({int drafted, int converted}) enable({AiTakeoverMode? mode}) {
+  Future<({int drafted, int converted})> enable({AiTakeoverMode? mode}) {
     final bool changed = !_enabled || (mode != null && mode != _mode);
     _enabled = true;
     if (mode != null) {
@@ -224,7 +226,7 @@ class AiTakeoverStore extends ChangeNotifier {
     notifyListeners();
     if (_enabled) {
       // 从「先确认」切到「全自动」：已经生成过草稿的高置信度消息应当立刻转换。
-      runPending();
+      unawaited(runPending());
     }
   }
 
@@ -278,7 +280,7 @@ class AiTakeoverStore extends ChangeNotifier {
   ///
   /// 调用时机：开启接管、切换模式、手动导入消息、点「模拟新消息」。
   /// **不在 build 里调**——它会写数据源。
-  ({int drafted, int converted}) runPending({DateTime? now}) {
+  Future<({int drafted, int converted})> runPending({DateTime? now}) async {
     if (!_enabled) {
       return (drafted: 0, converted: 0);
     }
@@ -313,7 +315,7 @@ class AiTakeoverStore extends ChangeNotifier {
       drafted++;
 
       if (_mode == AiTakeoverMode.automatic && draft.isHighConfidence) {
-        final Arrangement? created = store.convert(
+        final Arrangement? created = await store.convert(
           messageId,
           type: draft.type!,
           title: draft.title,

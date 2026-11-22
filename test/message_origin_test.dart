@@ -76,7 +76,7 @@ void main() {
   // ---------------------------------------------------------------------
 
   group('来源文案口径', () {
-    test('群聊：应用 · 群名 · 发送人', () {
+    test('群聊：应用 · 群名 · 发送人', () async {
       const MessageOrigin origin = MessageOrigin(
         app: MessageSource.wechat,
         type: MessageSourceType.group,
@@ -91,7 +91,7 @@ void main() {
       );
     });
 
-    test('群聊缺发送人：明确写「发送人未知」，不留空', () {
+    test('群聊缺发送人：明确写「发送人未知」，不留空', () async {
       const MessageOrigin origin = MessageOrigin(
         app: MessageSource.wechat,
         type: MessageSourceType.group,
@@ -101,7 +101,7 @@ void main() {
       expect(origin.parts.last.inferred, isTrue);
     });
 
-    test('群聊缺群名：明确写「群聊名称未知」，不退化成私聊的样子', () {
+    test('群聊缺群名：明确写「群聊名称未知」，不退化成私聊的样子', () async {
       const MessageOrigin origin = MessageOrigin(
         app: MessageSource.wechat,
         type: MessageSourceType.group,
@@ -110,7 +110,7 @@ void main() {
       expect(origin.compactLabel, '微信 · 群聊名称未知 · 张三');
     });
 
-    test('私聊：应用 + 发送人，不出现群名占位', () {
+    test('私聊：应用 + 发送人，不出现群名占位', () async {
       const MessageOrigin origin = MessageOrigin(
         app: MessageSource.wechat,
         type: MessageSourceType.direct,
@@ -119,7 +119,7 @@ void main() {
       expect(origin.compactLabel, '微信 · 李四');
     });
 
-    test('私聊缺发送人：仍然说清楚缺了什么', () {
+    test('私聊缺发送人：仍然说清楚缺了什么', () async {
       const MessageOrigin origin = MessageOrigin(
         app: MessageSource.wechat,
         type: MessageSourceType.direct,
@@ -127,7 +127,7 @@ void main() {
       expect(origin.compactLabel, '微信 · 发送人未知');
     });
 
-    test('其他来源：短信带发送方名称', () {
+    test('其他来源：短信带发送方名称', () async {
       const MessageOrigin origin = MessageOrigin(
         app: MessageSource.sms,
         type: MessageSourceType.other,
@@ -136,7 +136,7 @@ void main() {
       expect(origin.compactLabel, '短信 · 图书馆');
     });
 
-    test('只有应用：不补任何占位词', () {
+    test('只有应用：不补任何占位词', () async {
       const MessageOrigin origin = MessageOrigin(
         app: MessageSource.campus,
         type: MessageSourceType.other,
@@ -144,13 +144,13 @@ void main() {
       expect(origin.compactLabel, '教务通知');
     });
 
-    test('完全没有来源：来源未知', () {
+    test('完全没有来源：来源未知', () async {
       expect(MessageOrigin.unknown.isEmpty, isTrue);
       expect(MessageOrigin.unknown.compactLabel, '来源未知');
       expect(MessageOrigin.unknown.parts.single.inferred, isTrue);
     });
 
-    test('空白字符串不算「有值」', () {
+    test('空白字符串不算「有值」', () async {
       const MessageOrigin origin = MessageOrigin(
         app: MessageSource.wechat,
         type: MessageSourceType.group,
@@ -163,7 +163,7 @@ void main() {
     });
   });
 
-  test('完成任务后来源不丢：copyWith 原样带过去', () {
+  test('完成任务后来源不丢：copyWith 原样带过去', () async {
     const MessageOrigin origin = MessageOrigin(
       app: MessageSource.wechat,
       type: MessageSourceType.group,
@@ -184,7 +184,7 @@ void main() {
     expect(done.hasOrigin, isTrue);
   });
 
-  test('手动任务没有来源：origin 为空，不生成任何占位', () {
+  test('手动任务没有来源：origin 为空，不生成任何占位', () async {
     final TaskItem manual = TaskItem(
       id: 't2',
       title: '买面包板',

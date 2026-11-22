@@ -69,14 +69,14 @@ void main() {
   ///
   /// 不手搓 `Arrangement(...)`：手搓能造出任何状态，包括库里永远不会出现的
   /// 状态；走 `convert` + `moveToRecycle` 才是用户真的会遇到的那条路。
-  Arrangement recycleWithArrangement() {
-    final Arrangement created = store.convert(
+  Future<Arrangement> recycleWithArrangement() async {
+    final Arrangement created = (await store.convert(
       'msg-007',
       type: ArrangementType.task,
       title: '把活动策划发给王宇',
       dueAt: DateTime(2026, 11, 15, 17),
-    )!;
-    expect(store.moveToRecycle('msg-007'), isTrue);
+    ))!;
+    expect(await store.moveToRecycle('msg-007'), isTrue);
     expect(store.byId(created.id)!.isActive, isTrue, reason: '删消息不许连带删安排');
     return created;
   }
@@ -131,7 +131,7 @@ void main() {
 
   testWidgets('消息已生成 active 安排后进入回收站，清单仍显示该安排',
       (WidgetTester tester) async {
-    final Arrangement a = recycleWithArrangement();
+    final Arrangement a = await recycleWithArrangement();
     await openApp(tester);
     await openWorkbenchTab(tester, '清单');
 
@@ -144,7 +144,7 @@ void main() {
   });
 
   testWidgets('同一情况下，概览仍显示该安排', (WidgetTester tester) async {
-    final Arrangement a = recycleWithArrangement();
+    final Arrangement a = await recycleWithArrangement();
     await openApp(tester);
 
     expect(recent(a.arrangementTitle!), findsOneWidget);
@@ -162,7 +162,7 @@ void main() {
   });
 
   testWidgets('同一情况下，日历仍显示该安排', (WidgetTester tester) async {
-    final Arrangement a = recycleWithArrangement();
+    final Arrangement a = await recycleWithArrangement();
     await openApp(tester);
     await openCalendar(tester);
 
@@ -177,7 +177,7 @@ void main() {
   });
 
   testWidgets('回收站只隐藏消息，不隐藏关联安排', (WidgetTester tester) async {
-    final Arrangement a = recycleWithArrangement();
+    final Arrangement a = await recycleWithArrangement();
 
     // 消息侧：离开待处理与已处理，进入回收站。
     expect(store.recycled.any((Arrangement r) => r.id == a.id), isTrue);
@@ -205,10 +205,10 @@ void main() {
 
   testWidgets('永久删除消息后，安排转为无来源安排，清单、概览和日历仍显示',
       (WidgetTester tester) async {
-    final Arrangement before = recycleWithArrangement();
+    final Arrangement before = await recycleWithArrangement();
     final String title = before.arrangementTitle!;
 
-    expect(store.purgeMessage('msg-007'), isTrue);
+    expect(await store.purgeMessage('msg-007'), isTrue);
 
     // 只是把消息字段剥掉，安排本身还在。
     final Arrangement after = store.byId(before.id)!;
@@ -242,7 +242,7 @@ void main() {
 
   testWidgets('未确认 AI 建议仍不显示在概览', (WidgetTester tester) async {
     // 顺带守住另一头：撤回回收站过滤**不等于**放开 AI 建议。
-    store.add(
+    await store.add(
       Arrangement(
         id: 'suggest-1',
         messageId: null,
@@ -267,7 +267,7 @@ void main() {
 
   testWidgets('同一 arrangementId 在清单、概览和日历中保持一致',
       (WidgetTester tester) async {
-    final Arrangement a = recycleWithArrangement();
+    final Arrangement a = await recycleWithArrangement();
     final String title = a.arrangementTitle!;
     await openApp(tester);
 

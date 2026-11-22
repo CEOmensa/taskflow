@@ -68,7 +68,7 @@ void main() {
     final Arrangement target = store.confirmedArrangements.first;
     expect(target.isCompleted, isFalse);
 
-    store.toggle(target.id);
+    await store.toggle(target.id);
     await restart();
 
     expect(store.byId(target.id)?.isCompleted, isTrue);
@@ -76,7 +76,7 @@ void main() {
 
   test('新建安排插在最前，重开数据库后顺序不变', () async {
     await boot(seed: ArrangementStore.buildInitialSeed());
-    final Arrangement created = store.createArrangement(
+    final Arrangement created = await store.createArrangement(
       type: ArrangementType.task,
       title: '刚加的任务',
     );
@@ -92,7 +92,7 @@ void main() {
     final Arrangement pending = store.pendingMessages.first;
     final String messageId = pending.messageId!;
 
-    final Arrangement? converted = store.convert(
+    final Arrangement? converted = await store.convert(
       messageId,
       type: ArrangementType.task,
       title: '转化出来的安排',
@@ -120,21 +120,21 @@ void main() {
     await boot(seed: ArrangementStore.buildInitialSeed());
     final Arrangement pending = store.pendingMessages.first;
     final String messageId = pending.messageId!;
-    final Arrangement? converted = store.convert(
+    final Arrangement? converted = await store.convert(
       messageId,
       type: ArrangementType.task,
       title: '会被回收的安排',
     );
     expect(converted, isNotNull);
 
-    store.moveToRecycle(messageId);
+    await store.moveToRecycle(messageId);
     await restart();
 
     final Arrangement? recycled = store.byMessageId(messageId);
     expect(recycled!.messageState, MessageState.recycle);
     expect(recycled.deletedAt, isNotNull);
 
-    store.restoreFromRecycle(messageId);
+    await store.restoreFromRecycle(messageId);
     await restart();
 
     final Arrangement? restored = store.byMessageId(messageId);
@@ -147,14 +147,14 @@ void main() {
     await boot(seed: ArrangementStore.buildInitialSeed());
     final Arrangement pending = store.pendingMessages.first;
     final String messageId = pending.messageId!;
-    final Arrangement converted = store.convert(
+    final Arrangement converted = (await store.convert(
       messageId,
       type: ArrangementType.task,
       title: '删消息也不该消失的安排',
-    )!;
+    ))!;
 
-    store.moveToRecycle(messageId);
-    store.purgeMessage(messageId);
+    await store.moveToRecycle(messageId);
+    await store.purgeMessage(messageId);
     await restart();
 
     final Arrangement? kept = store.byId(converted.id);
@@ -167,10 +167,10 @@ void main() {
   test('清空演示数据后重开：落库的是新种子，不是旧操作结果', () async {
     await boot(seed: ArrangementStore.buildInitialSeed());
     final Arrangement target = store.confirmedArrangements.first;
-    store.toggle(target.id);
+    await store.toggle(target.id);
     await store.flush();
 
-    store.resetToSeed();
+    await store.resetToSeed();
     await restart();
 
     final Arrangement? reloaded = store.byId(target.id);
@@ -186,7 +186,7 @@ void main() {
       return;
     }
     final Arrangement suggestion = suggestions.first;
-    expect(store.confirmSuggestion(suggestion.id), isTrue);
+    expect(await store.confirmSuggestion(suggestion.id), isTrue);
 
     await restart();
 

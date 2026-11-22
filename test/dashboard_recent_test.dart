@@ -58,7 +58,7 @@ void main() {
   }
 
   group('分组', () {
-    test('三类混排：逾期 / 今天 / 接下来 / 无期限 / 已完成各归各位', () {
+    test('三类混排：逾期 / 今天 / 接下来 / 无期限 / 已完成各归各位', () async {
       final List<Arrangement> items = <Arrangement>[
         make(
           id: 'overdue-task',
@@ -97,7 +97,7 @@ void main() {
       expect(groupsOf(groups, 'done-task'), <RecentGroup>[RecentGroup.completed]);
     });
 
-    test('一条只进一个组：已完成的逾期任务只算「已完成」，不重复计入逾期', () {
+    test('一条只进一个组：已完成的逾期任务只算「已完成」，不重复计入逾期', () async {
       final Arrangement completedOverdue = make(
         id: 'x',
         type: ArrangementType.task,
@@ -111,7 +111,7 @@ void main() {
       expect(groups[RecentGroup.overdue], isEmpty);
     });
 
-    test('没有时间的安排永远不判逾期，进「无明确时间」', () {
+    test('没有时间的安排永远不判逾期，进「无明确时间」', () async {
       final Map<RecentGroup, List<Arrangement>> groups =
           groupRecentArrangements(
         <Arrangement>[make(id: 'n', type: ArrangementType.task)],
@@ -121,7 +121,7 @@ void main() {
       expect(groups[RecentGroup.noDue], hasLength(1));
     });
 
-    test('只知道日期（dueHasTime = false）按当天结束算，今天不算逾期', () {
+    test('只知道日期（dueHasTime = false）按当天结束算，今天不算逾期', () async {
       final Arrangement todayOnly = make(
         id: 'day-only',
         type: ArrangementType.personal,
@@ -150,7 +150,7 @@ void main() {
   });
 
   group('组内排序', () {
-    test('按时间升序，没时间的排最后', () {
+    test('按时间升序，没时间的排最后', () async {
       // 两条都放在今天、且都在 09:30 之后——否则会先被判成逾期、
       // 直接进「已逾期」组，就测不到组内排序了。
       final Map<RecentGroup, List<Arrangement>> groups =
@@ -177,7 +177,7 @@ void main() {
       expect(todayIds, <String>['early', 'late']);
     });
 
-    test('同一时刻按标题排，顺序稳定（新增一条不会让两条互换）', () {
+    test('同一时刻按标题排，顺序稳定（新增一条不会让两条互换）', () async {
       final DateTime sameTime = DateTime(2026, 11, 15, 14);
       final Map<RecentGroup, List<Arrangement>> groups =
           groupRecentArrangements(<Arrangement>[
@@ -205,7 +205,7 @@ void main() {
   });
 
   group('组头措辞', () {
-    test('全是任务说「已逾期」', () {
+    test('全是任务说「已逾期」', () async {
       expect(
         overdueGroupLabel(<Arrangement>[
           make(id: 't', type: ArrangementType.task),
@@ -214,7 +214,7 @@ void main() {
       );
     });
 
-    test('全是考试与个人安排说「已过期」', () {
+    test('全是考试与个人安排说「已过期」', () async {
       expect(
         overdueGroupLabel(<Arrangement>[
           make(id: 'e', type: ArrangementType.exam),
@@ -224,7 +224,7 @@ void main() {
       );
     });
 
-    test('混排说「已逾期／已过期」', () {
+    test('混排说「已逾期／已过期」', () async {
       expect(
         overdueGroupLabel(<Arrangement>[
           make(id: 't', type: ArrangementType.task),
@@ -234,7 +234,7 @@ void main() {
       );
     });
 
-    test('概览组头走同一套措辞', () {
+    test('概览组头走同一套措辞', () async {
       final Map<RecentGroup, List<Arrangement>> groups =
           groupRecentArrangements(<Arrangement>[
         make(
@@ -249,7 +249,7 @@ void main() {
       );
     });
 
-    test('单条卡片仍说自己的状态：任务逾期、考试过期', () {
+    test('单条卡片仍说自己的状态：任务逾期、考试过期', () async {
       final Arrangement task = make(
         id: 't',
         type: ArrangementType.task,
@@ -272,7 +272,7 @@ void main() {
   });
 
   group('今日进度', () {
-    test('只数 dueAt 在今天的安排，没时间的进不了分母', () {
+    test('只数 dueAt 在今天的安排，没时间的进不了分母', () async {
       final ({int completed, int pending, int overdue}) progress =
           todayProgress(<Arrangement>[
         make(
@@ -299,7 +299,7 @@ void main() {
       expect(progress.overdue, 0);
     });
 
-    test('今天已经过了时刻的算进 overdue（pending 的子集，不相加）', () {
+    test('今天已经过了时刻的算进 overdue（pending 的子集，不相加）', () async {
       final ({int completed, int pending, int overdue}) progress =
           todayProgress(<Arrangement>[
         make(
@@ -314,7 +314,7 @@ void main() {
   });
 
   group('数据源口径', () {
-    test('未确认的 AI 建议不进正式安排；确认后才进', () {
+    test('未确认的 AI 建议不进正式安排；确认后才进', () async {
       // 这里只验规则本身：confirmedArrangements 的定义在 store 里，
       // 页面测试会再验一次「页面上真的看不见它」。
       final Arrangement suggestion = make(

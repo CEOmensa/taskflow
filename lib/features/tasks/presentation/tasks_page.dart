@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_strings.dart';
@@ -139,6 +141,7 @@ class _TasksPageState extends State<TasksPage>
       vsync: this,
       store: _store,
       onFeedback: _showCompletionSnack,
+      onStorageError: _showStorageError,
     )..addListener(_onMotionChanged);
   }
 
@@ -225,17 +228,33 @@ class _TasksPageState extends State<TasksPage>
   ///
   /// 快速路径固定建「任务」：输入框上写的就是「任务名称」。要建考试或
   /// 个人安排走下面的「添加任务 · 设置时间等」，那里有三类选择。
-  void _quickAdd() {
+  Future<void> _quickAdd() async {
     final String text = _quickAddController.text.trim();
     if (text.isEmpty) {
       // 空输入不创建任何东西，只提示一次，避免“点了没反应”。
       AppFeedback.message(context, '先输入任务名称再添加');
       return;
     }
-    final Arrangement created = _store.createArrangement(
-      type: ArrangementType.task,
-      title: text,
-    );
+    // 提交中不接受第二次点击：连点两下会变成两条一模一样的安排。
+    if (_store.hasPendingWrites) {
+      return;
+    }
+    final Arrangement created;
+    try {
+      created = await _store.createArrangement(
+        type: ArrangementType.task,
+        title: text,
+      );
+    } on LocalWriteException {
+      // 写库失败：输入框里的字**不清空**，用户可以直接再点一次重试。
+      if (mounted) {
+        AppFeedback.writeFailed(context);
+      }
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
     // 新安排加进来后若当前筛选/搜索看不到它，就一起清掉，
     // 保证「加了却看不见」这种事不会发生。
     if (!_matches(created)) {
@@ -247,9 +266,10 @@ class _TasksPageState extends State<TasksPage>
     }
     _quickAddController.clear();
     _quickAddFocus.unfocus();
+    // 这里的「已添加」是**提交成功之后**才说的（V2.8 R1）。
     AppFeedback.message(
       context,
-      '已添加「$text」· 未设截止时间 · 退出后不保存',
+      '已添加「$text」· 未设截止时间 · 已保存到本机',
     );
   }
 
@@ -299,7 +319,7 @@ class _TasksPageState extends State<TasksPage>
     final List<Arrangement> before =
         _items.where(_matches).toList(growable: false);
     final _Anchor? anchor = _anchorOf(before, arrangement.id);
-    _motion.toggle(
+    unawaited(_motion.toggle(
       arrangement,
       // 找不到落点（当前筛选下看不见它）时退回「直接改状态」，
       // 不硬塞一个假位置让卡片跳到别的组里。
@@ -307,7 +327,7 @@ class _TasksPageState extends State<TasksPage>
       index: anchor?.index ?? 0,
       nextId: anchor?.nextId,
       reduceMotion: context.reduceMotion || anchor == null,
-    );
+    ));
   }
 
   /// 勾选反馈：短句 + 4 秒内可撤销。
@@ -336,6 +356,30 @@ class _TasksPageState extends State<TasksPage>
     );
   }
 
+  /// 本地保存失败的统一出口。
+  ///
+  /// 这条提示与「已标记完成」**互斥**：动效层只有提交成功才会回调 [onFeedback]，
+  /// 失败时走这里。两者同时出现就说明又退回了 write-behind 那套假成功。
+  void _showStorageError() {
+    if (!mounted) {
+      return;
+    }
+    AppFeedback.writeFailed(context);
+  }
+
+  /// 撤销删除（提示条上的按钮）。
+  ///
+  /// 撤销同样要落库：写失败就说「没生效」，不能只是把提示条换成「已撤销」。
+  Future<void> _restoreRemoved(Arrangement snapshot, int index) async {
+    try {
+      await _store.restoreRemoved(snapshot, index: index);
+    } on LocalWriteException {
+      if (mounted) {
+        AppFeedback.writeFailed(context);
+      }
+    }
+  }
+
   /// 左滑到触发位的二次确认。
   ///
   /// 返回 false 的三种情况都算取消：点「取消」、系统返回键、点弹窗外部。
@@ -351,7 +395,7 @@ class _TasksPageState extends State<TasksPage>
           ? '「${arrangement.displayTitle}」将从清单移除，原消息会保留并标注'
               '「关联安排已删除」。'
           : '「${arrangement.displayTitle}」将从清单移除。',
-      footnote: '演示数据：只从当前列表移除，不会写入真实数据库。',
+      footnote: '删除后可在提示条上撤销；改动会写入本机加密数据库。',
       confirmLabel: '删除',
       cancelLabel: '取消',
       dangerous: true,
@@ -365,12 +409,23 @@ class _TasksPageState extends State<TasksPage>
   /// 用 [ArrangementStore.removeArrangementSnapshot] 而不是「先记 TaskItem
   /// 再恢复」：考试与个人安排没有 `TaskItem` 形态，走那条路撤销回来会退化成
   /// 任务型。快照里带着原样的类型、时间、来源和原文。
-  void _dismiss(Arrangement arrangement) {
-    final ({Arrangement snapshot, int index})? removed =
-        _store.removeArrangementSnapshot(arrangement.id);
+  Future<void> _dismiss(Arrangement arrangement) async {
+    final ({Arrangement snapshot, int index})? removed;
+    try {
+      removed = await _store.removeArrangementSnapshot(arrangement.id);
+    } on LocalWriteException {
+      if (mounted) {
+        AppFeedback.writeFailed(context);
+      }
+      return;
+    }
     if (removed == null) {
       return;
     }
+    if (!mounted) {
+      return;
+    }
+    final ({Arrangement snapshot, int index}) result = removed;
     final ScaffoldMessengerState? messenger =
         ScaffoldMessenger.maybeOf(context);
     if (messenger == null) {
@@ -388,10 +443,7 @@ class _TasksPageState extends State<TasksPage>
         persist: false,
         action: SnackBarAction(
           label: '撤销',
-          onPressed: () => _store.restoreRemoved(
-            removed.snapshot,
-            index: removed.index,
-          ),
+          onPressed: () => _restoreRemoved(result.snapshot, result.index),
         ),
       ),
     );
@@ -467,7 +519,7 @@ class _TasksPageState extends State<TasksPage>
               '回车 = 只记一条任务名称（显示「未设置截止时间」，不算逾期）；'
               '点「添加安排」可以选考试 / 任务 / 个人安排，并设时间、耗时和备注。'
               '清单里三类都会出现，卡片上标着类型。'
-              '演示模式：改动只存在内存（概览、日历会同步变化），退出应用后恢复初始数据。',
+              '改动会写入本机加密数据库：概览、日历同步变化，关掉应用再打开也还在。',
               style: AppTypography.caption(context),
             ),
           ),
@@ -719,6 +771,8 @@ class _TasksPageState extends State<TasksPage>
       now: now,
       onTap: () => _openDetail(arrangement),
       onToggle: () => _toggle(arrangement),
+      // 提交中：转圈 + 禁点。状态来自数据层，不是页面自己猜的。
+      pending: _store.isWriting(arrangement.id),
       onConfirmDelete: () => _confirmDelete(arrangement),
       onDismissed: () => _dismiss(arrangement),
     );

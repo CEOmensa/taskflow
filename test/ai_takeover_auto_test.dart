@@ -75,9 +75,9 @@ void main() {
   ];
 
   group('全自动模式', () {
-    test('高置信度消息自动转为清单', () {
+    test('高置信度消息自动转为清单', () async {
       final ({int drafted, int converted}) result =
-          AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
+          await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
 
       expect(result.converted, 6);
       for (final String id in highConfidenceIds) {
@@ -97,8 +97,8 @@ void main() {
       );
     });
 
-    test('低置信度消息仍留在待处理，并说明为什么判不了', () {
-      AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
+    test('低置信度消息仍留在待处理，并说明为什么判不了', () async {
+      await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
 
       final Set<String> pending = <String>{
         for (final Arrangement a in ArrangementStore.instance.pendingMessages)
@@ -129,8 +129,8 @@ void main() {
       }
     });
 
-    test('自动转换后进入已处理二级列表', () {
-      AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
+    test('自动转换后进入已处理二级列表', () async {
+      await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
 
       final Set<String> processed = <String>{
         for (final Arrangement a in ArrangementStore.instance.processedMessages)
@@ -142,8 +142,8 @@ void main() {
       expect(ArrangementStore.instance.pendingMessageCount, 2);
     });
 
-    test('清单、概览、日历同步出现', () {
-      AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
+    test('清单、概览、日历同步出现', () async {
+      await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
 
       // 清单（任务投影）
       expect(DemoTaskStore.instance.byId('msg-002'), isNotNull);
@@ -164,8 +164,8 @@ void main() {
       );
     });
 
-    test('来源和原文保持一致', () {
-      AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
+    test('来源和原文保持一致', () async {
+      await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
 
       final Arrangement converted =
           ArrangementStore.instance.byMessageId('msg-002')!;
@@ -178,12 +178,12 @@ void main() {
       expect(converted.arrangementTitle, '高数作业明天上课前交，别忘啦');
     });
 
-    test('同一消息不会重复生成安排', () {
-      AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
+    test('同一消息不会重复生成安排', () async {
+      await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
       final int recordsAfterFirst = ArrangementStore.instance.all.length;
 
       // 再跑两遍（切模式也会触发一遍），一条都不能多。
-      AiTakeoverStore.instance.runPending();
+      await AiTakeoverStore.instance.runPending();
       AiTakeoverStore.instance.setMode(AiTakeoverMode.confirm);
       AiTakeoverStore.instance.setMode(AiTakeoverMode.automatic);
 
@@ -199,8 +199,8 @@ void main() {
       }
     });
 
-    test('AI 不会自动删除或永久删除消息', () {
-      AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
+    test('AI 不会自动删除或永久删除消息', () async {
+      await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
 
       expect(ArrangementStore.instance.recycledCount, 0);
       expect(
@@ -214,7 +214,7 @@ void main() {
     });
 
     testWidgets('界面：清单里能看到 AI 自动加的那条', (WidgetTester tester) async {
-      AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
+      await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
 
       await tester.pumpWidget(const TaskFlowApp());
       await tester.pumpAndSettle();

@@ -98,8 +98,8 @@ void main() {
     expect(tester.widget<PrimaryButton>(deleteBtn).dangerous, isTrue,
         reason: '删除是破坏性操作，必须用危险样式');
 
-    // 要求 6：让用户知道这次操作不写真实数据库。
-    expect(find.textContaining('不会写入真实数据库'), findsOneWidget);
+    // 要求 6：让用户知道这次操作会真的落库（V2.8 起改为加密数据库）。
+    expect(find.textContaining('写入本机加密数据库'), findsOneWidget);
   });
 
   testWidgets('点「删除」才真的移除，3 秒内可撤销',

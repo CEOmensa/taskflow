@@ -60,7 +60,7 @@ void main() {
     };
 
     pairs.forEach((String name, (Color, Color) pair) {
-      test(name, () {
+      test(name, () async {
         final double ratio = contrastRatio(pair.$1, pair.$2);
         expect(
           ratio,
@@ -98,7 +98,7 @@ void main() {
     };
 
     pairs.forEach((String name, (Color, Color) pair) {
-      test(name, () {
+      test(name, () async {
         final double ratio = contrastRatio(pair.$1, pair.$2);
         expect(
           ratio,
@@ -110,7 +110,7 @@ void main() {
     });
   });
 
-  test('图形控件（色条 / 图标）对底色的对比度不低于 3:1', () {
+  test('图形控件（色条 / 图标）对底色的对比度不低于 3:1', () async {
     for (final AppPalette p in <AppPalette>[AppPalette.light, AppPalette.dark]) {
       // 优先级色条、事件圆点、勾选圆环统一取 *Ink 前景色，
       // 因此它们作为「需要被看见的图形」也能达到 3:1。
@@ -131,7 +131,7 @@ void main() {
     }
   });
 
-  test('对比度公式自检（黑白应为 21:1）', () {
+  test('对比度公式自检（黑白应为 21:1）', () async {
     expect(contrastRatio(Colors.black, Colors.white),
         closeTo(21.0, 0.01));
   });

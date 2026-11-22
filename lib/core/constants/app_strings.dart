@@ -27,7 +27,20 @@ class AppStrings {
 
   static const String demoBadge = '演示数据';
   static const String comingSoon = '该功能将在后续版本开放';
-  static const String demoOnly =
-      '当前为界面演示，尚未接入本地数据库，内容不会保存';
+
+  /// 「当前这批内容是演示种子」的说明。
+  ///
+  /// V2.8 之前这里写的是「尚未接入本地数据库，内容不会保存」——**那句话
+  /// 已经不成立**：项目二把数据落进了 SQLCipher 加密库，退出应用后还在。
+  /// 继续沿用旧文案就是在骗用户，所以连同页面里的「退出后不保存」一起改掉。
+  static const String demoOnly = '演示数据：保存在本机加密数据库里，退出应用后仍然保留';
+
+  /// 本地写入失败的统一提示。
+  ///
+  /// 措辞必须包含「没有生效」：用户看到「保存失败」时最想知道的是
+  /// 「那我刚才改的东西还在不在」。
+  static const String writeFailed =
+      '本地保存失败，这次改动没有生效。请重试；若反复失败，请到「我的 → 数据管理」检查数据库状态';
+
   static const String formRequired = '请先填写必填内容';
 }

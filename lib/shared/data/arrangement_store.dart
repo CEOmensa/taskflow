@@ -9,14 +9,17 @@ import '../../features/tasks/mock/tasks_mock_data.dart';
 import '../models/arrangement.dart';
 import '../models/inbox_message.dart';
 import '../models/task_item.dart';
+import 'write_failure.dart';
+
+export 'write_failure.dart';
 
 /// **全应用唯一的可写数据源**（V2.7，决策 56 / 用户 B1 指令第 2 条）。
 ///
 /// ## 为什么要有它
 ///
 /// V2.1–V2.6 有四个地方各存一份"安排"：`DemoTaskStore`（清单）、
-/// `DemoCalendarStore`（日历独立事件 + 任务投影）、`DemoInboxStore`（消息）、
-/// 以及页面里的临时覆盖表。于是每一版都在修同一类 bug：
+/// `DemoCalendarStore`（日历独立事件 + 任务投影）、`DemoInboxStore`（消息）
+/// 、以及页面里的临时覆盖表。于是每一版都在修同一类 bug：
 /// 「日历上挪到 9:00，清单里还写着 10:00」。
 ///
 /// 现在只有一份 `List<Arrangement>`。清单、概览、日历、消息
@@ -28,6 +31,39 @@ import '../models/task_item.dart';
 ///    消息域查询一律以 `messageId != null` 为准，**不能只看 `messageState`**。
 /// 2. 同一 `messageId` 同时最多一条 `active` 安排（[convert] 是幂等的）。
 /// 3. 所有写入都会 `notifyListeners()`；页面与适配器只能读，不能改字段。
+///
+/// ## 写入语义：write-through（V2.8 R1 修复，重要）
+///
+/// **每一个会改变用户数据的写方法都是 `Future`，并且「提交成功」才等于「成功」。**
+///
+/// 顺序是固定的三步，不能调换：
+///
+/// ```
+/// 1. 在副本上算出「这次操作之后应该是怎样的」   ← 不碰 _items
+/// 2. 一个事务里写：记录 + 操作日志 + 排序        ← 失败则整体回滚
+/// 3. 提交成功后，才把副本换成 _items 并 notifyListeners
+/// ```
+///
+/// ### 为什么不再用 write-behind
+///
+/// V2.8 内部验收时在模拟器上复现过一个高危缺陷：write-behind 模式下
+/// 内存先改、界面先显示「已完成」，写库排进队列；进程在 250ms 内被
+/// `am force-stop`，**界面说成功了，数据却没了**（69 次强杀，20/20 丢失）。
+///
+/// 那种设计里「成功」的含义是「内存改完了」，不是「数据存住了」。
+/// 对本地数据库来说这个区别没有意义——本地写入本来就只需要几毫秒，
+/// 省下来的那几毫秒换来的是「用户看到的成功可能是假的」。
+///
+/// ### 失败时会发生什么
+///
+/// - `_items` **一个字节都没动**（因为改的是副本），界面自然回到原状态；
+/// - 抛 [LocalWriteException]，页面据此显示「本地保存失败」；
+/// - **不吞异常**：没有 `catch` 之后静默返回成功的路径。
+///
+/// ### 业务门禁拒绝 ≠ 写入失败
+///
+/// 「消息在回收站不能转成清单」这类拒绝返回 `false` / `null`，不抛异常——
+/// 那不是故障，是规则。两者必须分开，页面的文案才能不同。
 class ArrangementStore extends ChangeNotifier {
   ArrangementStore._();
 
@@ -36,37 +72,46 @@ class ArrangementStore extends ChangeNotifier {
   List<Arrangement>? _items;
 
   // ---------------------------------------------------------------------------
-  // 持久化（项目二，P1）
+  // 持久化（项目二，P1；V2.8 R1 改为 write-through）
   // ---------------------------------------------------------------------------
 
-  /// 持久化仓储。为 `null` 时是**纯内存模式**：行为与 V2.7 完全一致。
+  /// 持久化仓储。为 `null` 时是**纯内存模式**。
   ///
   /// 保留纯内存模式不是为了偷懒，而是为了两件事：
-  /// 1. 335 条既有单元测试继续跑，不必每条都起一个数据库；
+  /// 1. 业务规则测试（几百条）继续跑，不必每条都起一个数据库；
   /// 2. 数据库打不开时，应用仍能进入"只读演示"状态而不是白屏。
+  ///
+  /// **纯内存模式不是"另一套写入语义"**：它同样遵守「先算、再落、后发布」，
+  /// 只是第二步（落库）没有库可落，直接成功。区别只在于它同步完成，
+  /// 因为没有任何 I/O 可等。
   ArrangementRepository? _repository;
 
-  /// 写队列。所有落库动作串行执行，保证"内存怎么改、库里就怎么改"的顺序一致。
+  /// 写队列。串行的不只是"落库"这一步，而是**整段**「算 → 落 → 发布」。
   ///
-  /// 为什么不在每个写方法里 `await`：页面 API 是同步的（`toggle` 返回 bool、
-  /// `convert` 返回 Arrangement），一改异步就要重写 20 个页面和测试。
-  /// 所以采用 **write-behind**：内存立刻生效并通知界面，落库排进队列。
-  ///
-  /// 代价要说清楚：进程被系统杀掉的那一瞬间，队列里最后几条写可能没落盘。
-  /// 缓解手段是每次写都是独立事务（不是攒批），正常操作下队列长度基本为 0；
-  /// 应用进后台/退出时调用 [flush] 等它清空。
-  Future<void> _writeQueue = Future<void>.value();
+  /// 只串行落库是不够的：两次并发写如果各自在本地的副本上计算，
+  /// 后提交的那次会带着"还没看到前一次"的快照，把前一次的改动覆盖掉。
+  /// 串行整段之后，"读到的 _items" 与 "将要发布的 _items" 之间不会插进别人。
+  Future<void> _tail = Future<void>.value();
+
+  /// 正在提交中的记录 id（界面据此显示"处理中"并禁止重复点击）。
+  final Set<String> _pending = <String>{};
 
   Object? _lastWriteError;
 
-  /// 最近一次落库失败（内存状态仍然是新的）。
+  /// 最近一次落库失败的原始错误；成功一次就清空。
   ///
-  /// 页面可以据此显示「本地存储异常」——但**不要**拿它当业务错误弹窗：
-  /// 用户刚点的操作在内存里是成功的，弹一个红色错误只会让他以为没生效。
+  /// 页面**不要**拿它当业务错误弹窗：真正的失败信号是
+  /// [LocalWriteException]，`await` 时就会抛出来。
   Object? get lastWriteError => _lastWriteError;
 
   /// 是否已接入数据库。
   bool get isPersistent => _repository != null;
+
+  /// 这条记录是否正在提交（界面显示处理中 + 禁点）。
+  bool isWriting(String id) => _pending.contains(id);
+
+  /// 是否有任何在途写入（测试与调试用）。
+  bool get hasPendingWrites => _pending.isNotEmpty;
 
   /// 接入数据库并从库中加载。
   ///
@@ -87,84 +132,151 @@ class ArrangementStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 等待写队列清空。应用进入后台、退出前、测试断言前调用。
-  Future<void> flush() => _writeQueue;
+  /// 等待在途写入结束。
+  ///
+  /// write-through 之后这**不再是数据可靠性的保证**：写方法自己就会等到
+  /// 提交完成。它只剩两个用途——生命周期回调里做个兜底（其实无事可等），
+  /// 以及测试里等一批 `unawaited` 的界面动作落地。
+  Future<void> flush() => _tail;
 
-  /// 把一次落库动作排进队列。失败不抛给调用方，只记录 [lastWriteError]。
-  void _enqueue(Future<void> Function() action) {
+  // ---------------------------------------------------------------------------
+  // 写入内核
+  // ---------------------------------------------------------------------------
+
+  /// 一次写入的"待发布状态"。
+  ///
+  /// [next] 是提交成功后要换上的完整列表；[commit] 是落库动作，
+  /// 为 null 表示没有库可写（纯内存模式）。
+  ///
+  /// 关键点：**stage 只读 `_items`、只写 [next]**，绝不原地改 `_items`。
+  /// 这样失败时不需要"回滚"，因为压根没改过。
+  Future<T> _run<T>({
+    required String id,
+    required _Staged<T> Function() stage,
+  }) {
     if (_repository == null) {
-      return;
+      // 没有库可等：同步算完、同步发布，返回已完成的 Future。
+      final _Staged<T> staged = stage();
+      _publish(staged.next);
+      return Future<T>.value(staged.result);
     }
-    _writeQueue = _writeQueue.then((_) async {
+
+    _pending.add(id);
+    // 立刻通知一次：卡片/按钮据此显示"处理中"，并挡住重复点击。
+    notifyListeners();
+
+    return _serialize<T>(() async {
       try {
-        await action();
-        _lastWriteError = null;
-      } catch (error) {
-        // 只打印类型，不打印任何字段值：错误信息里可能有 SQL 片段。
-        _lastWriteError = error;
-        debugPrint('TaskFlow 持久化失败（内存状态已保留）：${error.runtimeType}');
+        final _Staged<T> staged = stage();
+        final Future<void> Function()? commit = staged.commit;
+        if (commit != null) {
+          await _commit(commit);
+        }
+        _publish(staged.next);
+        return staged.result;
+      } finally {
+        if (_pending.remove(id)) {
+          notifyListeners();
+        }
       }
     });
   }
 
-  /// 保存一条记录，并写一条操作日志——两件事在**同一个事务**里。
-  ///
-  /// [detail] 只写状态迁移（`pending+none -> processed+active`），
-  /// 不写标题、原文、群名。
-  void _persist(
-    Arrangement arrangement,
-    String action, {
-    String detail = '',
-  }) {
-    final ArrangementRepository? repository = _repository;
-    if (repository == null) {
-      return;
+  /// 串行化：保证"算 → 落 → 发布"整段不被打断。
+  Future<T> _serialize<T>(Future<T> Function() action) {
+    final Future<T> task = _tail.then<T>((_) => action());
+    // 队列自身必须吞掉失败，否则一次写失败会把它后面所有写入卡死。
+    // 错误仍然通过返回的 [task] 抛给调用方，不会被静默。
+    _tail = task.then<void>((_) {}).catchError((Object _) {});
+    return task;
+  }
+
+  /// 真正落库。失败一律翻译成 [LocalWriteException]，绝不返回"假装成功"。
+  Future<void> _commit(Future<void> Function() work) async {
+    try {
+      await work();
+      _lastWriteError = null;
+    } catch (error) {
+      _lastWriteError = error;
+      // 只打印类型：错误信息里可能有 SQL 片段或文件路径。
+      debugPrint('TaskFlow 本地写入失败：${error.runtimeType}');
+      throw LocalWriteException('write', error);
     }
-    final OperationLogEntry log = OperationLogEntry(
+  }
+
+  void _publish(List<Arrangement> next) {
+    _items = next;
+    notifyListeners();
+  }
+
+  OperationLogEntry _log(String entityId, String action, [String detail = '']) {
+    return OperationLogEntry(
       entityType: 'arrangement',
-      entityId: arrangement.id,
+      entityId: entityId,
       action: action,
       detail: detail,
       createdAt: AppClock.now(),
     );
-    _enqueue(() => repository.runInTransaction((DataTransaction txn) async {
-          await txn.saveArrangement(arrangement);
-          await txn.appendLog(log);
-        }));
   }
 
-  /// 物理删除一条记录（附日志）。
-  void _persistDelete(String id, String action) {
+  /// 「保存一条记录 + 写一条操作日志（+ 可选重排）」，**同一个事务**。
+  ///
+  /// [detail] 只写状态迁移（`pending+none -> processed+active`），
+  /// 不写标题、原文、群名。
+  Future<void> Function()? _commitSave(
+    Arrangement saved,
+    String action, {
+    String detail = '',
+    List<Arrangement>? reorderTo,
+  }) {
+    // 纯内存模式：没有库可写，返回 null 表示「这一步跳过」。
+    // **不能在这里写 `_repository!`**：stage 在判断模式之前就会被调用，
+    // 强解引用会让每一笔纯内存写入都崩在构造闭包这一步。
     final ArrangementRepository? repository = _repository;
     if (repository == null) {
-      return;
+      return null;
     }
-    final OperationLogEntry log = OperationLogEntry(
-      entityType: 'arrangement',
-      entityId: id,
-      action: action,
-      createdAt: AppClock.now(),
-    );
-    _enqueue(() => repository.runInTransaction((DataTransaction txn) async {
-          await txn.deleteArrangement(id);
+    final OperationLogEntry log = _log(saved.id, action, detail);
+    return () => repository.runInTransaction((DataTransaction txn) async {
+          await txn.saveArrangement(saved);
           await txn.appendLog(log);
-        }));
+          if (reorderTo != null) {
+            await txn.reorder(_idsOf(reorderTo));
+          }
+        });
   }
 
-  /// 结构性变更后重写整份顺序（插入到最前、删除、撤销删除）。
-  void _persistOrder() {
+  /// 「物理删除一条记录 + 写一条操作日志（+ 可选重排）」，同一个事务。
+  Future<void> Function()? _commitDelete(
+    String id,
+    String action, {
+    List<Arrangement>? reorderTo,
+  }) {
     final ArrangementRepository? repository = _repository;
-    if (repository == null || _items == null) {
-      return;
+    if (repository == null) {
+      return null;
     }
-    final List<String> ids =
-        _items!.map((Arrangement a) => a.id).toList(growable: false);
-    _enqueue(() => repository.reorder(ids));
+    final OperationLogEntry log = _log(id, action);
+    return () => repository.runInTransaction((DataTransaction txn) async {
+          await txn.deleteArrangement(id);
+          await txn.appendLog(log);
+          if (reorderTo != null) {
+            await txn.reorder(_idsOf(reorderTo));
+          }
+        });
   }
 
   void _ensureSeeded() {
     _items ??= _seed(AppClock.now());
   }
+
+  List<Arrangement> _copyItems() {
+    _ensureSeeded();
+    return List<Arrangement>.of(_items!);
+  }
+
+  static List<String> _idsOf(List<Arrangement> items) =>
+      items.map((Arrangement a) => a.id).toList(growable: false);
 
   // ---------------------------------------------------------------------------
   // 读
@@ -341,74 +453,124 @@ class ArrangementStore extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   /// 插入一条记录（手动安排插到最前，用户刚加的应该第一眼看到）。
-  void add(Arrangement arrangement) {
+  ///
+  /// 提交成功才返回；失败抛 [LocalWriteException]，内存保持原样。
+  Future<void> add(Arrangement arrangement) {
     _ensureSeeded();
-    if (_indexOf(arrangement.id) >= 0) {
-      // 主键冲突：不制造第二条，改为覆盖——同一 id 只能是同一条记录。
-      _items![_indexOf(arrangement.id)] = arrangement;
-    } else {
-      _items!.insert(0, arrangement);
-    }
-    _persist(arrangement, 'created');
-    _persistOrder();
-    notifyListeners();
+    return _run<void>(
+      id: arrangement.id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int existing = _indexOfIn(next, arrangement.id);
+        if (existing >= 0) {
+          // 主键冲突：不制造第二条，改为覆盖——同一 id 只能是同一条记录。
+          next[existing] = arrangement;
+        } else {
+          next.insert(0, arrangement);
+        }
+        return _Staged<void>(
+          next: next,
+          result: null,
+          commit: _commitSave(arrangement, 'created', reorderTo: next),
+        );
+      },
+    );
   }
 
   /// 就地替换整条记录（适配器用）。
-  bool replace(Arrangement arrangement) {
+  Future<bool> replace(Arrangement arrangement) {
     _ensureSeeded();
-    final int index = _indexOf(arrangement.id);
-    if (index < 0) {
-      return false;
+    if (_indexOf(arrangement.id) < 0) {
+      return Future<bool>.value(false);
     }
-    _items![index] = arrangement;
-    _persist(arrangement, 'updated');
-    notifyListeners();
-    return true;
+    return _run<bool>(
+      id: arrangement.id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfIn(next, arrangement.id);
+        if (index < 0) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        next[index] = arrangement;
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitSave(arrangement, 'updated'),
+        );
+      },
+    );
   }
 
   /// 切换完成状态。**改时间与改完成态是两件事**，互不影响。
-  bool toggle(String id) {
+  Future<bool> toggle(String id) {
     _ensureSeeded();
-    final int index = _indexOf(id);
-    if (index < 0 || !_items![index].isActive) {
-      return false;
+    final int found = _indexOf(id);
+    if (found < 0 || !_items![found].isActive) {
+      return Future<bool>.value(false);
     }
-    final Arrangement updated = _items![index].copyWith(
-      isCompleted: !_items![index].isCompleted,
+    return _run<bool>(
+      id: id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfIn(next, id);
+        if (index < 0 || !next[index].isActive) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement updated = next[index].copyWith(
+          isCompleted: !next[index].isCompleted,
+        );
+        next[index] = updated;
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitSave(
+            updated,
+            updated.isCompleted ? 'completed' : 'reopened',
+          ),
+        );
+      },
     );
-    _items![index] = updated;
-    _persist(updated, updated.isCompleted ? 'completed' : 'reopened');
-    notifyListeners();
-    return true;
   }
 
   /// 按 id 移除整条记录（取消撤销转化的场景）。
   ///
   /// 如果这条记录挂着有效安排，不物理删除——那是用户建的安排，
   /// 删消息不该连带删计划。此时只剥离消息字段（见 [purgeMessage]）。
-  bool removeRecord(String id) {
+  Future<bool> removeRecord(String id) {
     _ensureSeeded();
-    final int index = _indexOf(id);
-    if (index < 0) {
-      return false;
+    if (_indexOf(id) < 0) {
+      return Future<bool>.value(false);
     }
-    final Arrangement a = _items![index];
-    if (a.isActive) {
-      final Arrangement updated = a.copyWith(
-        clearMessage: true,
-        messageState: MessageState.processed,
-        clearDeletedAt: true,
-      );
-      _items![index] = updated;
-      _persist(updated, 'message_unlinked');
-    } else {
-      _items!.removeAt(index);
-      _persistDelete(a.id, 'deleted');
-    }
-    _persistOrder();
-    notifyListeners();
-    return true;
+    return _run<bool>(
+      id: id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfIn(next, id);
+        if (index < 0) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement a = next[index];
+        if (a.isActive) {
+          final Arrangement updated = a.copyWith(
+            clearMessage: true,
+            messageState: MessageState.processed,
+            clearDeletedAt: true,
+          );
+          next[index] = updated;
+          return _Staged<bool>(
+            next: next,
+            result: true,
+            commit: _commitSave(updated, 'message_unlinked', reorderTo: next),
+          );
+        }
+        next.removeAt(index);
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitDelete(a.id, 'deleted', reorderTo: next),
+        );
+      },
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -424,7 +586,9 @@ class ArrangementStore extends ChangeNotifier {
   ///   「先变成任务、再投影成日历事件」——那条弯路正是 B4 要拆掉的东西。
   ///
   /// 仍然守同一条底线：`messageId == null`，手动安排绝不冒充消息记录。
-  Arrangement createArrangement({
+  ///
+  /// **返回之前已经落库**：调用方 `await` 拿到结果时，强杀进程也不会丢。
+  Future<Arrangement> createArrangement({
     required ArrangementType type,
     required String title,
     DateTime? dueAt,
@@ -433,7 +597,7 @@ class ArrangementStore extends ChangeNotifier {
     String? note,
     String? location,
     String? id,
-  }) {
+  }) async {
     _ensureSeeded();
     final Arrangement arrangement = Arrangement(
       id: id ?? _nextManualId(),
@@ -449,7 +613,7 @@ class ArrangementStore extends ChangeNotifier {
       note: note ?? '',
       location: location ?? '',
     );
-    add(arrangement);
+    await add(arrangement);
     return arrangement;
   }
 
@@ -461,7 +625,7 @@ class ArrangementStore extends ChangeNotifier {
   ///
   /// B6 之前这里还要顺带清第四类「学习计划」的残留字段；类型体系收口后
   /// 那个字段已经删除，这里就是纯粹的改字段。
-  bool updateArrangement(
+  Future<bool> updateArrangement(
     String id, {
     required ArrangementType type,
     required String title,
@@ -471,28 +635,36 @@ class ArrangementStore extends ChangeNotifier {
     String? note,
   }) {
     _ensureSeeded();
-    final int index = _indexOf(id);
-    if (index < 0) {
-      return false;
+    final int found = _indexOf(id);
+    if (found < 0 || !_items![found].isActive) {
+      return Future<bool>.value(false);
     }
-    final Arrangement a = _items![index];
-    if (!a.isActive) {
-      return false;
-    }
-    final Arrangement updated = a.copyWith(
-      arrangementType: type,
-      arrangementTitle: title,
-      dueAt: dueAt,
-      clearDueAt: dueAt == null,
-      dueHasTime: dueAt == null ? true : dueHasTime,
-      durationMinutes: durationMinutes,
-      clearDuration: durationMinutes == null,
-      note: note ?? '',
+    return _run<bool>(
+      id: id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfIn(next, id);
+        if (index < 0 || !next[index].isActive) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement updated = next[index].copyWith(
+          arrangementType: type,
+          arrangementTitle: title,
+          dueAt: dueAt,
+          clearDueAt: dueAt == null,
+          dueHasTime: dueAt == null ? true : dueHasTime,
+          durationMinutes: durationMinutes,
+          clearDuration: durationMinutes == null,
+          note: note ?? '',
+        );
+        next[index] = updated;
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitSave(updated, 'updated'),
+        );
+      },
     );
-    _items![index] = updated;
-    _persist(updated, 'updated');
-    notifyListeners();
-    return true;
   }
 
   /// 删除一条安排，并把「删除前的快照 + 它在清单里的下标」交给调用方。
@@ -502,7 +674,10 @@ class ArrangementStore extends ChangeNotifier {
   /// 类型、来源、原文、完成态一个都不丢。
   ///
   /// 返回 null 表示找不到，或它本来就不是 active（没有可删的东西）。
-  ({Arrangement snapshot, int index})? removeArrangementSnapshot(String id) {
+  /// 删除**已经落库**之后才返回快照；删除失败会抛异常。
+  Future<({Arrangement snapshot, int index})?> removeArrangementSnapshot(
+    String id,
+  ) async {
     _ensureSeeded();
     final int found = _indexOf(id);
     if (found < 0) {
@@ -514,7 +689,8 @@ class ArrangementStore extends ChangeNotifier {
     }
     final int listIndex =
         arrangements.indexWhere((Arrangement a) => a.id == id);
-    if (!removeArrangement(id)) {
+    final bool removed = await removeArrangement(id);
+    if (!removed) {
       return null;
     }
     return (snapshot: before, index: listIndex < 0 ? 0 : listIndex);
@@ -524,25 +700,36 @@ class ArrangementStore extends ChangeNotifier {
   ///
   /// 有消息来源的安排在 [removeArrangement] 里只是软删除（`deleted`），
   /// 这里原地复活；手动安排是真删掉了，按 [index] 插回清单原位。
-  bool restoreRemoved(Arrangement snapshot, {int? index}) {
+  Future<bool> restoreRemoved(Arrangement snapshot, {int? index}) {
     _ensureSeeded();
-    final Arrangement restored = snapshot.copyWith(
-      arrangementState: ArrangementState.active,
-      clearDeletedAt: true,
+    return _run<bool>(
+      id: snapshot.id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final Arrangement restored = snapshot.copyWith(
+          arrangementState: ArrangementState.active,
+          clearDeletedAt: true,
+        );
+        final int existing = _indexOfIn(next, snapshot.id);
+        if (existing >= 0) {
+          next[existing] = restored;
+          return _Staged<bool>(
+            next: next,
+            result: true,
+            commit: _commitSave(restored, 'restored'),
+          );
+        }
+        final int activeCount =
+            next.where((Arrangement a) => a.isActive).length;
+        final int at = (index ?? 0).clamp(0, activeCount);
+        next.insert(_centralIndexOfActiveSlotIn(next, at), restored);
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitSave(restored, 'restored', reorderTo: next),
+        );
+      },
     );
-    final int existing = _indexOf(snapshot.id);
-    if (existing >= 0) {
-      _items![existing] = restored;
-      _persist(restored, 'restored');
-      notifyListeners();
-      return true;
-    }
-    final int at = (index ?? 0).clamp(0, arrangements.length);
-    _items!.insert(_centralIndexOfActiveSlot(at), restored);
-    _persist(restored, 'restored');
-    _persistOrder();
-    notifyListeners();
-    return true;
   }
 
   // ---------------------------------------------------------------------------
@@ -564,7 +751,7 @@ class ArrangementStore extends ChangeNotifier {
   ///
   /// 返回 `null` 时调用方必须提示失败并保持原状态，不能自己再补一条。
   /// 手动新增（`messageId == null`）不受影响。
-  TaskItem? addTask(TaskItem task, {String? messageId}) {
+  Future<TaskItem?> addTask(TaskItem task, {String? messageId}) async {
     _ensureSeeded();
 
     if (messageId != null) {
@@ -583,29 +770,52 @@ class ArrangementStore extends ChangeNotifier {
       if (!convertible) {
         return null;
       }
-      final Arrangement updated = base.copyWith(
-        messageState: MessageState.processed,
-        arrangementType: ArrangementType.task,
-        arrangementTitle: task.title,
-        dueAt: task.dueAt,
-        clearDueAt: task.dueAt == null,
-        dueHasTime: task.dueHasTime,
-        startAt: task.startAt,
-        clearStartAt: task.startAt == null,
-        durationMinutes: task.durationMinutes,
-        clearDuration: task.durationMinutes == null,
-        isCompleted: task.isCompleted,
-        arrangementState: ArrangementState.active,
-        note: task.note,
-        origin: task.origin ?? base.origin,
-        legacyPriority: task.priority,
-        legacyCategory: task.category,
-        clearDeletedAt: true,
+      final Arrangement? saved = await _run<Arrangement?>(
+        id: messageId,
+        stage: () {
+          final List<Arrangement> next = _copyItems();
+          final int at = _indexOfMessageIn(next, messageId);
+          if (at < 0) {
+            return _Staged<Arrangement?>(next: next, result: null);
+          }
+          final Arrangement base2 = next[at];
+          final bool ok = base2.messageState == MessageState.pending &&
+              base2.arrangementState == ArrangementState.none;
+          if (!ok) {
+            return _Staged<Arrangement?>(next: next, result: null);
+          }
+          final Arrangement updated = base2.copyWith(
+            messageState: MessageState.processed,
+            arrangementType: ArrangementType.task,
+            arrangementTitle: task.title,
+            dueAt: task.dueAt,
+            clearDueAt: task.dueAt == null,
+            dueHasTime: task.dueHasTime,
+            startAt: task.startAt,
+            clearStartAt: task.startAt == null,
+            durationMinutes: task.durationMinutes,
+            clearDuration: task.durationMinutes == null,
+            isCompleted: task.isCompleted,
+            arrangementState: ArrangementState.active,
+            note: task.note,
+            origin: task.origin ?? base2.origin,
+            legacyPriority: task.priority,
+            legacyCategory: task.category,
+            clearDeletedAt: true,
+          );
+          next[at] = updated;
+          return _Staged<Arrangement?>(
+            next: next,
+            result: updated,
+            commit: _commitSave(
+              updated,
+              'converted',
+              detail: 'message -> task（来自消息）',
+            ),
+          );
+        },
       );
-      _items![index] = updated;
-      _persist(updated, 'converted', detail: 'message -> task（来自消息）');
-      notifyListeners();
-      return updated.toTask()!;
+      return saved?.toTask();
     }
 
     final Arrangement arrangement = Arrangement(
@@ -627,37 +837,47 @@ class ArrangementStore extends ChangeNotifier {
       legacyPriority: task.priority,
       legacyCategory: task.category,
     );
-    add(arrangement);
+    await add(arrangement);
     return arrangement.toTask()!;
   }
 
   /// 编辑一条安排（清单详情页保存）。
-  bool updateTask(TaskItem task) {
+  Future<bool> updateTask(TaskItem task) {
     _ensureSeeded();
-    final int index = _indexOf(task.id);
-    if (index < 0) {
-      return false;
+    if (_indexOf(task.id) < 0) {
+      return Future<bool>.value(false);
     }
-    final Arrangement a = _items![index];
-    final Arrangement updated = a.copyWith(
-      arrangementTitle: task.title,
-      dueAt: task.dueAt,
-      clearDueAt: task.dueAt == null,
-      dueHasTime: task.dueHasTime,
-      startAt: task.startAt,
-      clearStartAt: task.startAt == null,
-      durationMinutes: task.durationMinutes,
-      clearDuration: task.durationMinutes == null,
-      isCompleted: task.isCompleted,
-      note: task.note,
-      origin: task.origin,
-      legacyPriority: task.priority,
-      legacyCategory: task.category,
+    return _run<bool>(
+      id: task.id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfIn(next, task.id);
+        if (index < 0) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement updated = next[index].copyWith(
+          arrangementTitle: task.title,
+          dueAt: task.dueAt,
+          clearDueAt: task.dueAt == null,
+          dueHasTime: task.dueHasTime,
+          startAt: task.startAt,
+          clearStartAt: task.startAt == null,
+          durationMinutes: task.durationMinutes,
+          clearDuration: task.durationMinutes == null,
+          isCompleted: task.isCompleted,
+          note: task.note,
+          origin: task.origin,
+          legacyPriority: task.priority,
+          legacyCategory: task.category,
+        );
+        next[index] = updated;
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitSave(updated, 'updated'),
+        );
+      },
     );
-    _items![index] = updated;
-    _persist(updated, 'updated');
-    notifyListeners();
-    return true;
   }
 
   /// 删除安排。
@@ -665,124 +885,162 @@ class ArrangementStore extends ChangeNotifier {
   /// 有消息来源的安排**不物理删除**，改成 `arrangementState = deleted`：
   /// 原消息要留在已处理列表里，并显示「关联安排已删除」——
   /// 这是用户指令第二节第 5 条的硬要求。
-  bool removeArrangement(String id) {
+  Future<bool> removeArrangement(String id) {
     _ensureSeeded();
-    final int index = _indexOf(id);
-    if (index < 0) {
-      return false;
+    if (_indexOf(id) < 0) {
+      return Future<bool>.value(false);
     }
-    final Arrangement a = _items![index];
-    if (a.hasMessage) {
-      final Arrangement updated = a.copyWith(
-        arrangementState: ArrangementState.deleted,
-        messageState: MessageState.processed,
-      );
-      _items![index] = updated;
-      _persist(updated, 'deleted', detail: 'arrangement: active -> deleted');
-    } else {
-      _items!.removeAt(index);
-      _persistDelete(a.id, 'deleted');
-    }
-    _persistOrder();
-    notifyListeners();
-    return true;
+    return _run<bool>(
+      id: id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfIn(next, id);
+        if (index < 0) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement a = next[index];
+        if (a.hasMessage) {
+          final Arrangement updated = a.copyWith(
+            arrangementState: ArrangementState.deleted,
+            messageState: MessageState.processed,
+          );
+          next[index] = updated;
+          return _Staged<bool>(
+            next: next,
+            result: true,
+            commit: _commitSave(
+              updated,
+              'deleted',
+              detail: 'arrangement: active -> deleted',
+              reorderTo: next,
+            ),
+          );
+        }
+        next.removeAt(index);
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitDelete(a.id, 'deleted', reorderTo: next),
+        );
+      },
+    );
   }
 
   /// 撤销删除：按原下标插回（手动安排）或把软删除的重新激活（有消息的）。
-  void restoreArrangement(TaskItem task, int taskIndex) {
+  Future<void> restoreArrangement(TaskItem task, int taskIndex) {
     _ensureSeeded();
-    final int existing = _indexOf(task.id);
-    if (existing >= 0) {
-      final Arrangement revived = _items![existing].copyWith(
-        arrangementState: ArrangementState.active,
-        isCompleted: task.isCompleted,
-      );
-      _items![existing] = revived;
-      _persist(revived, 'restored');
-      notifyListeners();
-      return;
-    }
-    final Arrangement restored = Arrangement(
+    return _run<void>(
       id: task.id,
-      messageId: null,
-      messageState: MessageState.processed,
-      arrangementType: ArrangementType.task,
-      arrangementTitle: task.title,
-      dueAt: task.dueAt,
-      dueHasTime: task.dueHasTime,
-      startAt: task.startAt,
-      durationMinutes: task.durationMinutes,
-      isCompleted: task.isCompleted,
-      arrangementState: ArrangementState.active,
-      note: task.note,
-      origin: task.origin,
-      legacyPriority: task.priority,
-      legacyCategory: task.category,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int existing = _indexOfIn(next, task.id);
+        if (existing >= 0) {
+          final Arrangement revived = next[existing].copyWith(
+            arrangementState: ArrangementState.active,
+            isCompleted: task.isCompleted,
+          );
+          next[existing] = revived;
+          return _Staged<void>(
+            next: next,
+            result: null,
+            commit: _commitSave(revived, 'restored'),
+          );
+        }
+        final Arrangement restored = Arrangement(
+          id: task.id,
+          messageId: null,
+          messageState: MessageState.processed,
+          arrangementType: ArrangementType.task,
+          arrangementTitle: task.title,
+          dueAt: task.dueAt,
+          dueHasTime: task.dueHasTime,
+          startAt: task.startAt,
+          durationMinutes: task.durationMinutes,
+          isCompleted: task.isCompleted,
+          arrangementState: ArrangementState.active,
+          note: task.note,
+          origin: task.origin,
+          legacyPriority: task.priority,
+          legacyCategory: task.category,
+        );
+        next.insert(_centralIndexOfTaskSlotIn(next, taskIndex), restored);
+        return _Staged<void>(
+          next: next,
+          result: null,
+          commit: _commitSave(restored, 'restored', reorderTo: next),
+        );
+      },
     );
-    final int central = _centralIndexOfTaskSlot(taskIndex);
-    _items!.insert(central, restored);
-    _persist(restored, 'restored');
-    _persistOrder();
-    notifyListeners();
   }
 
   /// 把一条安排挪到当天第 [newStartMinutes] 分钟。
   ///
   /// **已完成的安排照样能挪，且不会因此变回未完成**（V2.7 用户定）：
   /// 「改时间」和「完成没完成」是两条轴，挪一下不撤销已经做完的结果。
-  bool move(String id, int newStartMinutes) {
+  Future<bool> move(String id, int newStartMinutes) {
     _ensureSeeded();
-    final int index = _indexOf(id);
-    if (index < 0) {
-      return false;
-    }
-    final Arrangement a = _items![index];
-    if (!a.isActive) {
-      return false;
+    final int found = _indexOf(id);
+    if (found < 0 || !_items![found].isActive) {
+      return Future<bool>.value(false);
     }
 
-    final int start = newStartMinutes.clamp(0, 1439);
+    return _run<bool>(
+      id: id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfIn(next, id);
+        if (index < 0 || !next[index].isActive) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement a = next[index];
+        final int start = newStartMinutes.clamp(0, 1439);
 
-    if (a.arrangementType == ArrangementType.task) {
-      final DateTime? anchor = a.startAt ?? a.dueAt;
-      if (anchor == null) {
-        return false;
-      }
-      if (a.startAt == null && !a.dueHasTime) {
-        // 只到日的任务在日历上是一条「全天」条，没有可拖的时刻。
-        return false;
-      }
-      DateTime at(int minutes) => DateTime(
-            anchor.year,
-            anchor.month,
-            anchor.day,
-            minutes ~/ 60,
-            minutes % 60,
+        if (a.arrangementType == ArrangementType.task) {
+          final DateTime? anchor = a.startAt ?? a.dueAt;
+          if (anchor == null) {
+            return _Staged<bool>(next: next, result: false);
+          }
+          if (a.startAt == null && !a.dueHasTime) {
+            // 只到日的任务在日历上是一条「全天」条，没有可拖的时刻。
+            return _Staged<bool>(next: next, result: false);
+          }
+          DateTime at(int minutes) => DateTime(
+                anchor.year,
+                anchor.month,
+                anchor.day,
+                minutes ~/ 60,
+                minutes % 60,
+              );
+          final int? duration = a.durationMinutes;
+          final Arrangement moved;
+          if (a.startAt != null) {
+            moved = a.copyWith(startAt: at(start));
+          } else if (duration == null || duration <= 0) {
+            moved = a.copyWith(dueAt: at(start));
+          } else {
+            moved = a.copyWith(dueAt: at((start + duration).clamp(0, 1439)));
+          }
+          next[index] = moved;
+          return _Staged<bool>(
+            next: next,
+            result: true,
+            commit: _commitSave(moved, 'rescheduled'),
           );
-      final int? duration = a.durationMinutes;
-      final Arrangement moved;
-      if (a.startAt != null) {
-        moved = a.copyWith(startAt: at(start));
-      } else if (duration == null || duration <= 0) {
-        moved = a.copyWith(dueAt: at(start));
-      } else {
-        moved = a.copyWith(dueAt: at((start + duration).clamp(0, 1439)));
-      }
-      _items![index] = moved;
-      _persist(moved, 'rescheduled');
-      notifyListeners();
-      return true;
-    }
+        }
 
-    // 考试 / 个人安排：dueAt 就是块的起点，整体平移，时长不变。
-    final DateTime due = a.dueAt!;
-    final Arrangement moved = a.copyWith(
-      dueAt: DateTime(due.year, due.month, due.day, start ~/ 60, start % 60),
+        // 考试 / 个人安排：dueAt 就是块的起点，整体平移，时长不变。
+        final DateTime due = a.dueAt!;
+        final Arrangement moved = a.copyWith(
+          dueAt: DateTime(due.year, due.month, due.day, start ~/ 60, start % 60),
+        );
+        next[index] = moved;
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitSave(moved, 'rescheduled'),
+        );
+      },
     );
-    _items![index] = moved;
-    _persist(moved, 'rescheduled');
-    notifyListeners();
-    return true;
   }
 
   // ---------------------------------------------------------------------------
@@ -806,7 +1064,7 @@ class ArrangementStore extends ChangeNotifier {
   /// 早先这里只判断了 `if (a.isActive) return a;`，等于把「安排已删除」
   /// 与「从未生成过」混为一谈——删掉安排后再点一次转化就能复活，
   /// 直接击穿「同一消息不重复生成」这条底线。B1 验收时补上。
-  Arrangement? convert(
+  Future<Arrangement?> convert(
     String messageId, {
     required ArrangementType type,
     required String title,
@@ -816,52 +1074,77 @@ class ArrangementStore extends ChangeNotifier {
     String? note,
   }) {
     _ensureSeeded();
-    final int index = _indexOfMessage(messageId);
-    if (index < 0) {
-      return null;
+    final int found = _indexOfMessage(messageId);
+    if (found < 0) {
+      return Future<Arrangement?>.value(null);
     }
-    final Arrangement a = _items![index];
+    final Arrangement current = _items![found];
     // ① 回收站里的消息不能直接转：必须先「恢复到清单」。
-    if (a.messageState == MessageState.recycle) {
-      return null;
+    if (current.messageState == MessageState.recycle) {
+      return Future<Arrangement?>.value(null);
     }
     // ② 已有有效安排：幂等返回原记录，一个字段都不改。
-    if (a.arrangementState == ArrangementState.active) {
-      return a;
+    if (current.arrangementState == ArrangementState.active) {
+      return Future<Arrangement?>.value(current);
     }
     // ③ 安排已删除：不允许直接重新转换（原消息只能显示「关联安排已删除」）。
-    if (a.arrangementState == ArrangementState.deleted) {
-      return null;
+    if (current.arrangementState == ArrangementState.deleted) {
+      return Future<Arrangement?>.value(null);
     }
     // ④ 已经「转化为已处理」但没有安排：这条路径不可逆，避免语义反复。
-    if (a.messageState == MessageState.processed) {
-      return null;
+    if (current.messageState == MessageState.processed) {
+      return Future<Arrangement?>.value(null);
     }
-    // ⑤ 走到这里只剩 `pending + none`。
-    final Arrangement updated = a.copyWith(
-      messageState: MessageState.processed,
-      arrangementType: type,
-      arrangementTitle: title,
-      dueAt: dueAt,
-      clearDueAt: dueAt == null,
-      dueHasTime: dueHasTime,
-      durationMinutes: durationMinutes,
-      clearDuration: durationMinutes == null,
-      arrangementState: ArrangementState.active,
-      clearDeletedAt: true,
-      note: note ?? a.note,
-      // 消息侧的「已转化」标记要同步打上：这条 API 是一次完整操作
-      // （建安排 + 消息进已处理），不像页面那条「先建、延迟改状态」的流程。
-      legacyMessageStatus: MessageStatus.converted,
-      legacyConvertedToTask: true,
-      legacyCategory: type == ArrangementType.task
-          ? a.legacyCategory
-          : TaskCategory.personal,
+
+    // ⑤ 走到这里只剩 `pending + none`。门禁在事务前**再判一次**，
+    // 因为排队期间状态可能被前一次写改掉了。
+    return _run<Arrangement?>(
+      id: messageId,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfMessageIn(next, messageId);
+        if (index < 0) {
+          return _Staged<Arrangement?>(next: next, result: null);
+        }
+        final Arrangement a = next[index];
+        final bool stillConvertible =
+            a.messageState == MessageState.pending &&
+                a.arrangementState == ArrangementState.none;
+        if (!stillConvertible) {
+          return _Staged<Arrangement?>(next: next, result: null);
+        }
+        final Arrangement updated = a.copyWith(
+          messageState: MessageState.processed,
+          arrangementType: type,
+          arrangementTitle: title,
+          dueAt: dueAt,
+          clearDueAt: dueAt == null,
+          dueHasTime: dueHasTime,
+          durationMinutes: durationMinutes,
+          clearDuration: durationMinutes == null,
+          arrangementState: ArrangementState.active,
+          clearDeletedAt: true,
+          note: note ?? a.note,
+          // 消息侧的「已转化」标记要同步打上：这条 API 是一次完整操作
+          // （建安排 + 消息进已处理），不像页面那条「先建、延迟改状态」的流程。
+          legacyMessageStatus: MessageStatus.converted,
+          legacyConvertedToTask: true,
+          legacyCategory: type == ArrangementType.task
+              ? a.legacyCategory
+              : TaskCategory.personal,
+        );
+        next[index] = updated;
+        return _Staged<Arrangement?>(
+          next: next,
+          result: updated,
+          commit: _commitSave(
+            updated,
+            'converted',
+            detail: 'pending+none -> processed+active',
+          ),
+        );
+      },
     );
-    _items![index] = updated;
-    _persist(updated, 'converted', detail: 'pending+none -> processed+active');
-    notifyListeners();
-    return updated;
   }
 
   /// 转化为已处理：**不创建安排**，只把消息挪进已处理。
@@ -874,31 +1157,53 @@ class ArrangementStore extends ChangeNotifier {
   /// `processed · active`（已转为清单）、`processed · deleted`（安排已删除）、
   /// `recycle · *`（在回收站，只能先恢复）。放行它们会把「已转成清单的消息」
   /// 悄悄降级成「普通已处理」，消息状态与安排状态就对不上了。
-  bool markProcessed(String messageId) {
+  Future<bool> markProcessed(String messageId) {
     _ensureSeeded();
-    final int index = _indexOfMessage(messageId);
-    if (index < 0) {
-      return false;
+    final int found = _indexOfMessage(messageId);
+    if (found < 0) {
+      return Future<bool>.value(false);
     }
-    final Arrangement a = _items![index];
+    final Arrangement a = _items![found];
     final bool bareProcessed = a.messageState == MessageState.processed &&
         a.arrangementState == ArrangementState.none;
     if (bareProcessed) {
-      return true;
+      return Future<bool>.value(true);
     }
     if (a.messageState != MessageState.pending ||
         a.arrangementState != ArrangementState.none) {
-      return false;
+      return Future<bool>.value(false);
     }
-    final Arrangement archived = a.copyWith(
-      messageState: MessageState.processed,
-      legacyMessageStatus: MessageStatus.archived,
-      legacyConvertedToTask: false,
+    return _run<bool>(
+      id: messageId,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfMessageIn(next, messageId);
+        if (index < 0) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement current = next[index];
+        final bool ok = current.messageState == MessageState.pending &&
+            current.arrangementState == ArrangementState.none;
+        if (!ok) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement archived = current.copyWith(
+          messageState: MessageState.processed,
+          legacyMessageStatus: MessageStatus.archived,
+          legacyConvertedToTask: false,
+        );
+        next[index] = archived;
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitSave(
+            archived,
+            'archived',
+            detail: 'pending+none -> processed+none',
+          ),
+        );
+      },
     );
-    _items![index] = archived;
-    _persist(archived, 'archived', detail: 'pending+none -> processed+none');
-    notifyListeners();
-    return true;
   }
 
   /// 删除消息 → 进回收站。**不动已有安排**（安排仍然 active）。
@@ -908,27 +1213,47 @@ class ArrangementStore extends ChangeNotifier {
   ///   内容也没有「恢复到清单」的意义，直接返回 `false`。
   /// - 已经在回收站里的再删一次是幂等无操作，不刷新 [deletedAt]——
   ///   否则重复点删除会偷偷把 7 天倒计时续上。
-  bool moveToRecycle(String messageId, {DateTime? now}) {
+  Future<bool> moveToRecycle(String messageId, {DateTime? now}) {
     _ensureSeeded();
-    final int index = _indexOfMessage(messageId);
-    if (index < 0) {
-      return false;
+    final int found = _indexOfMessage(messageId);
+    if (found < 0) {
+      return Future<bool>.value(false);
     }
-    final Arrangement a = _items![index];
+    final Arrangement a = _items![found];
     if (!a.hasMessage) {
-      return false;
+      return Future<bool>.value(false);
     }
     if (a.messageState == MessageState.recycle) {
-      return true;
+      return Future<bool>.value(true);
     }
-    final Arrangement recycled = a.copyWith(
-      messageState: MessageState.recycle,
-      deletedAt: now ?? AppClock.now(),
+    return _run<bool>(
+      id: messageId,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfMessageIn(next, messageId);
+        if (index < 0) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement current = next[index];
+        if (current.messageState == MessageState.recycle) {
+          return _Staged<bool>(next: next, result: true);
+        }
+        final Arrangement recycled = current.copyWith(
+          messageState: MessageState.recycle,
+          deletedAt: now ?? AppClock.now(),
+        );
+        next[index] = recycled;
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitSave(
+            recycled,
+            'recycled',
+            detail: 'messageState -> recycle',
+          ),
+        );
+      },
     );
-    _items![index] = recycled;
-    _persist(recycled, 'recycled', detail: 'messageState -> recycle');
-    notifyListeners();
-    return true;
   }
 
   /// 撤销「删除」：把消息从回收站拿回来，回到删除前的样子。
@@ -940,26 +1265,41 @@ class ArrangementStore extends ChangeNotifier {
   ///
   /// 这条路径**不建任何安排**，与 [restoreFromRecycle] 是两件事：
   /// 一个是「我刚才误删了，退回去」，一个是「把这条消息重新做成清单安排」。
-  bool undoRecycle(String messageId) {
+  Future<bool> undoRecycle(String messageId) {
     _ensureSeeded();
-    final int index = _indexOfMessage(messageId);
-    if (index < 0) {
-      return false;
+    final int found = _indexOfMessage(messageId);
+    if (found < 0) {
+      return Future<bool>.value(false);
     }
-    final Arrangement a = _items![index];
-    if (a.messageState != MessageState.recycle) {
-      return false;
+    if (_items![found].messageState != MessageState.recycle) {
+      return Future<bool>.value(false);
     }
-    final Arrangement restored = a.copyWith(
-      messageState: a.arrangementState == ArrangementState.none
-          ? MessageState.pending
-          : MessageState.processed,
-      clearDeletedAt: true,
+    return _run<bool>(
+      id: messageId,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfMessageIn(next, messageId);
+        if (index < 0) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement a = next[index];
+        if (a.messageState != MessageState.recycle) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement restored = a.copyWith(
+          messageState: a.arrangementState == ArrangementState.none
+              ? MessageState.pending
+              : MessageState.processed,
+          clearDeletedAt: true,
+        );
+        next[index] = restored;
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitSave(restored, 'recycle_undone'),
+        );
+      },
     );
-    _items![index] = restored;
-    _persist(restored, 'recycle_undone');
-    notifyListeners();
-    return true;
   }
 
   /// 从回收站恢复到清单。
@@ -967,7 +1307,7 @@ class ArrangementStore extends ChangeNotifier {
   /// - 原安排只是软删除 → 复用原 id 重新激活；
   /// - 原安排从未生成或已被永久删除 → 用同一条记录（id 不变）新建安排；
   /// - 已有 `active` 安排 → 不重复创建，直接返回它。
-  Arrangement? restoreFromRecycle(
+  Future<Arrangement?> restoreFromRecycle(
     String messageId, {
     ArrangementType? type,
     String? title,
@@ -977,93 +1317,135 @@ class ArrangementStore extends ChangeNotifier {
     String? note,
   }) {
     _ensureSeeded();
-    final int index = _indexOfMessage(messageId);
-    if (index < 0) {
-      return null;
+    final int found = _indexOfMessage(messageId);
+    if (found < 0) {
+      return Future<Arrangement?>.value(null);
     }
-    final Arrangement a = _items![index];
-    if (a.isActive) {
-      // 已有有效安排：只把它撤回清单，**一个字段都不覆盖**。
-      // 所以这里不读 [type] / [title]——调用方不必为「已有安排」这条路径
-      // 编造一个类型出来（B2 验收就是在这一点上抓到「虚构个人安排」）。
-      final Arrangement revived = a.copyWith(
-        messageState: MessageState.processed,
-        clearDeletedAt: true,
-      );
-      _items![index] = revived;
-      _persist(revived, 'restored_from_recycle');
-      notifyListeners();
-      return _items![index];
+    final Arrangement current = _items![found];
+    final bool alreadyActive = current.isActive;
+    // 走到「要新建」那条路时，类型和名称是必需的：缺了就返回 null，
+    // 不去猜一个默认类型——猜出来的类型会直接写进数据库。
+    if (!alreadyActive && (type == null || title == null)) {
+      return Future<Arrangement?>.value(null);
     }
-    // 走到这里表示要**新建**一条安排：类型和名称是必需的。
-    // 缺了就返回 null，不去猜一个默认类型——猜出来的类型会直接写进数据库。
-    final ArrangementType? resolvedType = type;
-    if (resolvedType == null || title == null) {
-      return null;
-    }
-    final Arrangement updated = a.copyWith(
-      messageState: MessageState.processed,
-      arrangementType: resolvedType,
-      arrangementTitle: title,
-      dueAt: dueAt,
-      clearDueAt: dueAt == null,
-      dueHasTime: dueHasTime,
-      durationMinutes: durationMinutes,
-      clearDuration: durationMinutes == null,
-      arrangementState: ArrangementState.active,
-      clearDeletedAt: true,
-      note: note ?? a.note,
-      // 恢复出来的安排同样算「已转化」：消息回到了已处理列表，
-      // 并且重新挂上了有效安排。
-      legacyMessageStatus: MessageStatus.converted,
-      legacyConvertedToTask: true,
+    return _run<Arrangement?>(
+      id: messageId,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfMessageIn(next, messageId);
+        if (index < 0) {
+          return _Staged<Arrangement?>(next: next, result: null);
+        }
+        final Arrangement a = next[index];
+        if (a.isActive) {
+          // 已有有效安排：只把它撤回清单，**一个字段都不覆盖**。
+          // 所以这里不读 [type] / [title]——调用方不必为「已有安排」这条路径
+          // 编造一个类型出来（B2 验收就是在这一点上抓到「虚构个人安排」）。
+          final Arrangement revived = a.copyWith(
+            messageState: MessageState.processed,
+            clearDeletedAt: true,
+          );
+          next[index] = revived;
+          return _Staged<Arrangement?>(
+            next: next,
+            result: revived,
+            commit: _commitSave(revived, 'restored_from_recycle'),
+          );
+        }
+        if (type == null || title == null) {
+          return _Staged<Arrangement?>(next: next, result: null);
+        }
+        final Arrangement updated = a.copyWith(
+          messageState: MessageState.processed,
+          arrangementType: type,
+          arrangementTitle: title,
+          dueAt: dueAt,
+          clearDueAt: dueAt == null,
+          dueHasTime: dueHasTime,
+          durationMinutes: durationMinutes,
+          clearDuration: durationMinutes == null,
+          arrangementState: ArrangementState.active,
+          clearDeletedAt: true,
+          note: note ?? a.note,
+          // 恢复出来的安排同样算「已转化」：消息回到了已处理列表，
+          // 并且重新挂上了有效安排。
+          legacyMessageStatus: MessageStatus.converted,
+          legacyConvertedToTask: true,
+        );
+        next[index] = updated;
+        return _Staged<Arrangement?>(
+          next: next,
+          result: updated,
+          commit: _commitSave(
+            updated,
+            'restored_from_recycle',
+            detail: 'recycle -> active',
+          ),
+        );
+      },
     );
-    _items![index] = updated;
-    _persist(updated, 'restored_from_recycle', detail: 'recycle -> active');
-    notifyListeners();
-    return updated;
   }
 
   /// 永久删除回收站里的记录。
   ///
   /// 如果它还挂着有效安排，只剥离消息字段——**删消息不该连带删计划**。
-  bool purgeMessage(String messageId) {
+  Future<bool> purgeMessage(String messageId) {
     _ensureSeeded();
-    final int index = _indexOfMessage(messageId);
-    if (index < 0) {
-      return false;
+    if (_indexOfMessage(messageId) < 0) {
+      return Future<bool>.value(false);
     }
-    final Arrangement a = _items![index];
-    if (a.isActive) {
-      // 消息永久删除，但安排还活着：只把消息字段清掉，这条记录变成手动安排。
-      final Arrangement unlinked = a.copyWith(
-        clearMessage: true,
-        messageState: MessageState.processed,
-        clearDeletedAt: true,
-      );
-      _items![index] = unlinked;
-      _persist(unlinked, 'message_purged', detail: 'message 已删除，安排保留');
-    } else {
-      _items!.removeAt(index);
-      _persistDelete(a.id, 'purged');
-    }
-    _persistOrder();
-    notifyListeners();
-    return true;
+    return _run<bool>(
+      id: messageId,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfMessageIn(next, messageId);
+        if (index < 0) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement a = next[index];
+        if (a.isActive) {
+          // 消息永久删除，但安排还活着：只把消息字段清掉，这条记录变成手动安排。
+          final Arrangement unlinked = a.copyWith(
+            clearMessage: true,
+            messageState: MessageState.processed,
+            clearDeletedAt: true,
+          );
+          next[index] = unlinked;
+          return _Staged<bool>(
+            next: next,
+            result: true,
+            commit: _commitSave(
+              unlinked,
+              'message_purged',
+              detail: 'message 已删除，安排保留',
+              reorderTo: next,
+            ),
+          );
+        }
+        next.removeAt(index);
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitDelete(a.id, 'purged', reorderTo: next),
+        );
+      },
+    );
   }
 
   /// 清理回收站里超过 [retentionDays] 天的记录，返回清理条数。
   ///
   /// 应用启动时和进入回收站时各调一次（V2.7 用户指令第三节第 3 条）。
-  int purgeExpired({DateTime? now, int retentionDays = 7}) {
+  /// 每一条都是独立事务（一条失败不连累其他条）。
+  Future<int> purgeExpired({DateTime? now, int retentionDays = 7}) async {
     _ensureSeeded();
     final DateTime at = now ?? AppClock.now();
     final List<String> expired = _items!
-        .where((Arrangement a) => a.isRecycled && a.isExpired(at, retentionDays: retentionDays))
+        .where((Arrangement a) =>
+            a.isRecycled && a.isExpired(at, retentionDays: retentionDays))
         .map((Arrangement a) => a.messageId ?? a.id)
         .toList();
     for (final String id in expired) {
-      purgeMessage(id);
+      await purgeMessage(id);
     }
     return expired.length;
   }
@@ -1072,63 +1454,93 @@ class ArrangementStore extends ChangeNotifier {
   ///
   /// 这是兼容层的唯一入口——旧 API 是 `setAt(index, message)`，
   /// 语义是"把这条消息换成新版本"，安排侧不能被顺手抹掉。
-  bool applyMessage(InboxMessage message) {
+  Future<bool> applyMessage(InboxMessage message) {
     _ensureSeeded();
-    final int index = _indexOfMessage(message.id);
-    if (index < 0) {
-      return false;
+    final int found = _indexOfMessage(message.id);
+    if (found < 0) {
+      return Future<bool>.value(false);
     }
-    final Arrangement a = _items![index];
-    Arrangement updated = a.copyWith(
-      originalText: message.detail,
-      messageSummary: message.summary,
-      origin: message.origin,
-      receivedAt: message.receivedAt,
-      legacyMessageStatus: message.status,
-      legacyConvertedToTask: message.convertedToTask,
-    );
+    final Arrangement current = _items![found];
+    final bool backToPending = !(message.isConverted || message.isArchived);
+    // 两条硬约束（事务前先判一次，事务里再判一次）：
+    //   1. 回收站记录只能经 [restoreFromRecycle] 或 [purgeMessage] 离开；
+    //   2. 还有 `active` 安排时不能退回「没有安排」，那会凭空丢一条清单记录。
+    if (backToPending &&
+        (current.messageState == MessageState.recycle ||
+            current.arrangementState == ArrangementState.active)) {
+      return Future<bool>.value(false);
+    }
+    return _run<bool>(
+      id: message.id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfMessageIn(next, message.id);
+        if (index < 0) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement a = next[index];
+        Arrangement updated = a.copyWith(
+          originalText: message.detail,
+          messageSummary: message.summary,
+          origin: message.origin,
+          receivedAt: message.receivedAt,
+          legacyMessageStatus: message.status,
+          legacyConvertedToTask: message.convertedToTask,
+        );
 
-    if (message.isConverted || message.isArchived) {
-      updated = updated.copyWith(messageState: MessageState.processed);
-    } else {
-      // 退回「待处理」：撤销转化 / 撤销删除走这条。
-      //
-      // 但这不能是无条件的——否则页面只要塞一个「待处理」的旧快照，
-      // 就能把已删除的安排复活、把回收站里的消息拽回待处理。
-      // 两条硬约束：
-      //   1. 回收站记录只能经 [restoreFromRecycle] 或 [purgeMessage] 离开；
-      //   2. 还有 `active` 安排时不能退回「没有安排」，那会凭空丢一条清单记录。
-      if (a.messageState == MessageState.recycle) {
-        return false;
-      }
-      if (a.arrangementState == ArrangementState.active) {
-        return false;
-      }
-      updated = updated.copyWith(
-        messageState: MessageState.pending,
-        arrangementState: ArrangementState.none,
-        clearDeletedAt: true,
-      );
-    }
-    _items![index] = updated;
-    _persist(updated, 'message_updated');
-    notifyListeners();
-    return true;
+        if (message.isConverted || message.isArchived) {
+          updated = updated.copyWith(messageState: MessageState.processed);
+        } else {
+          // 退回「待处理」：撤销转化 / 撤销删除走这条。
+          //
+          // 但这不能是无条件的——否则页面只要塞一个「待处理」的旧快照，
+          // 就能把已删除的安排复活、把回收站里的消息拽回待处理。
+          if (a.messageState == MessageState.recycle) {
+            return _Staged<bool>(next: next, result: false);
+          }
+          if (a.arrangementState == ArrangementState.active) {
+            return _Staged<bool>(next: next, result: false);
+          }
+          updated = updated.copyWith(
+            messageState: MessageState.pending,
+            arrangementState: ArrangementState.none,
+            clearDeletedAt: true,
+          );
+        }
+        next[index] = updated;
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitSave(updated, 'message_updated'),
+        );
+      },
+    );
   }
 
   /// 适配器用：按原下标插回一条消息（撤销删除）。
-  void insertMessage(int index, InboxMessage message) {
+  Future<void> insertMessage(int index, InboxMessage message) {
     _ensureSeeded();
-    final Arrangement arrangement = _fromMessage(message);
-    final int central = _centralIndexOfMessageSlot(index);
-    _items!.insert(central, arrangement);
-    _persist(arrangement, 'message_inserted');
-    _persistOrder();
-    notifyListeners();
+    return _run<void>(
+      id: message.id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final Arrangement arrangement = _fromMessage(message);
+        next.insert(_centralIndexOfMessageSlotIn(next, index), arrangement);
+        return _Staged<void>(
+          next: next,
+          result: null,
+          commit: _commitSave(
+            arrangement,
+            'message_inserted',
+            reorderTo: next,
+          ),
+        );
+      },
+    );
   }
 
   /// 适配器用：删除一条消息记录。
-  bool removeMessage(String messageId) => purgeMessage(messageId);
+  Future<bool> removeMessage(String messageId) => purgeMessage(messageId);
 
   // ---------------------------------------------------------------------------
   // 写：AI 建议
@@ -1145,28 +1557,51 @@ class ArrangementStore extends ChangeNotifier {
   ///
   /// 确认之后它自动出现在三处，因为三处读的是同一份
   /// [confirmedArrangements]。
-  bool confirmSuggestion(String id, {ArrangementType? asType}) {
+  Future<bool> confirmSuggestion(String id, {ArrangementType? asType}) {
     _ensureSeeded();
-    final int index = _indexOf(id);
-    if (index < 0) {
-      return false;
+    final int found = _indexOf(id);
+    if (found < 0) {
+      return Future<bool>.value(false);
     }
-    final Arrangement a = _items![index];
+    final Arrangement a = _items![found];
     if (!a.isActive || !a.isAiSuggested) {
-      return false;
+      return Future<bool>.value(false);
     }
     // 没有类型就没法落进三类里的哪一类——不猜，原样不动。
     if (asType == null && a.arrangementType == null) {
-      return false;
+      return Future<bool>.value(false);
     }
-    final Arrangement confirmed = a.copyWith(
-      isAiSuggested: false,
-      arrangementType: asType ?? a.arrangementType,
+    return _run<bool>(
+      id: id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfIn(next, id);
+        if (index < 0) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement current = next[index];
+        if (!current.isActive || !current.isAiSuggested) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        if (asType == null && current.arrangementType == null) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement confirmed = current.copyWith(
+          isAiSuggested: false,
+          arrangementType: asType ?? current.arrangementType,
+        );
+        next[index] = confirmed;
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitSave(
+            confirmed,
+            'suggestion_confirmed',
+            detail: 'isAiSuggested -> false',
+          ),
+        );
+      },
     );
-    _items![index] = confirmed;
-    _persist(confirmed, 'suggestion_confirmed', detail: 'isAiSuggested -> false');
-    notifyListeners();
-    return true;
   }
 
   // ---------------------------------------------------------------------------
@@ -1174,19 +1609,24 @@ class ArrangementStore extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   /// 恢复初始种子（「我的 → 数据管理 → 清理演示数据」）。
-  void resetToSeed() {
+  Future<void> resetToSeed() {
     final ArrangementRepository? repository = _repository;
     if (repository == null) {
       _items = null;
       notifyListeners();
-      return;
+      return Future<void>.value();
     }
     // 接库时立刻重新播种并整表覆写：先置 null 再等下次读取，
     // 会让"清理"和"落库"之间出现一段库还是旧数据的窗口。
     final List<Arrangement> seed = _seed(AppClock.now());
-    _items = seed;
-    _enqueue(() => repository.replaceAll(seed));
-    notifyListeners();
+    return _run<void>(
+      id: '*',
+      stage: () => _Staged<void>(
+        next: seed,
+        result: null,
+        commit: () => repository.replaceAll(seed),
+      ),
+    );
   }
 
   /// 丢弃状态，下次读取重新播种。
@@ -1196,6 +1636,7 @@ class ArrangementStore extends ChangeNotifier {
   /// 「只能在测试里用」的警告，而这条警告会掩盖真正的问题。
   void resetForTest() {
     _items = null;
+    _pending.clear();
   }
 
   /// 断开持久化并回到纯内存模式。只给测试用。
@@ -1205,6 +1646,7 @@ class ArrangementStore extends ChangeNotifier {
   void detachRepositoryForTest() {
     _repository = null;
     _items = null;
+    _pending.clear();
     _lastWriteError = null;
   }
 
@@ -1212,20 +1654,23 @@ class ArrangementStore extends ChangeNotifier {
   // 内部：索引与播种
   // ---------------------------------------------------------------------------
 
-  int _indexOf(String id) {
-    _ensureSeeded();
-    for (int i = 0; i < _items!.length; i++) {
-      if (_items![i].id == id) {
+  int _indexOf(String id) => _indexOfIn(_items!, id);
+
+  static int _indexOfIn(List<Arrangement> items, String id) {
+    for (int i = 0; i < items.length; i++) {
+      if (items[i].id == id) {
         return i;
       }
     }
     return -1;
   }
 
-  int _indexOfMessage(String messageId) {
-    _ensureSeeded();
-    for (int i = 0; i < _items!.length; i++) {
-      if (_items![i].messageId == messageId) {
+  int _indexOfMessage(String messageId) =>
+      _indexOfMessageIn(_items!, messageId);
+
+  static int _indexOfMessageIn(List<Arrangement> items, String messageId) {
+    for (int i = 0; i < items.length; i++) {
+      if (items[i].messageId == messageId) {
         return i;
       }
     }
@@ -1233,10 +1678,13 @@ class ArrangementStore extends ChangeNotifier {
   }
 
   /// 消息投影里的第 [messageIndex] 个位置，对应中央列表的哪个下标。
-  int _centralIndexOfMessageSlot(int messageIndex) {
+  static int _centralIndexOfMessageSlotIn(
+    List<Arrangement> items,
+    int messageIndex,
+  ) {
     final List<int> indices = <int>[];
-    for (int i = 0; i < _items!.length; i++) {
-      if (_items![i].hasMessage) {
+    for (int i = 0; i < items.length; i++) {
+      if (items[i].hasMessage) {
         indices.add(i);
       }
     }
@@ -1267,24 +1715,30 @@ class ArrangementStore extends ChangeNotifier {
   /// 手动删除的安排是物理移除，撤销时要把 id 与顺序都还原；
   /// 只记下标不够——中间只要少了一条就偏，所以这里每次按当时的
   /// active 序列重算。
-  int _centralIndexOfActiveSlot(int activeIndex) {
+  static int _centralIndexOfActiveSlotIn(
+    List<Arrangement> items,
+    int activeIndex,
+  ) {
     final List<int> indices = <int>[];
-    for (int i = 0; i < _items!.length; i++) {
-      if (_items![i].isActive) {
+    for (int i = 0; i < items.length; i++) {
+      if (items[i].isActive) {
         indices.add(i);
       }
     }
     if (activeIndex < indices.length) {
       return indices[activeIndex];
     }
-    return indices.isEmpty ? _items!.length : indices.last + 1;
+    return indices.isEmpty ? items.length : indices.last + 1;
   }
 
   /// 任务投影里的第 [taskIndex] 个位置，对应中央列表的哪个下标。
-  int _centralIndexOfTaskSlot(int taskIndex) {
+  static int _centralIndexOfTaskSlotIn(
+    List<Arrangement> items,
+    int taskIndex,
+  ) {
     final List<int> indices = <int>[];
-    for (int i = 0; i < _items!.length; i++) {
-      final Arrangement a = _items![i];
+    for (int i = 0; i < items.length; i++) {
+      final Arrangement a = items[i];
       if (a.isActive && a.arrangementType == ArrangementType.task) {
         indices.add(i);
       }
@@ -1367,4 +1821,16 @@ class ArrangementStore extends ChangeNotifier {
 
     return items;
   }
+}
+
+/// 一次写入的"待发布状态"。
+///
+/// [next] 是提交成功后要换上的完整列表；[commit] 是落库动作，
+/// 为 null 表示没有库可写（纯内存模式）。
+class _Staged<T> {
+  const _Staged({required this.next, required this.result, this.commit});
+
+  final List<Arrangement> next;
+  final T result;
+  final Future<void> Function()? commit;
 }

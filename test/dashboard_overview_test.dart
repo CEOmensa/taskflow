@@ -222,7 +222,7 @@ void main() {
       // B5 一度在这里按 `messageState != recycle` 过滤，把安排从概览摘掉了，
       // 而同一条安排在清单和日历上还在——三个页面两种答案。这条用例守的就是
       // 「不许再按消息状态过滤安排」。
-      ArrangementStore.instance.add(
+      await ArrangementStore.instance.add(
         Arrangement(
           id: 'msg-recycled',
           messageId: 'msg-recycled',
@@ -242,7 +242,7 @@ void main() {
       await openDashboard(tester);
       expect(recent('高等数学第 3 章习题'), findsOneWidget);
 
-      ArrangementStore.instance.removeArrangement('task-001');
+      await ArrangementStore.instance.removeArrangement('task-001');
       await tester.pump();
 
       expect(recent('高等数学第 3 章习题'), findsNothing);
@@ -259,18 +259,18 @@ void main() {
         (WidgetTester tester) async {
       await openDashboard(tester);
 
-      ArrangementStore.instance.createArrangement(
+      await ArrangementStore.instance.createArrangement(
         type: ArrangementType.exam,
         title: '新增的模拟考',
         dueAt: DateTime(2026, 11, 16, 9),
         durationMinutes: 120,
       );
-      ArrangementStore.instance.createArrangement(
+      await ArrangementStore.instance.createArrangement(
         type: ArrangementType.personal,
         title: '新增的个人安排',
         dueAt: DateTime(2026, 11, 16, 19),
       );
-      ArrangementStore.instance.createArrangement(
+      await ArrangementStore.instance.createArrangement(
         type: ArrangementType.task,
         title: '新增的任务',
         dueAt: DateTime(2026, 11, 15, 22),
@@ -372,25 +372,25 @@ void main() {
         (WidgetTester tester) async {
       final DateTime sameTime = DateTime(2026, 11, 15, 20);
       final ArrangementStore store = ArrangementStore.instance;
-      store.createArrangement(
+      await store.createArrangement(
         type: ArrangementType.exam,
         title: '概率论第三章小测',
         dueAt: sameTime,
         durationMinutes: 45,
       );
-      store.createArrangement(
+      await store.createArrangement(
         type: ArrangementType.task,
         title: '交实验报告',
         dueAt: sameTime,
         durationMinutes: 30,
       );
-      store.createArrangement(
+      await store.createArrangement(
         type: ArrangementType.personal,
         title: '取快递',
         dueAt: sameTime,
       );
       // 让「已完成」与「今天」同屏：已完成的走后面那组，不是删掉。
-      store.toggle('task-001');
+      await store.toggle('task-001');
 
       await openDashboard(tester);
 
@@ -480,7 +480,7 @@ void main() {
         (WidgetTester tester) async {
       const String longTitle =
           '把大学物理实验第三小组的示波器使用报告从头到尾重新写一遍并附上原始波形截图';
-      ArrangementStore.instance.createArrangement(
+      await ArrangementStore.instance.createArrangement(
         type: ArrangementType.personal,
         title: longTitle,
       );
@@ -512,7 +512,7 @@ void main() {
       final ArrangementStore store = ArrangementStore.instance;
       for (final Arrangement a in store.all.toList()) {
         if (a.isActive) {
-          store.removeArrangement(a.id);
+          await store.removeArrangement(a.id);
         }
       }
       await openDashboard(tester);
