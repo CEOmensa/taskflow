@@ -24,6 +24,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../core/utils/app_clock.dart';
+import '../data/attachments/attachment_service.dart';
 import '../data/local/app_database.dart';
 import '../data/models/persistence_models.dart';
 import '../data/repositories/repositories.dart';
@@ -41,6 +42,7 @@ class AppServices {
     required this.arrangements,
     required this.messages,
     required this.attachments,
+    required this.attachmentFiles,
     required this.settings,
     required this.logs,
   });
@@ -50,6 +52,10 @@ class AppServices {
   final ArrangementRepository arrangements;
   final MessageRepository messages;
   final AttachmentRepository attachments;
+
+  /// 附件的文件层（加解密 + 落盘 + 孤儿清理）。P4b 的界面从这里取。
+  final AttachmentService attachmentFiles;
+
   final SettingsRepository settings;
   final OperationLogRepository logs;
 }
@@ -99,6 +105,10 @@ class AppBootstrap {
       final SqliteOperationLogRepository logRepository =
           SqliteOperationLogRepository(context);
 
+      // 附件的文件层。构造本身不碰磁盘，真正的读写发生在第一次用时。
+      final AttachmentService attachmentService =
+          AttachmentService(repository: attachmentRepository);
+
       final bool firstInstall =
           (await settingsRepository.read(kSeedVersionKey)) == null;
 
@@ -126,12 +136,34 @@ class AppBootstrap {
       // 放在加载之后：清理的是库里真实存在的记录，不是内存里的种子。
       ArrangementStore.instance.purgeExpired();
 
+      // 附件孤儿清理（P4a）：删掉磁盘上没人引用的密文文件。
+      // 放在数据加载之后——"有没有人引用"必须以库里的记录为准。
+      // 清理失败不影响启动：它删的是无用文件，不该阻断任何事。
+      try {
+        final int swept = await attachmentService.purgeOrphans();
+        if (swept > 0) {
+          await logRepository.append(OperationLogEntry(
+            entityType: 'attachment',
+            entityId: 'orphan',
+            action: 'swept',
+            // 只记数量，不记路径（路径可能带用户目录结构）。
+            detail: '清理无引用附件文件 $swept 个',
+            createdAt: AppClock.now(),
+          ));
+        }
+      } catch (error) {
+        if (kDebugMode) {
+          debugPrint('附件孤儿清理失败：${error.runtimeType}');
+        }
+      }
+
       return AppReady(AppServices(
         database: database,
         context: context,
         arrangements: arrangementRepository,
         messages: arrangementRepository,
         attachments: attachmentRepository,
+        attachmentFiles: attachmentService,
         settings: settingsRepository,
         logs: logRepository,
       ));

@@ -1,7 +1,7 @@
 name: taskflow
 description: "TaskFlow Offline 1.0 - 项目二：本地加密数据库与隐私安全（V2.8-dev）"
 publish_to: 'none'
-version: 2.8.1+23
+version: 2.9.0+24
 
 environment:
   sdk: '>=3.13.0 <4.0.0'
@@ -18,6 +18,10 @@ dependencies:
 
 dev_dependencies:
   flutter_test:
+    sdk: flutter
+  # 设备级集成测试用（P4a 附件加密必须在真实 Keystore 上验证）。
+  # 来自 Flutter SDK 自带，不是第三方包，符合上面的零外部依赖约定。
+  integration_test:
     sdk: flutter
   sqflite_common_ffi: ^2.4.7
 
