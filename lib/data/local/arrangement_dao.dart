@@ -32,8 +32,7 @@ import 'database_schema.dart';
 /// （`transaction` 只存在于 [Database] 上）。反过来说，**DAO 的方法不能在
 /// 外层事务里调用**——sqflite 的事务不可重入，嵌套会一直等锁。
 /// 需要"多步一起提交"的场景，走 Repository 的 `db.transaction` 并直接用 txn。
-class ArrangementDao {
-  ArrangementDao(this._db);
+class ArrangementDao {  ArrangementDao(this._db);
 
   final Database _db;
 
@@ -107,9 +106,19 @@ class ArrangementDao {
   }
 
   /// 清空并重写整张表（"清理演示数据 / 恢复种子"用）。
+  ///
+  /// ## 为什么删表前要打孤儿标记
+  ///
+  /// 整表删掉之后，所有附件的外键都会变成 NULL。如果不打标，这些记录
+  /// 就落进"合法的未关联附件"那一类，**永远不会被清理**——磁盘只涨不跌。
+  /// 整表替换意味着"原来挂着的那条安排不存在了"，因此打标是正确的。
+  ///
+  /// 注意这不影响"清空数据"：那条路径会先调附件的 `deleteAll()` 把行和密文
+  /// 都删干净，走到这里时附件表已经是空的。
   Future<void> replaceAll(List<Arrangement> items) async {
     final DateTime now = AppClock.now();
     await _db.transaction((Transaction txn) async {
+      await markAllAttachmentsOrphaned(txn, at: now);
       await txn.delete(Tables.arrangements);
       for (int i = 0; i < items.length; i++) {
         await txn.insert(
@@ -120,13 +129,14 @@ class ArrangementDao {
     });
   }
 
-  Future<void> deleteById(String id) async {
-    await _db.delete(
-      Tables.arrangements,
-      where: 'id = ?',
-      whereArgs: <Object?>[id],
-    );
-  }
+  /// （原来这里有个 `deleteById`，已删除。）
+  ///
+  /// 删安排不能只删这一行：附件的 `arrangement_id` 会被外键置空，
+  /// 而"被永久删除"和"还没挂上去"从数据上分不清，图片就会永远留在手机里。
+  /// 正确的删除入口是 `SqliteArrangementRepository.delete`
+  /// 与 `DataTransaction.deleteArrangement`——它们会先写 `orphaned_at`
+  /// 再删行，两步在同一事务里。留一个裸的 `deleteById` 在这里，
+  /// 就是给以后的人准备一个"看起来能用、用了就漏"的坑。
 
   /// 按给定顺序重写所有 `sort_index`。
   ///
@@ -206,4 +216,50 @@ class ArrangementWriter {
       );
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// 附件归属痕迹
+// ---------------------------------------------------------------------------
+
+/// 把某条安排下的附件标记为「已失去归属」，等待清理器回收。
+///
+/// ## 为什么必须在删安排**之前**、且在同一个事务里调用
+///
+/// `attachments.arrangement_id` 的外键是 `ON DELETE SET NULL`。删掉安排那一行
+/// 之后，这批附件的 `arrangement_id` 立刻变成 NULL——**那时再想按安排 id
+/// 把它们找出来已经不可能了**。所以只能先打标、再删行，两步同一事务，
+/// 要么都成功，要么都没发生。
+///
+/// 打完标之后的世界：
+/// `arrangement_id IS NULL AND orphaned_at IS NOT NULL` → 清理器认定可回收。
+///
+/// 已经打过标的行不重复写时间（`orphaned_at IS NULL` 条件），
+/// 保证第一次失去归属的时刻是稳定的。
+Future<void> markAttachmentsOrphaned(
+  DatabaseExecutor db,
+  String arrangementId, {
+  DateTime? at,
+}) async {
+  await db.rawUpdate(
+    'UPDATE ${Tables.attachments} SET orphaned_at = ? '
+    'WHERE arrangement_id = ? AND orphaned_at IS NULL',
+    <Object?>[(at ?? AppClock.now()).toIso8601String(), arrangementId],
+  );
+}
+
+/// 把**所有**还挂着安排的附件标记为失去归属。
+///
+/// 只给"整张安排表被清空重写"这种结构性操作使用（[ArrangementDao.replaceAll]）。
+/// 单条删除请用 [markAttachmentsOrphaned]，否则会误伤别的安排的图片。
+Future<void> markAllAttachmentsOrphaned(
+  DatabaseExecutor db, {
+  DateTime? at,
+}) async {
+  final String stamp = (at ?? AppClock.now()).toIso8601String();
+  await db.rawUpdate(
+    'UPDATE ${Tables.attachments} SET orphaned_at = ? '
+    'WHERE arrangement_id IS NOT NULL AND orphaned_at IS NULL',
+    <Object?>[stamp],
+  );
 }

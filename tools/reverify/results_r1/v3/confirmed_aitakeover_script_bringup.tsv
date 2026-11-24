@@ -1,0 +1,5 @@
+path	trial	before	seen	after	result
+aitakeover	1	共17	-1	-1	setup_fail
+aitakeover	1	共17|建议待确认	面板关闭且日历出现该块	共18/命中1	persisted
+aitakeover	1	共17|建议待确认	面板关闭且日历出现该块	共18/命中1	persisted
+aitakeover	2	共17|建议待确认	面板关闭且日历出现该块	共18/命中1	persisted

@@ -1,0 +1,2 @@
+调试期记录（脚本尚未定型，轮次编号按每次调用从 1 重来，故有重复 1）。
+第 2 行 setup_fail 的原因是 adb 掉线导致 dump 为空，已修（见 lib_reverify.sh 的 ensure_device）。

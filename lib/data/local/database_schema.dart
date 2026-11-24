@@ -28,7 +28,14 @@ library;
 ///
 /// 版本号写进 SQLite 的 `PRAGMA user_version`，由 sqflite 在打开时比对，
 /// 决定走 `onCreate` 还是 `onUpgrade`。
-const int kSchemaVersion = 1;
+///
+/// ## 版本历史
+///
+/// - v1：初始结构。
+/// - v2：`attachments.orphaned_at`。见下面 [Tables.attachments] 的说明：
+///   `ON DELETE SET NULL` 会把"安排被永久删除"变成"没有关联安排"，
+///   与"传上来了还没挂上去"从数据上无法区分，必须再加一列留下痕迹。
+const int kSchemaVersion = 2;
 
 /// 表名常量。
 class Tables {
@@ -132,6 +139,19 @@ const List<String> kCreateTableStatements = <String>[
     storage_path TEXT NOT NULL,
     created_at TEXT NOT NULL,
     deleted_at TEXT,
+    -- 这一列解决的是「两种 arrangement_id 为空分不清」的问题。
+    --
+    -- 外键是 ON DELETE SET NULL：安排被永久删除时，附件行不会消失，
+    -- 只会把 arrangement_id 置空。而「刚导入、还没挂到哪条安排上」
+    -- 也是空。两者从数据上完全一样，清理器就无从判断该不该删。
+    --
+    -- 约定：
+    --   arrangement_id IS NULL AND orphaned_at IS NULL  → 合法的未关联附件，**保留**
+    --   arrangement_id IS NULL AND orphaned_at IS NOT NULL → 原安排已被永久删除，**可清理**
+    --
+    -- 打标发生在「删除安排」的同一个事务里（先 UPDATE 再 DELETE），
+    -- 所以外键置空之前痕迹已经写下，不依赖任何页面调用者记得删图片。
+    orphaned_at TEXT,
     FOREIGN KEY (arrangement_id) REFERENCES ${Tables.arrangements} (id)
       ON DELETE SET NULL
   )
@@ -139,6 +159,10 @@ const List<String> kCreateTableStatements = <String>[
   '''
   CREATE INDEX ix_attachments_arrangement
     ON ${Tables.attachments} (arrangement_id)
+  ''',
+  '''
+  CREATE INDEX ix_attachments_orphaned
+    ON ${Tables.attachments} (orphaned_at)
   ''',
   '''
   CREATE TABLE ${Tables.appSettings} (

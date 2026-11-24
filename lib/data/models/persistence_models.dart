@@ -30,6 +30,7 @@ class AttachmentRecord {
     required this.storagePath,
     required this.createdAt,
     this.deletedAt,
+    this.orphanedAt,
   });
 
   final String id;
@@ -56,7 +57,26 @@ class AttachmentRecord {
   final DateTime createdAt;
   final DateTime? deletedAt;
 
+  /// 失去归属的时刻。
+  ///
+  /// 这条记录**曾经挂过某条安排，而那条安排已经被永久删除**。
+  /// 由删除安排的事务写入（先打标、再删行），外键随后把
+  /// [arrangementId] 置空，这个痕迹用来把两种"没有关联安排"分开：
+  ///
+  /// | arrangementId | orphanedAt | 含义 | 清理器 |
+  /// |---|---|---|---|
+  /// | 非空 | 任意 | 正常挂在安排上 | 保留 |
+  /// | 空 | 空 | 导入后还没挂上去 | **保留** |
+  /// | 空 | 非空 | 原安排已被永久删除 | **可回收** |
+  ///
+  /// 注意它**不是**软删除标记：进回收站的安排行还在，附件不会被摘下来，
+  /// 所以回收站里的图片恢复时一定还在。
+  final DateTime? orphanedAt;
+
   bool get isDeleted => deletedAt != null;
+
+  /// 这条记录是否因为关联安排被永久删除而成为待清理的孤儿。
+  bool get isOrphaned => arrangementId == null && orphanedAt != null;
 
   AttachmentRecord copyWith({
     String? arrangementId,
@@ -64,6 +84,7 @@ class AttachmentRecord {
     int? cipherVersion,
     String? storagePath,
     DateTime? deletedAt,
+    DateTime? orphanedAt,
     bool clearDeletedAt = false,
   }) {
     return AttachmentRecord(
@@ -78,6 +99,7 @@ class AttachmentRecord {
       storagePath: storagePath ?? this.storagePath,
       createdAt: createdAt,
       deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
+      orphanedAt: orphanedAt ?? this.orphanedAt,
     );
   }
 }

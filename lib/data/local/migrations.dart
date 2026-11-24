@@ -31,7 +31,44 @@ typedef MigrationScript = Future<void> Function(DatabaseExecutor db);
 ///
 /// v1 没有脚本：初始结构由 [kCreateTableStatements] 在 `onCreate` 建立。
 /// 以后每次改表，在这里补一条，并把 [kSchemaVersion] +1。
-const Map<int, MigrationScript> kMigrations = <int, MigrationScript>{};
+const Map<int, MigrationScript> kMigrations = <int, MigrationScript>{
+  2: _migrateToV2,
+};
+
+/// v1 → v2：给附件表补 `orphaned_at`，让清理器能区分两种"没有关联安排"。
+///
+/// ## 为什么需要这一列
+///
+/// `attachments.arrangement_id` 的外键是 `ON DELETE SET NULL`。安排被永久删除后，
+/// 附件行仍在，只是 `arrangement_id` 变空。而"刚导入还没挂上去"也是空。
+/// 清理器看到一个空值，无法判断这是**合法状态**还是**该回收的残骸**，
+/// 于是只能一律跳过——结果就是永久删除安排后图片永远留在手机里。
+///
+/// 补一列时间戳作为痕迹：删除安排时在同一个事务里先写它，外键随后把
+/// `arrangement_id` 置空，痕迹仍在。
+///
+/// ## 可重复执行
+///
+/// 迁移可能因为进程被杀而重跑，所以先查列是否存在再加。SQLite 的
+/// `ADD COLUMN` 没有 `IF NOT EXISTS`，只能靠 `PRAGMA table_info` 判断。
+Future<void> _migrateToV2(DatabaseExecutor db) async {
+  final List<Map<String, Object?>> columns = await db.rawQuery(
+    'PRAGMA table_info(${Tables.attachments})',
+  );
+  final bool hasColumn =
+      columns.any((Map<String, Object?> row) => row['name'] == 'orphaned_at');
+
+  if (!hasColumn) {
+    await db.execute(
+      'ALTER TABLE ${Tables.attachments} ADD COLUMN orphaned_at TEXT',
+    );
+  }
+
+  await db.execute(
+    'CREATE INDEX IF NOT EXISTS ix_attachments_orphaned '
+    'ON ${Tables.attachments} (orphaned_at)',
+  );
+}
 
 /// 从 [from] 升到 [to]。由 sqflite 的 `onUpgrade` 调用，已在事务内。
 ///

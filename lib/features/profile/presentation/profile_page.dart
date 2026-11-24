@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../app/app_config.dart';
 import '../../../core/constants/app_strings.dart';
+import '../../../data/attachments/attachment_service.dart';
 import '../../../design_system/colors.dart';
 import '../../../design_system/components/app_card.dart';
 import '../../../design_system/components/app_feedback.dart';
@@ -127,14 +128,34 @@ class _ProfilePageState extends State<ProfilePage> {
     if (ok != true || !context.mounted) {
       return;
     }
-    _tasks.resetToSeed();
-    _inbox.resetToSeed();
+    // 全部 await：这是用户可见的写操作，"已恢复"必须在数据库提交之后才说。
+    // 顺序也要固定：先清业务数据，再清附件（附件靠 arrangement_id 关联，
+    // 反过来删会让对账逻辑看到一批"指向已不存在安排"的记录）。
+    await _tasks.resetToSeed();
+    await _inbox.resetToSeed();
     // 日历也要一起重置：它的种子数据是独立存的，漏掉这一行会出现
     // 「任务恢复了、考试还是我加的那几条」的半重置状态。
-    _calendar.resetToSeed();
+    await _calendar.resetToSeed();
     // AI 接管与它的草稿也要一起清：消息都回到初始状态了，还挂着上一条
     // 消息的「待确认内容」会指向一条已经变样的记录。
     _aiTakeover.reset();
+
+    // 附件是文件 + 记录两层，必须由存储层统一清，不能指望调用方逐张删。
+    final AttachmentCleanupReport? attachments =
+        await AttachmentService.maybeRuntime?.deleteAll();
+
+    if (!context.mounted) {
+      return;
+    }
+    if (attachments != null && !attachments.complete) {
+      // 删不掉的文件不能宣布"清理完成"，如实说明会稍后再清。
+      AppFeedback.message(
+        context,
+        '演示数据已恢复；有 ${attachments.pendingFiles.length} 张图片的'
+        '文件暂时无法删除，将在下次启动时重试',
+      );
+      return;
+    }
     AppFeedback.message(context, '演示数据已恢复初始状态');
   }
 

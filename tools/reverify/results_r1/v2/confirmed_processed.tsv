@@ -1,0 +1,6 @@
+path	trial	before	seen	after	result
+processed	1	待处理8	待处理7	候选2/命中1	persisted
+processed	2	待处理7	待处理6	候选2/命中1	persisted
+processed	3	待处理6	待处理5	候选2/命中1	persisted
+processed	4	待处理5	待处理4	候选2/命中1	persisted
+processed	5	待处理4	待处理3	候选2/命中1	persisted

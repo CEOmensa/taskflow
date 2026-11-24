@@ -91,7 +91,30 @@ class ArrangementStore extends ChangeNotifier {
   /// 只串行落库是不够的：两次并发写如果各自在本地的副本上计算，
   /// 后提交的那次会带着"还没看到前一次"的快照，把前一次的改动覆盖掉。
   /// 串行整段之后，"读到的 _items" 与 "将要发布的 _items" 之间不会插进别人。
-  Future<void> _tail = Future<void>.value();
+  ///
+  /// ## 为什么是 `null` 而不是 `Future<void>.value()`
+  ///
+  /// Dart 的 `Future` 把自己「完成」时调度的回调投递给**它创建时所在的
+  /// Zone**。如果这里直接初始化一个已完成的 Future，而单例又恰好是在
+  /// 另一个 Zone 里第一次被访问（`flutter_test` 的 `setUp` 就跑在 FakeAsync
+  /// 之外），那么之后在测试体（FakeAsync）里挂上去的 `.then` 会被投回
+  /// 旧 Zone——`pump` 只排空假队列，真实 Zone 的微任务要等测试结束才轮到，
+  /// 于是 `_pending` 永远是 true、写库永远不落地、界面永远停在"处理中"。
+  ///
+  /// 改成惰性创建：谁调用 [_serialize] 就在谁的 Zone 里现造一个
+  /// 已完成的 Future。生产环境只有一个 Zone，行为完全不变。
+  ///
+  /// ## 这个缺陷的影响范围（不要夸大）
+  ///
+  /// **已复现的只有测试环境**：`flutter_test` 的 `setUp` 跑在 FakeAsync 之外，
+  /// 与测试体分属不同 Zone，于是微任务被投回真实 Zone，`pump` 排空假队列时
+  /// 谁也等不到——症状是"静默挂起"，不是报错。
+  ///
+  /// 正常运行时全应用共用一个根 Zone，不存在这种跨 Zone 投递，
+  /// **没有证据表明普通用户实际遇到过这个卡死**。修它的价值在于：
+  /// 把一个能让测试静默挂起的陷阱去掉，并让"写库失败"的界面行为可测；
+  /// 不是说线上曾经因此出过故障。
+  Future<void>? _tail;
 
   /// 正在提交中的记录 id（界面据此显示"处理中"并禁止重复点击）。
   final Set<String> _pending = <String>{};
@@ -137,7 +160,7 @@ class ArrangementStore extends ChangeNotifier {
   /// write-through 之后这**不再是数据可靠性的保证**：写方法自己就会等到
   /// 提交完成。它只剩两个用途——生命周期回调里做个兜底（其实无事可等），
   /// 以及测试里等一批 `unawaited` 的界面动作落地。
-  Future<void> flush() => _tail;
+  Future<void> flush() => _tail ?? Future<void>.value();
 
   // ---------------------------------------------------------------------------
   // 写入内核
@@ -184,7 +207,9 @@ class ArrangementStore extends ChangeNotifier {
 
   /// 串行化：保证"算 → 落 → 发布"整段不被打断。
   Future<T> _serialize<T>(Future<T> Function() action) {
-    final Future<T> task = _tail.then<T>((_) => action());
+    // 见 [_tail] 的注释：尾巴必须在这里现造，不能是字段初始化时造好的。
+    final Future<void> tail = _tail ?? Future<void>.value();
+    final Future<T> task = tail.then<T>((_) => action());
     // 队列自身必须吞掉失败，否则一次写失败会把它后面所有写入卡死。
     // 错误仍然通过返回的 [task] 抛给调用方，不会被静默。
     _tail = task.then<void>((_) {}).catchError((Object _) {});
@@ -1637,6 +1662,9 @@ class ArrangementStore extends ChangeNotifier {
   void resetForTest() {
     _items = null;
     _pending.clear();
+    // 尾巴也要丢：上一个测试留下的 Future 属于它那个 Zone，
+    // 留给下个测试会变成一条永远跑不完的队列（见 [_tail] 的注释）。
+    _tail = null;
   }
 
   /// 断开持久化并回到纯内存模式。只给测试用。
@@ -1648,6 +1676,7 @@ class ArrangementStore extends ChangeNotifier {
     _items = null;
     _pending.clear();
     _lastWriteError = null;
+    _tail = null;
   }
 
   // ---------------------------------------------------------------------------

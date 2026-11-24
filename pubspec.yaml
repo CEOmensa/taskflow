@@ -1,7 +1,7 @@
 name: taskflow
 description: "TaskFlow Offline 1.0 - 项目二：本地加密数据库与隐私安全（V2.8-dev）"
 publish_to: 'none'
-version: 2.9.0+24
+version: 2.9.1+25
 
 environment:
   sdk: '>=3.13.0 <4.0.0'

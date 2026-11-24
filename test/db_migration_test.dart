@@ -1,13 +1,22 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:taskflow/data/local/app_database.dart';
 import 'package:taskflow/data/local/database_schema.dart';
 import 'package:taskflow/data/local/migrations.dart';
+import 'package:taskflow/data/models/persistence_models.dart';
+import 'package:taskflow/data/repositories/sqlite_repositories.dart';
+import 'package:taskflow/shared/models/arrangement.dart';
 
 /// 迁移机制本身的验证（项目二，P1）。
 ///
-/// 注意：当前 schema 还是 v1，没有真实升级脚本。这些测试验证的是
-/// **机制**——逐版执行、缺脚本报错、重复执行不重复改表、降级拒绝。
-/// 等出现第一个真实迁移（v1→v2）时，再补一条"旧库升级后数据数量不变"的用例。
+/// 前六条验证的是**机制**——逐版执行、缺脚本报错、重复执行不重复改表、降级拒绝。
+/// 最后一条是 v1 → v2 的**真实迁移**：老用户手机上的库只有 v1 的附件表，
+/// 升级后必须既补上 `orphaned_at`，又一条数据都不少。
+///
+/// 这一条以前不存在（当时没有真实迁移可测）。现在 v2 加了列，就必须有——
+/// 只测"机制"不测"这一版脚本",等于没测用户真正会走的那条路。
 void main() {
   setUpAll(sqfliteFfiInit);
 
@@ -129,4 +138,150 @@ void main() {
       throwsA(isA<StateError>()),
     );
   });
+
+  // ---------------------------------------------------------------------------
+  // 真实的 v1 → v2：老用户手机上那条路
+  // ---------------------------------------------------------------------------
+  test('真实 v1 → v2：补上 orphaned_at 与索引，原有数据一条不少', () async {
+    final Directory dir = await Directory.systemTemp
+        .createTemp('taskflow_migrate_v2');
+    addTearDown(() async {
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    });
+    final String path = '${dir.path}/taskflow.db';
+
+    // ---- 1. 造一份 v1 形状的库 ----
+    //
+    // 不手抄八张表的 DDL：抄进测试里迟早和 `database_schema.dart` 对不上，
+    // 而对不上的迁移测试会给出"过了"的假象。v1 与 v2 的差别只有两件东西
+    // （`attachments.orphaned_at` 列、`ix_attachments_orphaned` 索引），
+    // 所以让当前代码建库、写入数据，再把这两件东西**退回去**。
+    final AppDatabase created = await AppDatabase.open(
+      password: '',
+      path: path,
+      factory: databaseFactoryFfi,
+    );
+    final SqliteDatabaseContext ctx1 = SqliteDatabaseContext(created.db);
+    await SqliteArrangementRepository(ctx1).save(Arrangement(
+      id: 'arr-old',
+      messageState: MessageState.processed,
+      arrangementState: ArrangementState.active,
+      arrangementType: ArrangementType.task,
+      arrangementTitle: '升级前就存在的安排',
+    ));
+    final SqliteAttachmentRepository att1 = SqliteAttachmentRepository(ctx1);
+    await att1.save(_storedAttachment('att-900-0aaa', 'arr-old'));
+    await att1.save(_storedAttachment('att-901-0bbb', null));
+
+    await created.db.execute('DROP INDEX IF EXISTS ix_attachments_orphaned');
+    await created.db.execute(
+      'ALTER TABLE ${Tables.attachments} DROP COLUMN orphaned_at',
+    );
+    await created.db.execute('PRAGMA user_version = 1');
+    await created.close();
+    // sidecar 也要退回 1：它决定"升级前要不要备份"。不退的话这条测试
+    // 看起来还是过了，但实际走的是"无需备份"的分支，与老用户现场不符。
+    await File('$path.schema').writeAsString('1', flush: true);
+
+    // ---- 2. 自证"确实是一份 v1 库"----
+    //
+    // 少了这一步，`DROP COLUMN` 万一悄悄失败，后面所有断言都在 v2 库上跑，
+    // 迁移根本没被触发，却依然全绿。
+    final Database raw = await databaseFactoryFfi.openDatabase(path);
+    final int v1Version =
+        (await raw.rawQuery('PRAGMA user_version')).first.values.first! as int;
+    final List<String> v1Columns = (await raw
+            .rawQuery('PRAGMA table_info(${Tables.attachments})'))
+        .map((Map<String, Object?> r) => r['name']! as String)
+        .toList();
+    final List<Map<String, Object?>> v1Data = await raw.query(
+      Tables.attachments,
+      columns: <String>['id', 'arrangement_id'],
+      orderBy: 'id',
+    );
+    await raw.close();
+    expect(v1Version, 1, reason: '造出来的必须真的是 v1');
+    expect(v1Columns, isNot(contains('orphaned_at')));
+    expect(v1Data.length, 2);
+
+    // ---- 3. 升级 ----
+    final AppDatabase upgraded = await AppDatabase.open(
+      password: '',
+      path: path,
+      factory: databaseFactoryFfi,
+    );
+    addTearDown(() => upgraded.close());
+
+    final int version = (await upgraded.db
+            .rawQuery('PRAGMA user_version'))
+        .first
+        .values
+        .first! as int;
+    expect(version, kSchemaVersion);
+
+    final List<String> columns = (await upgraded.db
+            .rawQuery('PRAGMA table_info(${Tables.attachments})'))
+        .map((Map<String, Object?> r) => r['name']! as String)
+        .toList();
+    expect(columns, contains('orphaned_at'));
+
+    final List<Map<String, Object?>> indexes = await upgraded.db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='index' "
+      "AND name='ix_attachments_orphaned'",
+    );
+    expect(indexes, hasLength(1), reason: '索引没建起来，清理器的查询会全表扫');
+
+    // 升级前的那份必须被备份下来（`_needsUpgrade` 为真时才走这条）。
+    final List<String> backups = dir
+        .listSync()
+        .map((FileSystemEntity e) => e.path)
+        .where((String p) => p.contains('.bak'))
+        .toList();
+    expect(backups, isNotEmpty, reason: '升级前备份是老数据最后一道保险');
+
+    // ---- 4. 数据一条不少，且旧行的语义没被改写 ----
+    final SqliteDatabaseContext ctx2 = SqliteDatabaseContext(upgraded.db);
+    final SqliteAttachmentRepository att2 = SqliteAttachmentRepository(ctx2);
+
+    final AttachmentRecord? linked = await att2.findById('att-900-0aaa');
+    expect(linked, isNotNull);
+    expect(linked!.arrangementId, 'arr-old');
+    expect(linked.orphanedAt, isNull);
+    expect(
+      linked.isOrphaned,
+      isFalse,
+      reason: '升级上来的旧行 orphaned_at 为空 = 正常记录，不能被当成垃圾清掉',
+    );
+
+    final AttachmentRecord? loose = await att2.findById('att-901-0bbb');
+    expect(loose, isNotNull);
+    expect(loose!.arrangementId, isNull);
+    expect(
+      loose.isOrphaned,
+      isFalse,
+      reason: '从未关联安排的附件在升级后仍是合法记录',
+    );
+
+    expect(
+      await SqliteArrangementRepository(ctx2).findById('arr-old'),
+      isNotNull,
+    );
+  });
+}
+
+/// 一条"已经存在"的附件记录，用来验证升级不丢数据。
+AttachmentRecord _storedAttachment(String id, String? arrangementId) {
+  return AttachmentRecord(
+    id: id,
+    arrangementId: arrangementId,
+    fileName: 'photo.png',
+    mimeType: 'image/png',
+    byteSize: 4,
+    sha256: 'deadbeef',
+    nonce: '',
+    storagePath: 'attachments/$id.enc',
+    createdAt: DateTime(2026, 11, 20, 9),
+  );
 }

@@ -111,7 +111,16 @@ class SqliteArrangementRepository implements ArrangementRepository, MessageRepos
 
   @override
   Future<void> delete(String id) async {
-    await _context.arrangements.deleteById(id);
+    // 自己开事务，把"打孤儿标记 + 删行"绑在一起。
+    // 不这样做的话，直接删行会让附件悄悄变成无主记录，永远清不掉。
+    await _db.transaction((Transaction txn) async {
+      await markAttachmentsOrphaned(txn, id);
+      await txn.delete(
+        Tables.arrangements,
+        where: 'id = ?',
+        whereArgs: <Object?>[id],
+      );
+    });
     _context.emit(RepositoryChange(
       entityType: 'arrangement',
       entityId: id,
@@ -181,8 +190,15 @@ class SqliteDataTransaction implements DataTransaction {
   }
 
   @override
-  Future<void> deleteArrangement(String id) {
-    return _txn.delete(
+  Future<void> deleteArrangement(String id) async {
+    // 先打孤儿标记，再删这一行。
+    //
+    // 顺序不能反：外键是 ON DELETE SET NULL，行一删掉，这批附件的
+    // arrangement_id 立刻变空，就再也找不出"它们原来挂在哪条安排上"。
+    // 两步都在调用方的事务里，要么一起提交，要么一起回滚——
+    // 不会出现"标记写了、安排没删"（下次启动误清图片）这种半截状态。
+    await markAttachmentsOrphaned(_txn, id);
+    await _txn.delete(
       Tables.arrangements,
       where: 'id = ?',
       whereArgs: <Object?>[id],
@@ -449,6 +465,7 @@ Map<String, Object?> attachmentToRow(AttachmentRecord record) {
     'storage_path': record.storagePath,
     'created_at': record.createdAt.toIso8601String(),
     'deleted_at': record.deletedAt?.toIso8601String(),
+    'orphaned_at': record.orphanedAt?.toIso8601String(),
   };
 }
 
@@ -466,6 +483,7 @@ AttachmentRecord attachmentFromRow(Map<String, Object?> row) {
     createdAt: DateTime.tryParse((row['created_at'] as String?) ?? '') ??
         DateTime.fromMillisecondsSinceEpoch(0),
     deletedAt: DateTime.tryParse((row['deleted_at'] as String?) ?? ''),
+    orphanedAt: DateTime.tryParse((row['orphaned_at'] as String?) ?? ''),
   );
 }
 

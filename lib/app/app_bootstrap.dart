@@ -136,24 +136,48 @@ class AppBootstrap {
       // 放在加载之后：清理的是库里真实存在的记录，不是内存里的种子。
       ArrangementStore.instance.purgeExpired();
 
-      // 附件孤儿清理（P4a）：删掉磁盘上没人引用的密文文件。
-      // 放在数据加载之后——"有没有人引用"必须以库里的记录为准。
-      // 清理失败不影响启动：它删的是无用文件，不该阻断任何事。
+      // 附件一致性收尾（P4a），两步都要，顺序不能反：
+      //
+      // 1. **对账**：附件行指向的安排若已不存在，这行就是孤儿（外键是
+      //    ON DELETE SET NULL，删安排不会删附件行），连行带密文删掉。
+      // 2. **扫文件**：剩下的"有文件没记录"由扫目录兜底。
+      //
+      // 这样"删安排忘了删图片"不会留下永久垃圾——不依赖任何调用方自律。
+      // 两步失败都不影响启动：它们清理的是无用数据，不该阻断任何事。
+      AttachmentService.attachRuntime(attachmentService);
       try {
-        final int swept = await attachmentService.purgeOrphans();
-        if (swept > 0) {
+        final AttachmentCleanupReport reconciled =
+            await attachmentService.reconcileOrphans(
+          arrangementExists: (String id) async =>
+              await arrangementRepository.findById(id) != null,
+        );
+        final AttachmentCleanupReport swept =
+            await attachmentService.purgeOrphans();
+
+        if (reconciled.rowsRemoved > 0 || swept.filesRemoved > 0) {
           await logRepository.append(OperationLogEntry(
             entityType: 'attachment',
             entityId: 'orphan',
             action: 'swept',
             // 只记数量，不记路径（路径可能带用户目录结构）。
-            detail: '清理无引用附件文件 $swept 个',
+            detail: '对账删除附件 ${reconciled.rowsRemoved} 条，'
+                '清理无引用文件 ${swept.filesRemoved} 个',
+            createdAt: AppClock.now(),
+          ));
+        }
+        if (!reconciled.complete || !swept.complete) {
+          // 删不掉的文件不是"清理完成"：留着下次再试，并留下痕迹。
+          await logRepository.append(OperationLogEntry(
+            entityType: 'attachment',
+            entityId: 'orphan',
+            action: 'cleanup_pending',
+            detail: '待清理文件 ${reconciled.pendingFiles.length + swept.pendingFiles.length} 个',
             createdAt: AppClock.now(),
           ));
         }
       } catch (error) {
         if (kDebugMode) {
-          debugPrint('附件孤儿清理失败：${error.runtimeType}');
+          debugPrint('附件清理失败：${error.runtimeType}');
         }
       }
 
