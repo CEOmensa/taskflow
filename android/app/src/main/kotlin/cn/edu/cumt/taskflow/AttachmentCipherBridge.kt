@@ -114,7 +114,7 @@ object AttachmentCipherBridge : MethodChannel.MethodCallHandler {
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            // 纯查询：Keystore getEntry 是毫秒级，留在主线程没问题。
+            // 纯查询：只问密钥在不在，不做加解密；留在主线程没问题。
             "hasKey" -> result.success(hasKey())
             "keyStatus" -> result.success(keyStatus())
 

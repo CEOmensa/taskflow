@@ -48,18 +48,22 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * ```
  * 位置：<应用私有 cacheDir>/p4b-pick/pick-<毫秒>-<序号>.<扩展名>
- * 生命：拷出来 → Dart 侧加密入库 → Dart 侧立刻删（成功失败都删）
- *      漏删的由 sweepCache 在下次启动兜底（只删超过 1 小时的）
+ * 生命：拷出来（按实际字节数卡 20 MiB）→ Dart 侧加密入库 → Dart 侧立刻删
+ *      复制本身失败/超限时本方法立刻删残片；漏删的由 sweepCache 在启动时兜底
  * ```
  *
  * **不碰用户原图**：只读系统给的那一张，原图仍在相册里，删临时文件不影响它。
  * 放在 `cacheDir` 而不是外部存储，是为了让系统在空间紧张时能回收，
  * 也不产生任何外部可见的残留。
  *
+ * `sweepCache` 的 1 小时是**保护窗口**，不是滞留上限：它只在启动时跑，
+ * 且只删超过那个年龄的文件。应用之后一直不启动，残片就会一直留着。
+ *
  * ## 线程
  *
- * 拷一个 20 MB 的文件要几百毫秒，不能放主线程。拷贝跑在单线程执行器上，
- * 结果再 post 回主线程——`MethodChannel.Result` 只能在主线程回调。
+ * 拷一个接近上限的文件可能要好几秒（耗时随设备和内容而变，没有真机数据），
+ * 不能放主线程。拷贝跑在单线程执行器上，结果再 post 回主线程——
+ * `MethodChannel.Result` 只能在主线程回调。
  */
 object ImagePickerBridge : MethodChannel.MethodCallHandler {
 
@@ -75,8 +79,10 @@ object ImagePickerBridge : MethodChannel.MethodCallHandler {
      * 超过这个年龄的临时文件才由 [sweepCache] 删。
      *
      * 留一小时是因为：用户可能在选图界面上停很久，或者选完图后应用被切到后台、
-     * 加密还没跑完。太激进会把"正在用"的文件删掉。代价是崩溃残留最多留一小时——
-     * 它们是明文图片，但只在应用私有目录里，不 root 拿不到。
+     * 加密还没跑完。太激进会把"正在用"的文件删掉。
+     *
+     * **这只是保护窗口，不是"最多留一小时"**：清理只在启动时跑，还要文件已过
+     * 这个年龄；之后一直不启动应用，残片就一直留着（只在不root拿不到的私有目录里）。
      */
     private const val STALE_MS = 60L * 60L * 1000L
 
@@ -202,6 +208,11 @@ object ImagePickerBridge : MethodChannel.MethodCallHandler {
             try {
                 val payload = copyToCache(act, uri)
                 mainHandler.post { result.success(payload) }
+            } catch (e: PickTooLargeException) {
+                // 超限在复制阶段就拦住：不让半截/整份 20 MB+ 明文留在缓存里。
+                mainHandler.post {
+                    result.error("too_large", "图片超过 20 MB，请压缩后再添加。", null)
+                }
             } catch (e: Exception) {
                 mainHandler.post {
                     result.error("copy_failed", "读取这张图片失败，请换一张试试。", null)
@@ -254,14 +265,14 @@ object ImagePickerBridge : MethodChannel.MethodCallHandler {
         val target = File(dir, name)
         val input = resolver.openInputStream(uri)
             ?: throw IllegalStateException("stream unavailable")
-        input.use { inp ->
-            target.outputStream().use { out -> inp.copyTo(out, 64 * 1024) }
-        }
+        // 按实际读取字节数卡 20 MiB；超限/读写失败时立即删掉本次的临时文件。
+        // 不查 OpenableColumns.SIZE：那个值可能缺失或谎报，不能拿来当上限依据。
+        val copied = input.use { copyPickedImage(it, target) }
         return mapOf(
             "path" to target.absolutePath,
             "name" to displayName(act, uri, ext),
             "mime" to (mime ?: "image/*"),
-            "bytes" to target.length().toInt(),
+            "bytes" to copied.toInt(),
         )
     }
 

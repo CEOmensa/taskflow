@@ -112,6 +112,12 @@ kotlin {
     }
 }
 
+// P4b：选图复制的上限/异常清理在 JVM 上就能测（PickCopy.kt 不依赖 Android 类）。
+// 用缓存里已有的 4.12，避免为了测试去联网拉新依赖。
+dependencies {
+    testImplementation("junit:junit:4.12")
+}
+
 flutter {
     source = "../.."
 }

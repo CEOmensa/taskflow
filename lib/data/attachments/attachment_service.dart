@@ -99,8 +99,9 @@ abstract class AttachmentGateway {
 /// 清理结果。
 ///
 /// [pendingFiles] 非空表示**这次没有清理干净**。调用方必须把它当成
-/// "待清理"而不是"已完成"——这些文件会在下次启动的孤儿清理里被回收，
-/// 因为它们的数据库记录已经不存在了。
+/// "待清理"而不是"已完成"：它们的数据库记录已经删掉了，只能靠启动时
+/// 的孤儿清理扫目录回收，而且还要文件已过 1 小时保护窗口、那次删除又成功。
+/// 之后一直不启动应用，这些文件就会一直留着——**没有滞留时间上界**。
 class AttachmentCleanupReport {
   const AttachmentCleanupReport({
     required this.rowsRemoved,

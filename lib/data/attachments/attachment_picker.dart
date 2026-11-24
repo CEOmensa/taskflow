@@ -14,7 +14,9 @@
 /// 原生层把选中的图拷到 `<cacheDir>/p4b-pick/`，因为加密层吃的是文件路径，
 /// 而系统给的 `content://` 权限只在当前进程有效。**删的责任在调用方**：
 /// 界面在 `importImage` 之后（无论成功失败）立刻删掉这份临时明文；
-/// 崩溃漏删的由 [sweepCache] 在下次启动时兜底（只删超过 1 小时的）。
+/// 复制超限或中途失败时原生层也会立刻删掉本次残片。崩溃漏删的由 [sweepCache]
+/// 在**下一次启动**时兜底，且只删超过 1 小时保护窗口的文件——
+/// 这不是"最多留一小时"，之后一直不启动就一直留着。
 ///
 /// **用户的原图不受影响**：那是一份只读拷贝，删它不会动相册里的照片。
 library;
@@ -130,6 +132,8 @@ class PlatformAttachmentPicker implements AttachmentPicker {
         return '当前界面不可用，请返回后重试。';
       case 'unsupported':
         return '这台设备没有可用的图片选择器。';
+      case 'too_large':
+        return '图片超过 20 MB，请压缩后再添加。';
       case 'copy_failed':
         return '读取这张图片失败，请换一张试试。';
       case 'launch_failed':
@@ -160,6 +164,7 @@ Future<void> deletePickedTempFile(String path) async {
       await file.delete();
     }
   } on FileSystemException {
-    // 留着也无害：下次启动的 sweepCache 会清掉。
+    // 留着也无害，但**不保证**下次启动一定清：sweepCache 只在启动时跑，
+    // 且只删超过 1 小时保护窗口的文件。之后一直不打开应用就有可能一直留着。
   }
 }
