@@ -67,44 +67,10 @@ open_inbox_pending() {
   num_of '待处理\s*共\s*(\d+)\s*条'
 }
 
-# 进入已处理子页。入口文案是「已处理 共 N 条」——
-# 不能只搜"已处理"：页头摘要「待处理 3 条 · 已处理 7 条」里也有这三个字。
-#
-# 待处理消息一多，这个入口会被挤到屏幕外。uiautomator 对屏幕外的节点**照样
-# 给出坐标**，直接按那个坐标 tap 是点空的。所以要滚动到它真的进入可视区
-# （y 在 200–2200 之间）再点。
-open_processed() {
-  local hit x y n
-  for _try in $(seq 1 10); do
-    hit="$(find_label '已处理 共' 1)"
-    x="$(echo "$hit" | awk '{print $1}')"
-    y="$(echo "$hit" | awk '{print $2}')"
-    if [ "$x" != "-1" ] && [ "$y" -gt 200 ] 2>/dev/null && [ "$y" -lt 2200 ] 2>/dev/null; then
-      tap_xy "$x" "$y"
-      sleep 1.6
-      return 0
-    fi
-    # 在列表中下部上滑（起点 y=1900，避开顶部通知栏手势区）
-    swipe 540 1900 540 800 300
-    sleep 0.9
-  done
-  return 1
-}
-
-# 在已处理子页里找身份，往下滚最多 4 次。输出命中数（0 = 没找到）。
-find_in_processed() {
-  local ident="$1" hit
-  for _t in $(seq 1 4); do
-    hit="$(has_label "$ident")"
-    if [ "$hit" != "0" ]; then
-      echo "$hit"
-      return 0
-    fi
-    swipe 540 1800 540 700 280
-    sleep 0.8
-  done
-  echo 0
-}
+# 进入已处理子页 / 在子页里找身份：本轮把这两个函数提到了公用件
+# （lib_reverify.sh 的 open_processed_within / find_in_processed），
+# 因为「消息 AI 接管」那两条脚本也要用。实现逐字搬过去，行为不变，
+# 所以本脚本已经跑出来的 5 次结果仍然有效。
 
 # judge <待处理区命中数> <已处理子页命中数> → persisted / lost
 #
@@ -133,7 +99,7 @@ if [ "$NEGATIVE" = "1" ]; then
 
   P_HIT="$(has_label "$IDENT")"
 
-  if ! open_processed; then
+  if ! open_processed_within; then
     echo "[negative] 准备失败：进不了已处理子页"
     exit 1
   fi
@@ -227,7 +193,7 @@ for i in $(seq "$START" "$LAST"); do
   D_HIT=0
   if [ "$P_HIT" = "0" ]; then
     # 核对 B：它必须已经出现在已处理子页。
-    if open_processed; then
+    if open_processed_within; then
       D_HIT="$(find_in_processed "$IDENT")"
     else
       D_HIT=-1

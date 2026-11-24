@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/data/attachments/attachment_service.dart';
 import 'package:taskflow/data/local/app_database.dart';
 import 'package:taskflow/data/local/arrangement_dao.dart';
@@ -93,6 +94,15 @@ void main() {
       arrangementTitle: '带图片的安排 $id',
     ));
   }
+
+  /// 只造对象、不写库：给 `replaceAll` 这种"整表重写"用。
+  Arrangement makeArrangement(String id) => Arrangement(
+        id: id,
+        messageState: MessageState.processed,
+        arrangementState: ArrangementState.active,
+        arrangementType: ArrangementType.task,
+        arrangementTitle: '重写后的安排 $id',
+      );
 
   /// 造一条附件记录 + 对应密文文件。
   ///
@@ -377,6 +387,143 @@ void main() {
         isTrue,
         reason: '删错一个有主的附件，比留一个孤儿严重得多',
       );
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 密文删不掉之后的收尾：按**实际实现**钉住，而不是按文档的说法
+  // ---------------------------------------------------------------------------
+  //
+  // 实现是「先删数据库记录，再删文件」（`AttachmentService.delete` /
+  // `_deleteMany`）。所以文件删不掉时，**记录已经不在了**，留下的只有一个
+  // 没有任何记录指向的密文。它能被清掉，靠的是启动时的扫目录
+  // （`purgeOrphans`），而不是"下次再来删一次记录"。
+  //
+  // 交付文档一开始写成"记录仍在，下次重试"，与代码不符。这里用测试把
+  // 真实行为钉住，顺带把两个边界一起测了：没到保护窗口不删、仍被引用不删。
+  group('密文删不掉之后的收尾', () {
+    test('记录先被删、密文留下：过了保护窗口才会被扫掉', () async {
+      await seedArrangement('arr-800');
+      await seedAttachment(id: 'att-800-1a2b', arrangementId: 'arr-800');
+      await arrangements.delete('arr-800');
+
+      // 注入"删除总是失败"——模拟文件被占用/存储异常。
+      await restart(fileDeleter: (File file) async {
+        throw const FileSystemException('simulated lock');
+      });
+      final AttachmentCleanupReport failed = await service.reconcileOrphans(
+        arrangementExists: (String id) async =>
+            (await arrangements.findById(id)) != null,
+      );
+      expect(failed.rowsRemoved, 1);
+      expect(failed.complete, isFalse, reason: '删不掉就必须报未完成');
+      expect(failed.pendingFiles, contains('att-800-1a2b.enc'));
+
+      // 这是与文档不一致的那一点：记录**已经没了**。
+      expect(
+        await attachmentRepository.loadAll(),
+        isEmpty,
+        reason: '实现是先删记录再删文件，留下的只有密文',
+      );
+      expect(await fileExists('att-800-1a2b'), isTrue);
+
+      // 重启后立刻扫：默认保护窗口（1 小时）内不动它。
+      await restart();
+      final AttachmentCleanupReport tooEarly = await service.purgeOrphans();
+      expect(
+        tooEarly.filesRemoved,
+        0,
+        reason: '没到清理条件就不能删：刚写下的文件可能是正在导入的半成品',
+      );
+      expect(await fileExists('att-800-1a2b'), isTrue);
+
+      // 过了窗口：把修改时间拨到两小时前，用**默认参数**再扫一次。
+      final File leftover = File('${attachmentsDir.path}/att-800-1a2b.enc');
+      await leftover.setLastModified(
+        AppClock.now().subtract(const Duration(hours: 2)),
+      );
+      final AttachmentCleanupReport swept = await service.purgeOrphans();
+      expect(swept.filesRemoved, 1);
+      expect(swept.complete, isTrue);
+      expect(await fileExists('att-800-1a2b'), isFalse);
+    });
+
+    test('仍被引用的旧文件，时间再久也不扫', () async {
+      await seedArrangement('arr-900');
+      await seedAttachment(id: 'att-900-3c4d', arrangementId: 'arr-900');
+      final File file = File('${attachmentsDir.path}/att-900-3c4d.enc');
+      await file.setLastModified(
+        AppClock.now().subtract(const Duration(days: 3)),
+      );
+
+      final AttachmentCleanupReport report = await service.purgeOrphans();
+
+      expect(report.filesRemoved, 0);
+      expect(
+        await fileExists('att-900-3c4d'),
+        isTrue,
+        reason: '有记录指着它，多旧都不能删',
+      );
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 整表重写（replaceAll）：两种语义分开
+  // ---------------------------------------------------------------------------
+  //
+  // 它只用在「首次播种」和「清理演示数据」两处。但用户提醒过一个边界：
+  // 如果将来有人拿它做「保留原 id 的批量替换」，附件会不会被当孤儿清掉？
+  // 现在的实现按 id 分流：id 还在就把关联接回去，id 没了才打孤儿标记。
+  // 下面两条把这两种情况各自钉住。
+  group('整表重写（replaceAll）', () {
+    test('id 没变的安排：附件继续挂着，对账不会回收', () async {
+      await seedArrangement('arr-keep');
+      await seedAttachment(id: 'att-950-5e6f', arrangementId: 'arr-keep');
+
+      await arrangements.replaceAll(<Arrangement>[
+        makeArrangement('arr-keep'),
+        makeArrangement('arr-new'),
+      ]);
+
+      final Map<String, Object?> row = await rowOf('att-950-5e6f');
+      expect(
+        row['arrangement_id'],
+        'arr-keep',
+        reason: 'id 还在，关联必须接回去，否则图片会被当成孤儿',
+      );
+      expect(
+        row['orphaned_at'],
+        isNull,
+        reason: '不能留下"可以删"的痕迹',
+      );
+
+      final AttachmentCleanupReport report = await service.reconcileOrphans(
+        arrangementExists: (String id) async =>
+            (await arrangements.findById(id)) != null,
+      );
+      expect(report.rowsRemoved, 0);
+      expect(await fileExists('att-950-5e6f'), isTrue);
+    });
+
+    test('id 消失的安排：附件打上孤儿标记并回收', () async {
+      await seedArrangement('arr-gone');
+      await seedAttachment(id: 'att-960-7a8b', arrangementId: 'arr-gone');
+
+      await arrangements.replaceAll(<Arrangement>[
+        makeArrangement('arr-other'),
+      ]);
+
+      // 外键把 arrangement_id 置空，但痕迹在——所以它落进"可回收"那一类。
+      final Map<String, Object?> row = await rowOf('att-960-7a8b');
+      expect(row['arrangement_id'], isNull);
+      expect(row['orphaned_at'], isNotNull, reason: '整表重写后这条安排不存在了');
+
+      final AttachmentCleanupReport report = await service.reconcileOrphans(
+        arrangementExists: (String id) async =>
+            (await arrangements.findById(id)) != null,
+      );
+      expect(report.rowsRemoved, 1);
+      expect(await fileExists('att-960-7a8b'), isFalse);
     });
   });
 }

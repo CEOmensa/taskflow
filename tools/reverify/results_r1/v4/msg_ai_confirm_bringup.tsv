@@ -1,0 +1,3 @@
+path	trial	before	seen	after	result
+msg_ai_confirm	1	待处理8 已处理2 共17项	待处理-1 已处理-1	待处理数从 8 变成 -1，不是少了 1 条（未观察到成功）	unobserved
+msg_ai_confirm	1	待处理8 已处理2 共17项	待处理-1 已处理-1	待处理数从 8 变成 -1，不是少了 1 条（未观察到成功）	unobserved

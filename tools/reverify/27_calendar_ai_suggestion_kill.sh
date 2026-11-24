@@ -1,7 +1,20 @@
 #!/bin/bash
 #
-# 路径⑤：AI 接管 —— 确认加入 AI 建议，确认成功的那一刻强杀（V2.9.1 补测）
+# 日历路径：确认一条 **AI 建议**，确认成功的那一刻强杀（V2.9.1 补测）
 # ---------------------------------------------------------------------------
+# ## 改名说明（2026-11-24，验收方指出）
+#
+# 这个脚本原来叫 `27_aitakeover_confirmed_kill.sh`，结果被记成了
+# 「AI 接管路径已通过」。**记错了**：它打开的是**日历**里的「高数第 4 章
+# 复习」，数据来自 `CalendarSeedData`，整条链路没有经过消息。
+#
+# 用户要求的「AI 接管」是从**消息**出发、由接管功能生成或确认安排，
+# 那是另外两条脚本（`28_msg_ai_auto_kill.sh` 全自动、
+# `29_msg_ai_confirm_kill.sh` 先确认）。这里能证明的只有：
+# **日历里已有的 AI 建议，确认之后强杀不会丢**。
+#
+# 所以脚本与结果文件一并改名，记录也改称「日历 AI 建议确认」。
+#
 # ## 上一轮为什么记成"未完成"
 #
 # 当时的理由是「入口在日历页的建议卡（虚线事件），其位置随日期布局变化」。
@@ -20,7 +33,7 @@
 # 6. 此刻强杀；
 # 7. 重启后核对：清单「共 N 项」= BT + 1，且能找到「高数第 4 章复习」。
 #
-# 用法：./27_aitakeover_confirmed_kill.sh <trials> [outdir] [start]
+# 用法：./27_calendar_ai_suggestion_kill.sh <trials> [outdir] [start]
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -W)"
 source "$HERE/lib_reverify.sh"
@@ -28,7 +41,7 @@ source "$HERE/lib_reverify.sh"
 TRIALS="${1:?用法: $0 <trials> [outdir] [start]}"
 OUTDIR="${2:-$HERE/results_r1/v3}"
 mkdir -p "$OUTDIR"
-TSV="$OUTDIR/confirmed_aitakeover.tsv"
+TSV="$OUTDIR/confirmed_calendar_ai_suggestion.tsv"
 
 AI_TITLE='高数第 4 章复习'
 
@@ -102,22 +115,22 @@ for i in $(seq "$START" "$LAST"); do
 
   BT="$(open_list_ready)"
   if [ "$BT" = "-1" ]; then
-    push_tsv "$TSV" aitakeover "$i" "-1" "-1" "-1" setup_fail
-    echo "[aitakeover #$i] 打不开清单页"
+    push_tsv "$TSV" calendar_ai_suggestion "$i" "-1" "-1" "-1" setup_fail
+    echo "[calendar #$i] 打不开清单页"
     continue
   fi
 
   if ! open_ai_suggestion; then
-    push_tsv "$TSV" aitakeover "$i" "共$BT" "-1" "-1" setup_fail
-    echo "[aitakeover #$i] 日视图里找不到 AI 建议块"
+    push_tsv "$TSV" calendar_ai_suggestion "$i" "共$BT" "-1" "-1" setup_fail
+    echo "[calendar #$i] 日视图里找不到 AI 建议块"
     continue
   fi
 
   # 身份前置：面板上必须明确写着「AI 建议 · 待确认」。
   # 少了这一步，可能是在确认一条早就生效的安排，测的就不是这条路了。
   if [ "$(has_label 'AI 建议 · 待确认')" = "0" ]; then
-    push_tsv "$TSV" aitakeover "$i" "共$BT" "面板无待确认标记" "-1" setup_fail
-    echo "[aitakeover #$i] 面板上没有「AI 建议 · 待确认」"
+    push_tsv "$TSV" calendar_ai_suggestion "$i" "共$BT" "面板无待确认标记" "-1" setup_fail
+    echo "[calendar #$i] 面板上没有「AI 建议 · 待确认」"
     continue
   fi
 
@@ -126,8 +139,8 @@ for i in $(seq "$START" "$LAST"); do
   # 所以索引 1 命中的就是按钮本身 —— 上一版靠"第二个同名节点"绕，
   # 一旦文案改一个字就会错位。
   if ! tap_label '确认加入' 1; then
-    push_tsv "$TSV" aitakeover "$i" "共$BT" "待确认已识别" "-1" setup_fail
-    echo "[aitakeover #$i] 点不到「确认加入」"
+    push_tsv "$TSV" calendar_ai_suggestion "$i" "共$BT" "待确认已识别" "-1" setup_fail
+    echo "[calendar #$i] 点不到「确认加入」"
     continue
   fi
   sleep 2.0
@@ -135,8 +148,8 @@ for i in $(seq "$START" "$LAST"); do
   # 界面确认：面板关了，且这条建议以正式安排的形态出现在日历上。
   if [ "$(has_label 'AI 建议 · 待确认')" != "0" ] \
      || [ "$(has_label "$AI_TITLE")" = "0" ]; then
-    push_tsv "$TSV" aitakeover "$i" "共$BT" "点了确认加入但界面未变" "-1" unobserved
-    echo "[aitakeover #$i] 点完「确认加入」界面没有变化"
+    push_tsv "$TSV" calendar_ai_suggestion "$i" "共$BT" "点了确认加入但界面未变" "-1" unobserved
+    echo "[calendar #$i] 点完「确认加入」界面没有变化"
     continue
   fi
 
@@ -157,13 +170,13 @@ for i in $(seq "$START" "$LAST"); do
     RESULT="persisted"
   fi
 
-  push_tsv "$TSV" aitakeover "$i" \
+  push_tsv "$TSV" calendar_ai_suggestion "$i" \
     "共$BT|建议待确认" \
     "面板关闭且日历出现该块" \
     "共$AT/命中$FOUND" \
     "$RESULT"
-  echo "[aitakeover #$i] 清单 $BT → $AT；重启后能翻到「$AI_TITLE」=$FOUND  $RESULT"
+  echo "[calendar #$i] 清单 $BT → $AT；重启后能翻到「$AI_TITLE」=$FOUND  $RESULT"
 done
 
-echo "=== aitakeover 完成 ==="
+echo "=== 日历 AI 建议确认 完成 ==="
 summarize "$TSV"

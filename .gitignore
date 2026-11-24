@@ -56,3 +56,6 @@ app.*.map.json
 /android/build/
 /android/.gradle/
 /android/.kotlin/
+
+# 复验脚本的临时 UI dump（每次 dump 都会覆盖写，几十 KB × 很多个，不进 Git）
+/tools/reverify/_*.xml

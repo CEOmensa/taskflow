@@ -105,25 +105,66 @@ class ArrangementDao {  ArrangementDao(this._db);
     });
   }
 
-  /// 清空并重写整张表（"清理演示数据 / 恢复种子"用）。
+  /// 清空并重写整张表。「清理演示数据 / 恢复种子」用，也只该用在这两处。
   ///
-  /// ## 为什么删表前要打孤儿标记
+  /// ## 两种"重写"必须分开处理
   ///
-  /// 整表删掉之后，所有附件的外键都会变成 NULL。如果不打标，这些记录
-  /// 就落进"合法的未关联附件"那一类，**永远不会被清理**——磁盘只涨不跌。
-  /// 整表替换意味着"原来挂着的那条安排不存在了"，因此打标是正确的。
+  /// 整表删掉之后，所有附件的外键都会变成 NULL。如果一律打孤儿标记，
+  /// 那些**id 没变的**安排（恢复种子时演示任务的 id 是固定的）身上的图片
+  /// 就会被当垃圾清掉——用户明明什么都没删。
   ///
-  /// 注意这不影响"清空数据"：那条路径会先调附件的 `deleteAll()` 把行和密文
+  /// 所以按 id 分两类：
+  ///
+  /// | 重写后这条安排的 id | 附件的处理 |
+  /// |---|---|
+  /// | 仍在列表里 | **原样保留关联**（外键被删行置空，重插后接回去，痕迹清掉） |
+  /// | 不在列表里 | 打 `orphaned_at`，交给启动对账回收 |
+  ///
+  /// 这样 `replaceAll` 就不再是"用了就漏"的陷阱：即便将来有人拿它做
+  /// 「保留原 id 的批量替换」，附件也不会被当成孤儿清掉。
+  ///
+  /// 注意这不影响「清空数据」：那条路径会先调附件的 `deleteAll()` 把行和密文
   /// 都删干净，走到这里时附件表已经是空的。
   Future<void> replaceAll(List<Arrangement> items) async {
     final DateTime now = AppClock.now();
+    final Set<String> survivingIds = <String>{
+      for (final Arrangement item in items) item.id,
+    };
+
     await _db.transaction((Transaction txn) async {
+      // 删之前先记下"重写之后仍然存在"的那些关联：删行会把 arrangement_id
+      // 置空，重插之后只能靠这份快照接回去。
+      final List<Map<String, Object?>> linked = await txn.query(
+        Tables.attachments,
+        columns: <String>['id', 'arrangement_id'],
+        where: 'arrangement_id IS NOT NULL',
+      );
+      final List<List<String>> restore = <List<String>>[];
+      for (final Map<String, Object?> row in linked) {
+        final String attachmentId = row['id']! as String;
+        final String arrangementId = row['arrangement_id']! as String;
+        if (survivingIds.contains(arrangementId)) {
+          restore.add(<String>[attachmentId, arrangementId]);
+        }
+      }
+
+      // 剩下的（id 消失的那些）先打标，再整表清空。
       await markAllAttachmentsOrphaned(txn, at: now);
       await txn.delete(Tables.arrangements);
       for (int i = 0; i < items.length; i++) {
         await txn.insert(
           Tables.arrangements,
           arrangementToRow(items[i], now: now, sortIndex: i.toDouble()),
+        );
+      }
+
+      // 接回幸存关联，并把刚才误打在它们身上的痕迹抹掉——
+      // 留着痕迹就是给对账发了一张"可以删"的许可证。
+      for (final List<String> pair in restore) {
+        await txn.rawUpdate(
+          'UPDATE ${Tables.attachments} SET arrangement_id = ?, '
+          'orphaned_at = NULL WHERE id = ?',
+          <Object?>[pair[1], pair[0]],
         );
       }
     });

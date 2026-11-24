@@ -1,0 +1,6 @@
+改名说明（2026-11-24）：本文件原名 confirmed_aitakeover.tsv，被记成了「消息 AI 接管路径」。
+实际测的是**日历**里的「高数第 4 章复习」→「确认加入」，起点在日历、数据来自 CalendarSeedData，没有经过消息。
+5 次结果本身有效（确认后强杀不丢），但只能证明这件事。真正的消息 AI 接管另见 ../v4/msg_ai_auto.tsv 与 msg_ai_confirm.tsv。
+
+改名范围：文件名 + `path` 列标签（`aitakeover` → `calendar_ai_suggestion`）。
+`before` / `seen` / `after` / `result` 四列内容一字未改，5 次仍是原来的 5 次。

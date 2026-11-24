@@ -1,0 +1,4 @@
+path	trial	before	seen	after	result
+msg_ai_auto	1	重启后消息状态不对	p=2 d=8	p=-1 d=-1 still=0	lost
+msg_ai_auto	1	重启后进不了消息页	p=2	-	setup_fail
+msg_ai_auto	1	待处理8 已处理2 共17项	待处理2 已处理8 转换6 共23项	待处理没了、已处理里也找不到这条	lost
