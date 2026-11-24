@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:taskflow/data/attachments/attachment_service.dart';
 import 'package:taskflow/data/local/app_database.dart';
+import 'package:taskflow/data/local/arrangement_dao.dart';
 import 'package:taskflow/data/local/database_schema.dart';
 import 'package:taskflow/data/models/persistence_models.dart';
 import 'package:taskflow/data/repositories/sqlite_repositories.dart';
@@ -320,6 +321,62 @@ void main() {
       expect(report.filesRemoved, 0);
       expect(await fileExists('att-700-0a1b'), isTrue, reason: '有记录的必须留着');
       expect(await stranger.exists(), isTrue, reason: '不属于本功能的文件一律不碰');
+    });
+
+    // 这两条对应"数据库写入失败时不误删仍被引用的图片"。
+    // 前一条测最坏情况：打标已经写下去了，删行却失败。
+    test('删除事务失败时痕迹一起回滚，附件仍被引用且不会被清', () async {
+      await seedArrangement('arr-fail');
+      await seedAttachment(id: 'att-300-0ccc', arrangementId: 'arr-fail');
+
+      // 模拟「打标成功、删行失败」：同一个事务里先打标再抛错。
+      await expectLater(
+        database.db.transaction((Transaction txn) async {
+          await markAttachmentsOrphaned(txn, 'arr-fail');
+          throw StateError('模拟数据库写入失败');
+        }),
+        throwsA(isA<StateError>()),
+      );
+
+      final Map<String, Object?> row = await rowOf('att-300-0ccc');
+      expect(
+        row['arrangement_id'],
+        'arr-fail',
+        reason: '事务回滚了，关联必须还在——否则图片会变成没人认领的垃圾',
+      );
+      expect(
+        row['orphaned_at'],
+        isNull,
+        reason: '痕迹不能留在库里：留了就等于给清理器发了一张"可以删"的许可证',
+      );
+
+      await restart();
+      final AttachmentCleanupReport report = await service.reconcileOrphans(
+        arrangementExists: (String id) async =>
+            (await arrangements.findById(id)) != null,
+      );
+      expect(report.rowsRemoved, 0);
+      expect(
+        await fileExists('att-300-0ccc'),
+        isTrue,
+        reason: '仍被引用的图片一张都不能删',
+      );
+    });
+
+    test('探不明安排是否存在时，宁可保留也不删', () async {
+      await seedArrangement('arr-unknown');
+      await seedAttachment(id: 'att-301-0ddd', arrangementId: 'arr-unknown');
+
+      final AttachmentCleanupReport report = await service.reconcileOrphans(
+        arrangementExists: (String id) async => throw StateError('数据库读失败'),
+      );
+
+      expect(report.rowsRemoved, 0);
+      expect(
+        await fileExists('att-301-0ddd'),
+        isTrue,
+        reason: '删错一个有主的附件，比留一个孤儿严重得多',
+      );
     });
   });
 }
