@@ -18,6 +18,7 @@ import '../../../shared/data/arrangement_store.dart';
 import '../../../shared/models/arrangement.dart';
 import '../../quick_add/presentation/quick_add_fab.dart';
 import 'arrangement_presentation.dart';
+import 'widgets/attachment_section.dart';
 
 /// 安排详情（B4）。**三类共用这一个页面**。
 ///
@@ -270,6 +271,11 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
               ],
             ),
           ),
+
+          // 图片附件（P4b）：三类共用，按安排 ID 关联，
+          // 所以从清单 / 概览 / 日历进来看到的是同一组图。
+          const SizedBox(height: AppSpacing.sectionGap),
+          AttachmentSection(arrangementId: arrangement.id),
 
           // 来源：手动创建的安排整块不出现（不写「来源未知」）。
           if (arrangement.origin != null) ...<Widget>[

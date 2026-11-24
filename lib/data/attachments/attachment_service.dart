@@ -64,6 +64,38 @@ const String kAttachmentDirName = 'attachments';
 /// 密文扩展名。
 const String kAttachmentExtension = '.enc';
 
+/// 界面需要的附件能力（P4b）。
+///
+/// ## 为什么单独抽一个接口
+///
+/// [AttachmentService] 的每个方法背后都是**真实文件读写 + 原生加解密**。
+/// `flutter test` 跑在 FakeAsync 里，真实 I/O 的 Future 永远不会完成，
+/// 界面测试会直接挂住（不是失败，是卡死）。
+///
+/// 抽成接口之后，界面只依赖这四个方法，测试给一个纯内存实现就能覆盖
+/// 全部状态分支；生产环境注入的仍然是 [AttachmentService]。
+///
+/// 接口刻意保持**窄**：只有界面真正用到的四个动作。清理、对账、扫文件
+/// 这些运维动作不进来——界面不该有能力触发它们。
+abstract class AttachmentGateway {
+  /// 某条安排下的图片，按添加顺序。
+  Future<List<AttachmentRecord>> listFor(String arrangementId);
+
+  /// 把一张图加密入库并挂到 [arrangementId] 上。
+  Future<AttachmentRecord> importImage({
+    required String sourcePath,
+    required String fileName,
+    required String mimeType,
+    String? arrangementId,
+  });
+
+  /// 解密读出明文。失败抛 [AttachmentException]，由界面按类型分流。
+  Future<Uint8List> readBytes(AttachmentRecord record);
+
+  /// 永久删除一条附件（记录 + 密文）。
+  Future<AttachmentCleanupReport> delete(AttachmentRecord record);
+}
+
 /// 清理结果。
 ///
 /// [pendingFiles] 非空表示**这次没有清理干净**。调用方必须把它当成
@@ -107,7 +139,10 @@ typedef ArrangementExistsProbe = Future<bool> Function(String arrangementId);
 typedef AttachmentFileDeleter = Future<void> Function(File file);
 
 /// 附件存储服务。
-class AttachmentService {
+///
+/// 实现 [AttachmentGateway]（界面用到的四个动作），另外还提供对账、扫文件、
+/// 清空这些运维动作——那些只给启动流程与「数据管理」用，界面拿不到。
+class AttachmentService implements AttachmentGateway {
   AttachmentService({
     required AttachmentRepository repository,
     AttachmentCipher? cipher,

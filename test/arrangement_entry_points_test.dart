@@ -64,6 +64,18 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
   }
 
+  /// 点详情页里的操作按钮。
+  ///
+  /// P4b 加了「图片附件」区域之后，操作按钮在 600px 高的测试视口里会滚出屏幕，
+  /// 直接 `tap` 会点在空白处（`warnIfMissed` 只警告不失败，于是断言看到的是
+  /// "勾了没生效"）。所以先滚到可见再点——真机上用户也是这么做的。
+  Future<void> tapDetailAction(WidgetTester tester, String label) async {
+    await tester.ensureVisible(find.text(label));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(label));
+    await settle(tester);
+  }
+
   /// 打开「消息 → 已处理」二级列表。
   Future<void> openProcessed(WidgetTester tester) async {
     await tester.pumpWidget(const TaskFlowApp());
@@ -220,8 +232,7 @@ void main() {
     expect(find.text('标记为已完成'), findsOneWidget);
     expect(find.text('启动专注'), findsNothing,
         reason: '考试不是「坐下来做两小时」的事，摆计时器只会误导');
-    await tester.tap(find.text('标记为已完成'));
-    await settle(tester);
+    await tapDetailAction(tester, '标记为已完成');
     expect(store.byId(exam.id)!.isCompleted, isTrue,
         reason: '日历上也要能把考试勾成「考过了」');
     await tester.pageBack();
@@ -232,8 +243,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('标记为已完成'), findsOneWidget);
     expect(find.text('启动专注'), findsNothing);
-    await tester.tap(find.text('标记为已完成'));
-    await settle(tester);
+    await tapDetailAction(tester, '标记为已完成');
     expect(store.byId(personal.id)!.isCompleted, isTrue);
     await tester.pageBack();
     await tester.pumpAndSettle();
@@ -244,8 +254,7 @@ void main() {
     expect(find.text('标记为已完成'), findsOneWidget);
     expect(find.text('启动专注'), findsOneWidget,
         reason: '只有任务有专注计时入口（B6 明确要求）');
-    await tester.tap(find.text('标记为已完成'));
-    await settle(tester);
+    await tapDetailAction(tester, '标记为已完成');
     expect(store.byId(task.id)!.isCompleted, isTrue);
   });
 

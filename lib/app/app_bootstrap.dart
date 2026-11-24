@@ -24,6 +24,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../core/utils/app_clock.dart';
+import '../data/attachments/attachment_picker.dart';
 import '../data/attachments/attachment_service.dart';
 import '../data/local/app_database.dart';
 import '../data/models/persistence_models.dart';
@@ -145,6 +146,19 @@ class AppBootstrap {
       // 这样"删安排忘了删图片"不会留下永久垃圾——不依赖任何调用方自律。
       // 两步失败都不影响启动：它们清理的是无用数据，不该阻断任何事。
       AttachmentService.attachRuntime(attachmentService);
+
+      // 选图临时缓存（P4b）：应用自己产生、自己清。
+      //
+      // 选图后原生层会在 `cacheDir/p4b-pick/` 留一份明文拷贝，正常流程里
+      // 导入完就删；崩溃或被强杀时可能漏删。这里兜底扫一次，**只删超过
+      // 1 小时**的（用户可能正停在选图界面上）。失败不影响启动。
+      try {
+        await PlatformAttachmentPicker().sweepCache();
+      } catch (error) {
+        if (kDebugMode) {
+          debugPrint('选图缓存清理失败：${error.runtimeType}');
+        }
+      }
       try {
         final AttachmentCleanupReport reconciled =
             await attachmentService.reconcileOrphans(

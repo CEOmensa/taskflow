@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -76,12 +77,30 @@ object AttachmentCipherBridge : MethodChannel.MethodCallHandler {
     private const val GCM_TAG_BITS = 128
     private const val IV_BYTES = 12
 
+    /** 性能日志标签。只记字节数与耗时，**不记路径、不记密钥**。 */
+    private const val TAG_PERF = "AttachmentPerf"
+
     private const val MAGIC: Byte = 0x54
     private const val VERSION: Byte = 0x01
     private const val HEADER_BYTES = 2 + IV_BYTES
 
+    /** GCM 认证标签字节数，用于从密文长度反推明文长度。 */
+    private const val TAG_BYTES = 16
+
     /** 单文件上限 20 MB。超限在读取之前就拒绝，不会把文件读进内存。 */
     private const val MAX_BYTES = 20L * 1024 * 1024
+
+    /**
+     * 流式处理的块大小。
+     *
+     * **不要改回"整个文件 readBytes + doFinal"**：那样 20 MB 的文件在同一时刻
+     * 需要 20 MB 明文 + 20 MB 密文 + 若干份 `copyOfRange` 副本，接近 60–80 MB。
+     * 实测在 Dalvik 堆上限 68 MB 的机器上会触发连续 GC（`Suspending all threads`
+     * 几十次），而 ART 的 GC 是 **stop-the-world**——它会把 Flutter 的 UI 线程
+     * 一起停住，表现为整段界面冻结、连「正在保存」的转圈都不转。19 MB 图片实测
+     * 冻结约 110 秒。分块之后内存峰值只与块大小有关。
+     */
+    private const val CHUNK_BYTES = 256 * 1024
 
     private val worker = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "attachment-cipher").apply { isDaemon = true }
@@ -130,7 +149,7 @@ object AttachmentCipherBridge : MethodChannel.MethodCallHandler {
                     return
                 }
                 val file = File(path)
-                runAsync(result) { sha256Hex(file.readBytes()) }
+                runAsync(result) { sha256OfFile(file) }
             }
 
             else -> result.notImplemented()
@@ -174,6 +193,10 @@ object AttachmentCipherBridge : MethodChannel.MethodCallHandler {
      * 加密 [source] 到 [target]。
      *
      * [allowCreateKey] 为 false 时，密钥不存在就**直接失败**，绝不新建。
+     *
+     * 全程流式：读一块 → 喂给 Cipher / MessageDigest → 写一块。
+     * 密文格式与"整块 doFinal"完全一致（GCM 本质是流密码，分块 update
+     * 与一次性 doFinal 的输出字节相同），所以已存在的密文仍然可读。
      */
     private fun encryptFile(source: File, target: File, allowCreateKey: Boolean): Map<String, Any> {
         if (!source.isFile) {
@@ -183,29 +206,55 @@ object AttachmentCipherBridge : MethodChannel.MethodCallHandler {
             throw TooLargeException()
         }
 
+        val started = System.currentTimeMillis()
         val key = if (allowCreateKey) getOrCreateKey() else requireKey()
 
-        val plain = source.readBytes()
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv
         if (iv == null || iv.size != IV_BYTES) {
             throw IllegalStateException("unexpected iv length")
         }
-        val cipherText = cipher.doFinal(plain)
 
         val header = ByteArray(HEADER_BYTES)
         header[0] = MAGIC
         header[1] = VERSION
         System.arraycopy(iv, 0, header, 2, IV_BYTES)
 
+        val digest = MessageDigest.getInstance("SHA-256")
+        var plainSize = 0L
+
         // 先写临时文件再改名：避免"写到一半被杀"留下半截密文被当成有效附件。
         val temp = File(target.path + ".part")
-        temp.outputStream().use { out ->
-            out.write(header)
-            out.write(cipherText)
-            out.flush()
+        try {
+            temp.outputStream().use { out ->
+                out.write(header)
+                source.inputStream().use { input ->
+                    val buffer = ByteArray(CHUNK_BYTES)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        digest.update(buffer, 0, read)
+                        plainSize += read
+                        val chunk = cipher.update(buffer, 0, read)
+                        if (chunk != null && chunk.isNotEmpty()) out.write(chunk)
+                    }
+                }
+                val tail = cipher.doFinal()
+                if (tail != null && tail.isNotEmpty()) out.write(tail)
+                out.flush()
+            }
+        } catch (error: javax.crypto.ShortBufferException) {
+            temp.delete()
+            throw java.io.IOException("buffer too small")
+        } catch (error: java.security.GeneralSecurityException) {
+            temp.delete()
+            throw java.io.IOException(error.javaClass.simpleName)
+        } catch (error: java.io.IOException) {
+            temp.delete()
+            throw error
         }
+
         if (target.exists() && !target.delete()) {
             temp.delete()
             throw java.io.IOException("cannot replace target")
@@ -215,10 +264,15 @@ object AttachmentCipherBridge : MethodChannel.MethodCallHandler {
             throw java.io.IOException("rename failed")
         }
 
+        Log.d(
+            TAG_PERF,
+            "encrypt plain=${plainSize}B cost=${System.currentTimeMillis() - started}ms"
+        )
+
         return mapOf(
             "nonce" to Base64.encodeToString(iv, Base64.NO_WRAP),
-            "sha256" to sha256Hex(plain),
-            "plainSize" to plain.size,
+            "sha256" to hexOf(digest.digest()),
+            "plainSize" to plainSize.toInt(),
             "cipherSize" to target.length()
         )
     }
@@ -227,50 +281,90 @@ object AttachmentCipherBridge : MethodChannel.MethodCallHandler {
      * 解密成字节，交给 Dart 直接渲染。
      *
      * **不落任何临时明文文件**：解密结果只在内存里存在一次。
+     *
+     * 明文长度由密文长度反推（`总长 - 头部 - tag`），因此可以直接按精确大小
+     * 分配输出数组，再用 `cipher.update(in, off, len, out, outOff)` 就地写入，
+     * 不再产生 `readBytes` / `copyOfRange` 那种额外副本。
      */
     private fun decryptToBytes(source: File): Map<String, Any> {
         if (!source.isFile) {
             throw java.io.FileNotFoundException("cipher file missing")
         }
-        if (source.length() > MAX_BYTES + HEADER_BYTES + 16) {
+        if (source.length() > MAX_BYTES + HEADER_BYTES + TAG_BYTES) {
             throw TooLargeException()
         }
-        val blob = source.readBytes()
-        if (blob.size <= HEADER_BYTES) {
+        val fileLength = source.length()
+        if (fileLength <= HEADER_BYTES + TAG_BYTES) {
             throw CorruptBlobException("too short")
         }
-        if (blob[0] != MAGIC) {
-            throw CorruptBlobException("bad magic")
-        }
-        if (blob[1] != VERSION) {
-            throw CorruptBlobException("unsupported version")
+
+        val started = System.currentTimeMillis()
+        val expectedPlain = (fileLength - HEADER_BYTES - TAG_BYTES).toInt()
+        if (expectedPlain <= 0) {
+            throw CorruptBlobException("too short")
         }
 
-        val iv = blob.copyOfRange(2, HEADER_BYTES)
-        val cipherText = blob.copyOfRange(HEADER_BYTES, blob.size)
+        val header = ByteArray(HEADER_BYTES)
+        val plain = ByteArray(expectedPlain)
+        var written = 0
+        var consumed = 0
 
-        val key = requireKey()
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        val plain: ByteArray = try {
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-            cipher.doFinal(cipherText)
-        } catch (error: AEADBadTagException) {
-            // 内容被改过，或这段密文不是这把密钥加的。**不等于文件坏了**。
-            throw AuthTagFailedException()
-        } catch (error: KeyPermanentlyInvalidatedException) {
-            throw KeyInvalidException("permanently invalidated")
-        } catch (error: UnrecoverableKeyException) {
-            throw KeyInvalidException("unrecoverable")
-        } catch (error: java.security.GeneralSecurityException) {
-            // IV 长度不对、算法参数非法等：属于密文头部/环境问题，
-            // 既不是"密钥失效"，也不是"内容被改"。单独归为结构损坏。
-            throw CorruptBlobException(error.javaClass.simpleName)
+        source.inputStream().use { input ->
+            var filled = 0
+            while (filled < HEADER_BYTES) {
+                val read = input.read(header, filled, HEADER_BYTES - filled)
+                if (read <= 0) throw CorruptBlobException("truncated header")
+                filled += read
+            }
+            if (header[0] != MAGIC) throw CorruptBlobException("bad magic")
+            if (header[1] != VERSION) throw CorruptBlobException("unsupported version")
+
+            val iv = header.copyOfRange(2, HEADER_BYTES)
+            val key = requireKey()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            try {
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+                val buffer = ByteArray(CHUNK_BYTES)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    consumed += read
+                    if (consumed > expectedPlain + TAG_BYTES) {
+                        throw CorruptBlobException("length mismatch")
+                    }
+                    // 输出走进 plain 的当前位置。不同 provider 的 update 行为不同：
+                    // 有的边读边出，有的把整段缓冲到 doFinal 才出——两种都在这里兼容。
+                    written += cipher.update(buffer, 0, read, plain, written)
+                }
+                written += cipher.doFinal(plain, written)
+            } catch (error: AEADBadTagException) {
+                // 内容被改过，或这段密文不是这把密钥加的。**不等于文件坏了**。
+                throw AuthTagFailedException()
+            } catch (error: KeyPermanentlyInvalidatedException) {
+                throw KeyInvalidException("permanently invalidated")
+            } catch (error: UnrecoverableKeyException) {
+                throw KeyInvalidException("unrecoverable")
+            } catch (error: javax.crypto.ShortBufferException) {
+                throw CorruptBlobException("short buffer")
+            } catch (error: java.security.GeneralSecurityException) {
+                // IV 长度不对、算法参数非法等：属于密文头部/环境问题，
+                // 既不是"密钥失效"，也不是"内容被改"。单独归为结构损坏。
+                throw CorruptBlobException(error.javaClass.simpleName)
+            }
         }
+
+        if (written != plain.size) {
+            throw CorruptBlobException("length mismatch")
+        }
+        Log.d(
+            TAG_PERF,
+            "decrypt plain=${written}B cost=${System.currentTimeMillis() - started}ms"
+        )
 
         return mapOf(
             "bytes" to plain,
-            "nonce" to Base64.encodeToString(iv, Base64.NO_WRAP),
-            "sha256" to sha256Hex(plain)
+            "nonce" to Base64.encodeToString(header.copyOfRange(2, HEADER_BYTES), Base64.NO_WRAP),
+            "sha256" to hexOf(MessageDigest.getInstance("SHA-256").digest(plain))
         )
     }
 
@@ -354,8 +448,21 @@ object AttachmentCipherBridge : MethodChannel.MethodCallHandler {
     // 工具
     // -------------------------------------------------------------------------
 
-    private fun sha256Hex(bytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    /// 流式算文件哈希：不把文件整体读进内存（同样是为了避开 GC 风暴）。
+    private fun sha256OfFile(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(CHUNK_BYTES)
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return hexOf(digest.digest())
+    }
+
+    private fun hexOf(digest: ByteArray): String {
         val builder = StringBuilder(digest.size * 2)
         for (byte in digest) {
             builder.append(String.format("%02x", byte))

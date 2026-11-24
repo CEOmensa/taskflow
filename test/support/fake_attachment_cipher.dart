@@ -29,6 +29,11 @@ class FakeAttachmentCipher implements AttachmentCipher {
   bool failDecrypt = false;
   bool lastAllowCreateKey = false;
 
+  /// 指定其它失败类型（比如 `keyMissing`），用来测界面对"密钥问题"的说法。
+  /// 优先于 [failEncrypt] / [failDecrypt]。
+  AttachmentException? encryptError;
+  AttachmentException? decryptError;
+
   /// 这些路径下的密文模拟"认证标签失败"。
   final Set<String> tamperedPaths = <String>{};
 
@@ -71,6 +76,9 @@ class FakeAttachmentCipher implements AttachmentCipher {
       }
       keyStatusValue = AttachmentKeyStatus.available;
     }
+    if (encryptError != null) {
+      throw encryptError!;
+    }
     if (failEncrypt) {
       throw const AttachmentException(AttachmentFailure.io, 'encrypt failed');
     }
@@ -103,6 +111,9 @@ class FakeAttachmentCipher implements AttachmentCipher {
     if (keyStatusValue == AttachmentKeyStatus.absent) {
       throw const AttachmentException(
           AttachmentFailure.keyMissing, 'key missing');
+    }
+    if (decryptError != null) {
+      throw decryptError!;
     }
     if (failDecrypt || tamperedPaths.contains(path)) {
       throw const AttachmentException(

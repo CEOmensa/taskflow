@@ -1,19 +1,46 @@
 package cn.edu.cumt.taskflow
 
+import android.content.Intent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 
 /**
  * 应用入口 Activity。
  *
- * 项目二起多了两件事：把 [KeystoreBridge] 和 [AttachmentCipherBridge] 挂到
- * Flutter 引擎上。数据库密钥的包裹/解包、附件的文件级加密全都走 Android
- * Keystore，Dart 侧只能"请求加解密"，拿不到任何密钥材料。
+ * 项目二起多了几件事：把 [KeystoreBridge]、[AttachmentCipherBridge] 和
+ * [ImagePickerBridge] 挂到 Flutter 引擎上。数据库密钥的包裹/解包、附件的
+ * 文件级加密全都走 Android Keystore，Dart 侧只能"请求加解密"，拿不到任何
+ * 密钥材料；选图走系统选择器，Dart 侧拿到的是一份拷进私有缓存的临时文件。
+ *
+ * ## 选图结果为什么在这里转发
+ *
+ * `startActivityForResult` 的结果只会回到发起它的 Activity。所以这里只做
+ * 一件事：把 `onActivityResult` 交给 [ImagePickerBridge] 判断是不是它的
+ * 请求码，是就消费掉（返回 true），不是就照常交给父类。
  */
 class MainActivity : FlutterActivity() {
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         KeystoreBridge.register(flutterEngine.dartExecutor.binaryMessenger)
         AttachmentCipherBridge.register(flutterEngine.dartExecutor.binaryMessenger)
+        ImagePickerBridge.register(
+            flutterEngine.dartExecutor.binaryMessenger,
+            this,
+        )
+    }
+
+    @Deprecated("FlutterActivity 不是 ComponentActivity，只能走这个入口")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (ImagePickerBridge.onActivityResult(requestCode, resultCode, data)) {
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onDestroy() {
+        ImagePickerBridge.detach()
+        super.onDestroy()
     }
 }
