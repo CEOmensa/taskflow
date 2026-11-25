@@ -31,6 +31,18 @@ import '../arrangement_presentation.dart';
 ///   一段，没有截止语义）。
 /// - **完成**：三类都能勾。考试勾完表示「考过了」，个人安排表示「办完了」。
 /// - **来源**：来自消息的安排显示来源四件套中的可用字段，手动安排不显示。
+///
+/// ## V2.10：左侧日期块
+///
+/// 清单是唯一一屏能看到「什么时候、哪一类、交什么」的地方，而原来的时间行
+/// 是「截止 明天 20:00」这种相对说法，扫一眼不知道是几号、星期几。现在把
+/// **几月几日 + 星期**放到卡片最左、勾选圈上方（见 [arrangementDateBlock]），
+/// 正文里的时间行仍保留相对说法与具体时刻：左边看「哪天」，正文看「还有多久」。
+///
+/// 三条边界：
+/// - 没有日期就**不出现**日期块，也不编一个星期；「未设置」由时间行说明。
+/// - 勾选圈仍是独立 48dp 触控区，日期块只是显示，不接收点击。
+/// - 日期块不参与卡片 `onTap`，点它等于点卡片正文（进详情），不会误勾完成。
 class ArrangementCard extends StatelessWidget {
   const ArrangementCard({
     super.key,
@@ -41,12 +53,19 @@ class ArrangementCard extends StatelessWidget {
     this.pending = false,
     this.onConfirmDelete,
     this.onDismissed,
+    this.showDateBlock = true,
   });
 
   final Arrangement arrangement;
   final DateTime now;
   final VoidCallback? onTap;
   final VoidCallback? onToggle;
+
+  /// 是否显示左侧日期块。
+  ///
+  /// 日历「某一天」的面板里所有卡片都是同一天，再给每条都标一遍日期是噪音，
+  /// 那里传 `false`；清单与日历的「未安排时间」区域用默认值。
+  final bool showDateBlock;
 
   /// 这条记录正在提交（等数据库提交）。
   ///
@@ -60,6 +79,88 @@ class ArrangementCard extends StatelessWidget {
 
   /// 确认删除、滑出动画播完后调用。
   final VoidCallback? onDismissed;
+
+  /// 左侧固定列：日期块（可选）+ 48dp 勾选圈。
+  ///
+  /// 用纵向排列而不是把日期塞进右侧正文，是为了让一屏卡片的左边缘形成一条
+  /// 整齐的日期列，扫视时能按日期对齐；勾选圈仍在列底，拇指够得到的位置不变。
+  Widget _leading(
+    BuildContext context,
+    AppPalette palette, {
+    required bool completed,
+    required bool overdue,
+  }) {
+    final ({String date, String weekday})? block =
+        showDateBlock ? arrangementDateBlock(arrangement, now) : null;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        if (block != null) ...<Widget>[
+          // 不加省略号：日期被截成「11月…」比不显示更糟。宽度由这一列
+          // 自己撑开，右侧正文用 Expanded 让位，不会互相挤压。
+          Text(
+            block.date,
+            maxLines: 1,
+            softWrap: false,
+            style: AppTypography.caption(context).copyWith(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: overdue ? palette.dangerInk : palette.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 1),
+          Text(
+            block.weekday,
+            maxLines: 1,
+            softWrap: false,
+            style: AppTypography.caption(context).copyWith(
+              fontSize: 11,
+              color: palette.textHint,
+            ),
+          ),
+          const SizedBox(height: 4),
+        ],
+        _checkArea(palette, completed: completed),
+      ],
+    );
+  }
+
+  /// 勾选圈：48dp 触控区包住 24dp 圆环（WCAG 2.5.5）。
+  Widget _checkArea(AppPalette palette, {required bool completed}) {
+    return SizedBox(
+      width: 48,
+      height: 48,
+      child: Semantics(
+        button: !pending,
+        checked: completed,
+        label: pending ? '正在保存' : (completed ? '标记为未完成' : '标记为已完成'),
+        child: InkResponse(
+          onTap: pending ? null : onToggle,
+          radius: 24,
+          child: Center(
+            child: pending
+                // 提交中：转圈代替勾选圈。字号与圆环同尺寸，
+                // 避免卡片在写入的几毫秒里高度抖一下。
+                ? SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: palette.textHint,
+                    ),
+                  )
+                : CheckCircle(
+                    checked: completed,
+                    color: palette.successInk,
+                    checkColor: palette.surface,
+                    borderColor: palette.divider,
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -79,41 +180,7 @@ class ArrangementCard extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          // 勾选：48dp 触控区包住 24dp 圆环（WCAG 2.5.5）。
-          SizedBox(
-            width: 48,
-            height: 48,
-            child: Semantics(
-              button: !pending,
-              checked: completed,
-              label: pending
-                  ? '正在保存'
-                  : (completed ? '标记为未完成' : '标记为已完成'),
-              child: InkResponse(
-                onTap: pending ? null : onToggle,
-                radius: 24,
-                child: Center(
-                  child: pending
-                      // 提交中：转圈代替勾选圈。字号与圆环同尺寸，
-                      // 避免卡片在写入的几毫秒里高度抖一下。
-                      ? SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: palette.textHint,
-                          ),
-                        )
-                      : CheckCircle(
-                          checked: completed,
-                          color: palette.successInk,
-                          checkColor: palette.surface,
-                          borderColor: palette.divider,
-                        ),
-                ),
-              ),
-            ),
-          ),
+          _leading(context, palette, completed: completed, overdue: overdue),
           const SizedBox(width: AppSpacing.s),
           Expanded(
             child: Padding(
@@ -163,10 +230,7 @@ class ArrangementCard extends StatelessWidget {
                       const SizedBox(width: 5),
                       Expanded(
                         child: Text(
-                          <String>[
-                            arrangementTimeLabel(arrangement, now),
-                            if (durationText != null) durationText,
-                          ].join(' · '),
+                          arrangementTimeLabel(arrangement, now),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: AppTypography.caption(context).copyWith(
@@ -178,6 +242,32 @@ class ArrangementCard extends StatelessWidget {
                       ),
                     ],
                   ),
+                  // 时长单独一行（V2.10）：和相对时间挤在一行时，大字体或
+                  // 长标题下这行会被省略号吃掉后半截，而「时长」正是要看清的
+                  // 信息之一。没有时长时这一行整块不出现，不留空位。
+                  if (durationText != null) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.timelapse_rounded,
+                          size: 14,
+                          color: palette.textHint,
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            durationText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTypography.caption(context).copyWith(
+                              color: palette.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                   // 手动安排没有来源：这一行整块不出现，不写「来源未知」。
                   if (arrangement.origin != null) ...<Widget>[
                     const SizedBox(height: 4),

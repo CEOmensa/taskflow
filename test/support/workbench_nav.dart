@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:taskflow/design_system/components/segmented_control.dart';
 
-/// 打开工作台的某个内部 Tab（概览 / 清单 / 消息）。
+/// 打开工作台的某个内部 Tab（清单 / 消息）。
 ///
 /// 导航重构后，「清单」「消息」不再是底部栏目，而是工作台里的胶囊 Tab。
 /// 测试统一走这个入口，避免每个文件各写一套点击顺序。
+///
+/// ⚠️ V2.10 起工作台只剩两个 Tab，「概览」已并入清单，不存在这个入口。
 ///
 /// ⚠️ V2.7 B9 起第二个 Tab 的文案是「清单」，不是「任务」。
 /// **「任务」仍然是一类安排的类型名**：卡片标签、类型胶囊、详情页里都还在，
@@ -36,8 +38,8 @@ Future<void> openWorkbenchTab(WidgetTester tester, String label) async {
 /// 某个页面**自己**的纵向滚动区。
 ///
 /// 为什么不能再用 `find.byType(Scrollable).first`：V2.5 起工作台用
-/// [PageView] 承载三个 Tab，PageView 自己就是一个 `Scrollable`，而且排在
-/// 所有页面之前；三个页面又都保活，切走的页面仍留在树里。于是 `.first`
+/// [PageView] 承载内部 Tab，PageView 自己就是一个 `Scrollable`，而且排在
+/// 所有页面之前；各页面又都保活，切走的页面仍留在树里。于是 `.first`
 /// 拿到的是**页面容器**——拖它只会左右翻页，纵向滚动永远不生效，
 /// `scrollUntilVisible` 会一直转圈直到超时报「No element」。
 ///

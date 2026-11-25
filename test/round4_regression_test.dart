@@ -6,6 +6,7 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/features/tasks/presentation/widgets/arrangement_card.dart';
+import 'package:taskflow/shared/data/arrangement_progress.dart';
 import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'support/workbench_nav.dart';
 
@@ -39,10 +40,6 @@ void main() {
     }
     if (icon == Icons.inbox_outlined) {
       await openWorkbenchTab(tester, '消息');
-      return;
-    }
-    if (icon == Icons.home_outlined) {
-      await openWorkbenchTab(tester, '概览');
       return;
     }
     await tester.tap(find.byIcon(icon));
@@ -184,6 +181,19 @@ void main() {
     await tester.pump();
 
     expect(AppTicker.instance.isTicking, isTrue, reason: '回前台要重新开始轮询');
-    expect(find.textContaining('晚上好'), findsOneWidget);
+
+    // 回前台立即对齐时间：到 20:00 后今天已有安排过时刻，今日进度的提示语
+    // 必须换成「其中 N 项已过时间」，而不是停在早上那份。
+    // （概览的问候语随概览一起下线，改用清单顶部的进度作为同一口径的观察点。）
+    final ({int completed, int pending, int overdue}) progress = todayProgress(
+      ArrangementStore.instance.confirmedArrangements,
+      fake,
+    );
+    final String hint = progress.pending == 0
+        ? '今天的安排都完成了'
+        : progress.overdue > 0
+            ? '还有 ${progress.pending} 项待完成，其中 ${progress.overdue} 项已过时间'
+            : '还有 ${progress.pending} 项待完成';
+    expect(find.text(hint), findsOneWidget);
   });
 }

@@ -59,8 +59,8 @@ void main() {
       await tester.pumpWidget(const TaskFlowApp());
       await tester.pumpAndSettle();
 
-      // 首页
-      expect(find.text('近期安排'), findsOneWidget);
+      // 工作台默认页：清单
+      expect(find.text('今日进度'), findsOneWidget);
 
       // 依次切换四个底部栏目 + 工作台的三个内部 Tab，逐页检查
       final List<IconData> tabIcons = <IconData>[
@@ -73,7 +73,7 @@ void main() {
         expect(tester.takeException(), isNull,
             reason: '${screen.width.toInt()}x${screen.height.toInt()} 布局溢出');
       }
-      for (final String label in <String>['清单', '消息', '概览']) {
+      for (final String label in <String>['清单', '消息']) {
         await openWorkbenchTab(tester, label);
         expect(tester.takeException(), isNull,
             reason: '${screen.width.toInt()}x${screen.height.toInt()} 工作台「$label」布局溢出');
@@ -98,7 +98,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    expect(find.text('近期安排'), findsOneWidget);
+    expect(find.text('今日进度'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

@@ -10,6 +10,7 @@ import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/inbox/presentation/inbox_page.dart';
 import 'package:taskflow/features/inbox/presentation/widgets/inbox_message_card.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
+import 'package:taskflow/features/tasks/presentation/tasks_page.dart';
 import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'package:taskflow/shared/models/arrangement.dart';
 import 'package:taskflow/shared/models/calendar_event.dart';
@@ -18,7 +19,7 @@ import 'support/workbench_nav.dart';
 /// V2.7 B7 第七节 + 第十二节「先确认模式」十条。
 ///
 /// 这一组的核心是**草稿不是数据**：它可以让用户在详情里看到 AI 的判断，
-/// 但在用户点「创建安排」之前，清单、概览、日历、消息状态一律不许变。
+/// 但在用户点「创建安排」之前，清单、日历、消息状态一律不许变。
 void main() {
   final DateTime fixedNow = DateTime(2026, 11, 21, 9, 30);
 
@@ -132,18 +133,21 @@ void main() {
           ArrangementType.task);
     });
 
-    testWidgets('草稿不进入概览', (WidgetTester tester) async {
+    testWidgets('草稿不进入清单', (WidgetTester tester) async {
       await AiTakeoverStore.instance.enable();
       await tester.pumpWidget(const TaskFlowApp());
       await tester.pumpAndSettle();
 
-      // 概览是工作台默认 Tab，此时正停在「近期安排」上。
+      // 清单是工作台默认页（V2.10），启动就在清单上。
       expect(
-        find.text('高数作业明天上课前交，别忘啦'),
+        find.descendant(
+          of: find.byType(TasksPage),
+          matching: find.text('高数作业明天上课前交，别忘啦'),
+        ),
         findsNothing,
-        reason: '草稿一旦出现在近期安排里，用户就会以为已经建好了',
+        reason: '草稿一旦出现在清单里，用户就会以为已经建好了',
       );
-      // 数据层也确认一次：概览只读 confirmedArrangements。
+      // 数据层也确认一次：清单只读 confirmedArrangements。
       expect(
         ArrangementStore.instance.confirmedArrangements
             .any((Arrangement a) => a.messageId == 'msg-002'),
@@ -281,7 +285,7 @@ void main() {
       expect(ArrangementStore.instance.pendingMessageCount, 7);
     });
 
-    test('四端同步：消息 / 清单 / 概览 / 日历', () async {
+    test('三处同步：消息 / 清单 / 日历', () async {
       await AiTakeoverStore.instance.enable();
       final AiDraft draft = AiTakeoverStore.instance.draftOf('msg-010')!;
       await ArrangementStore.instance.convert(
@@ -302,7 +306,7 @@ void main() {
       );
       // 清单
       expect(DemoTaskStore.instance.byId('msg-010'), isNotNull);
-      // 概览 / 日历（同一个 confirmedArrangements + 日历投影）
+      // 清单 / 日历（同一个 confirmedArrangements + 日历投影）
       expect(
         ArrangementStore.instance.confirmedArrangements
             .where((Arrangement a) => a.id == 'msg-010'),

@@ -5,6 +5,7 @@ import 'package:taskflow/app/app_config.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/design_system/components/confirm_dialog.dart';
 import 'package:taskflow/design_system/components/status_tag.dart';
+import 'package:taskflow/features/tasks/presentation/tasks_page.dart';
 import 'package:taskflow/features/tasks/presentation/widgets/arrangement_card.dart';
 import 'package:taskflow/features/inbox/presentation/widgets/inbox_message_card.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
@@ -48,10 +49,6 @@ void main() {
     }
     if (icon == Icons.inbox_outlined) {
       await openWorkbenchTab(tester, '消息');
-      return;
-    }
-    if (icon == Icons.home_outlined) {
-      await openWorkbenchTab(tester, '概览');
       return;
     }
     await tester.tap(find.byIcon(icon));
@@ -317,15 +314,16 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('深色主题下首页可正常渲染且快速添加按钮不带阴影',
+  testWidgets('深色主题下工作台可正常渲染且快速添加按钮不带阴影',
       (WidgetTester tester) async {
     AppConfig.themeMode.value = ThemeMode.dark;
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('近期安排'), findsOneWidget);
+    expect(find.byType(TasksPage), findsOneWidget);
+    expect(find.text('今日进度'), findsOneWidget);
 
-    // 首页右下角现在是统一的正方形加号（快速添加），不再是 AI 悬浮球。
+    // 工作台右下角现在是统一的正方形加号（快速添加），不再是 AI 悬浮球。
     final Finder fab = find.byIcon(Icons.add_rounded);
     final Container container = tester.widget<Container>(
       find.ancestor(of: fab, matching: find.byType(Container)).first,

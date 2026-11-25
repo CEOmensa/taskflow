@@ -322,7 +322,7 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
           const SizedBox(height: AppSpacing.sectionGap),
           const SectionHeader(
             title: '操作',
-            subtitle: '三类安排共用同一套操作，改动会同步到清单、概览和日历',
+            subtitle: '三类安排共用同一套操作，改动会同步到清单和日历',
           ),
           const SizedBox(height: AppSpacing.m),
           SecondaryButton(

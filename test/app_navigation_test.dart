@@ -9,11 +9,13 @@ import 'package:taskflow/design_system/components/filter_chip.dart';
 import 'package:taskflow/design_system/components/segmented_control.dart';
 import 'package:taskflow/features/ai_assistant/presentation/ai_assistant_page.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
+import 'package:taskflow/features/tasks/presentation/tasks_page.dart';
+import 'package:taskflow/features/tasks/presentation/widgets/today_progress_summary.dart';
 import 'package:taskflow/navigation/navigation_config.dart';
 
 import 'support/workbench_nav.dart';
 
-/// 导航：四大栏目 + 工作台三个内部 Tab。
+/// 导航：四大栏目 + 工作台两个内部 Tab（V2.10 起「概览」并入「清单」）。
 void main() {
   setUp(() {
     DemoTaskStore.instance.resetForTest();
@@ -29,15 +31,19 @@ void main() {
     AppConfig.themeMode.value = ThemeMode.system;
   });
 
-  testWidgets('启动后停在工作台概览，底部只有四个栏目',
+  testWidgets('启动后停在工作台清单，底部只有四个栏目',
       (WidgetTester tester) async {
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('近期安排'), findsOneWidget);
-    // 工作台的三个内部 Tab（V2.7 B9 起第二个叫「清单」）
+    // 默认页是清单：顶部胶囊选中第 0 个，页面上是清单而不是旧概览。
+    expect(find.byType(TasksPage), findsOneWidget);
+    expect(find.byType(TodayProgressSummary), findsOneWidget);
+    expect(find.text('近期安排'), findsNothing);
+
+    // 工作台只剩两个内部 Tab（V2.10）
     expect(find.byType(AppSegmentedControl), findsOneWidget);
-    for (final String label in <String>['概览', '清单', '消息']) {
+    for (final String label in <String>['清单', '消息']) {
       expect(
         find.descendant(
           of: find.byType(AppSegmentedControl),
@@ -46,6 +52,21 @@ void main() {
         findsOneWidget,
       );
     }
+    expect(
+      find.descendant(
+        of: find.byType(AppSegmentedControl),
+        matching: find.text('概览'),
+      ),
+      findsNothing,
+      reason: '概览子页已取消，顶部不该再有这个入口',
+    );
+    expect(
+      tester
+          .widget<AppSegmentedControl>(find.byType(AppSegmentedControl))
+          .selectedIndex,
+      0,
+      reason: '默认选中清单',
+    );
 
     // 四个底部栏目：工作台（选中）/ 日历 / AI 助手 / 我的
     expect(find.byIcon(Icons.dashboard_rounded), findsOneWidget);
@@ -58,15 +79,14 @@ void main() {
     expect(find.byIcon(Icons.inbox_outlined), findsNothing);
   });
 
-  testWidgets('工作台内部切到清单页，切回来状态还在', (WidgetTester tester) async {
+  testWidgets('工作台内部切到消息页，切回清单状态还在', (WidgetTester tester) async {
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
 
-    await openWorkbenchTab(tester, '清单');
     expect(find.textContaining('今天 ·'), findsWidgets);
 
-    await openWorkbenchTab(tester, '概览');
-    expect(find.text('近期安排'), findsOneWidget);
+    await openWorkbenchTab(tester, '消息');
+    expect(find.text('待处理'), findsOneWidget);
 
     await openWorkbenchTab(tester, '清单');
     expect(find.textContaining('今天 ·'), findsWidgets);
@@ -85,7 +105,7 @@ void main() {
     // B6 起日历只剩三类，副标题也如实写清三类（「学习计划」不再是类型）。
     expect(find.textContaining('考试、任务、个人安排'), findsOneWidget);
 
-    // 回工作台：不应该被重置成「概览」
+    // 回工作台：不应该被重置成清单
     await tester.tap(find.byIcon(Icons.dashboard_outlined));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -110,7 +130,6 @@ void main() {
   testWidgets('筛选栏切换会改变任务列表展示数量', (WidgetTester tester) async {
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
-    await openWorkbenchTab(tester, '清单');
 
     // 全部筛选下展示过期分组标题（带数量的分组头）。
     // B4 起组头措辞按组内类型定：已逾期 / 已过期 / 已逾期／已过期，

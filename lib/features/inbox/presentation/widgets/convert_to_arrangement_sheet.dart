@@ -627,7 +627,7 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
         ),
         const SizedBox(height: AppSpacing.m),
         Text(
-          '确认后这条消息变成已处理，安排同时出现在清单、概览和日历里；'
+          '确认后这条消息变成已处理，安排同时出现在清单和日历里；'
           '原消息与来源不变，随时能在已处理列表里回看。名称和时间由固定规则'
           '预填，都可以改；不调用在线服务，也没有接入本地 AI。',
           style: AppTypography.caption(context),

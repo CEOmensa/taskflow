@@ -1,32 +1,12 @@
 import '../../../core/utils/date_utils.dart';
 import '../../../design_system/components/status_tag.dart';
 import '../../../shared/models/arrangement.dart';
+import '../../../shared/models/arrangement_status.dart';
 import '../../../shared/models/task_item.dart';
 
-/// 一条安排在清单里的展示状态（由时间与完成标记派生，不落库）。
-///
-/// 与旧的 `TaskStatus` 是同一套判断，但**不依赖 `TaskItem`**：
-/// B4 起清单直接吃 [Arrangement]，考试与个人安排没有 `TaskItem` 这个中间态，
-/// 再借旧模型判状态等于又把它们投影成任务。
-enum ArrangementStatus { pending, completed, overdue }
-
-ArrangementStatus arrangementStatusOf(Arrangement a, DateTime now) {
-  if (a.isCompleted) {
-    return ArrangementStatus.completed;
-  }
-  final DateTime? at = a.dueAt;
-  if (at == null) {
-    // 没定时间的安排永远不会「过期」——它连哪天做都还没定。
-    return ArrangementStatus.pending;
-  }
-  if (!a.dueHasTime) {
-    // 只知道日期时按「这一天的结束」算，否则今天的事一过零点就变红。
-    return AppDateUtils.dateOnly(at).isBefore(AppDateUtils.dateOnly(now))
-        ? ArrangementStatus.overdue
-        : ArrangementStatus.pending;
-  }
-  return at.isBefore(now) ? ArrangementStatus.overdue : ArrangementStatus.pending;
-}
+/// 展示状态与判定规则放在共享层（V2.10 搬出），这里只做转出，
+/// 让历史上 `import arrangement_presentation.dart` 的调用点与测试继续可用。
+export '../../../shared/models/arrangement_status.dart';
 
 /// 状态文案。
 ///
@@ -85,11 +65,38 @@ String arrangementTimeLabel(
     return a.arrangementType == ArrangementType.task ? '未设置截止时间' : '未设置时间';
   }
   if (!a.dueHasTime) {
-    return '${AppDateUtils.dayOnlyLabel(at, now)}（全天）';
+    // 只到日的任务也要说「截止」：这一行是卡片上唯一的期限线索，
+    // 少了前缀会被读成「这条安排在那天」而不是「那天之前要交」。
+    final String day = '${AppDateUtils.dayOnlyLabel(at, now)}（全天）';
+    return (withPrefix && a.arrangementType == ArrangementType.task)
+        ? '截止 $day'
+        : day;
   }
   final String relative = AppDateUtils.relativeLabel(at, now);
   final bool isTask = a.arrangementType == ArrangementType.task;
   return (withPrefix && isTask) ? '截止 $relative' : relative;
+}
+
+/// 卡片左侧日期块的文案：**日期 + 星期**（V2.10）。
+///
+/// 返回 null 表示这条安排**没有日期**——这时左侧只留勾选圈，正文的时间行
+/// 自己会说「未设置截止时间 / 未设置时间」。绝不在这里编一个日期，
+/// 也不给「未设置」配一个凭空的星期。
+///
+/// 日期与星期都由 [Arrangement.dueAt] 真实算出：任务看截止日，考试与个人
+/// 安排看开始日，语义与 [arrangementTimeLabel] 一致。
+({String date, String weekday})? arrangementDateBlock(
+  Arrangement a,
+  DateTime now,
+) {
+  final DateTime? at = a.dueAt;
+  if (at == null) {
+    return null;
+  }
+  return (
+    date: AppDateUtils.shortDateLabel(at, now),
+    weekday: AppDateUtils.weekdayName(at),
+  );
 }
 
 /// 时间这一行的字段名（详情页左侧那两个字）。

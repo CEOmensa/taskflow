@@ -6,6 +6,7 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/core/utils/date_utils.dart';
 import 'package:taskflow/design_system/colors.dart';
+import 'package:taskflow/design_system/components/app_bottom_sheet.dart';
 import 'package:taskflow/design_system/components/filter_chip.dart';
 import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
 import 'package:taskflow/features/calendar/presentation/calendar_page.dart';
@@ -413,7 +414,16 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
 
       expect(find.byType(DayDetailSheet), findsOneWidget);
-      expect(find.text('${today.month}月${today.day}日'), findsOneWidget);
+      // 面板标题写的是日期，由 AppBottomSheet 渲染（不在 DayDetailSheet 子树里）。
+      // V2.10 起卡片左侧也带日期（月列表里到处都是「11月16日」），
+      // 所以断言必须限定在面板外壳内，而不是全屏只许有一个。
+      expect(
+        find.descendant(
+          of: find.byType(AppBottomSheet),
+          matching: find.text('${today.month}月${today.day}日'),
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets('没有安排的日期：空状态文案不提课程', (WidgetTester tester) async {
@@ -434,13 +444,14 @@ void main() {
       expect(find.textContaining('学习计划'), findsNothing);
     });
 
-    testWidgets('概览只剩「近期安排」一个入口，不再有旧统计卡',
+    testWidgets('工作台默认清单，不再有独立概览页与旧统计卡',
         (WidgetTester tester) async {
       await tester.pumpWidget(const TaskFlowApp());
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
 
-      expect(find.text('近期安排'), findsOneWidget);
+      expect(find.text('今日进度'), findsOneWidget);
+      expect(find.text('近期安排'), findsNothing);
       expect(find.text('今日日程'), findsNothing);
       expect(find.text('今日课程'), findsNothing);
       expect(find.text('今日概览'), findsNothing);

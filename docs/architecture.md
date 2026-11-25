@@ -11,7 +11,7 @@
 > - **消息没有六态七筛选**：只剩「待处理 / 已处理 / 回收站」三条轴，
 >   每条消息三条去路（转为清单 / 转化为已处理 / 删除）。
 > - **数据源唯一**：`ArrangementStore`（`lib/shared/data/arrangement_store.dart`），
->   清单 / 概览 / 日历 / 消息关联全部是它的只读投影。
+>   清单 / 日历 / 消息关联全部是它的只读投影（V2.10 起概览已并入清单）。
 > - **AI 接管**：本地关键词规则，不联网、不读通知、不申请权限，
 >   设置与草稿只在本次运行会话内有效。
 > - **仍然没有**：真实数据库与持久化、真实通知监听、本地 AI 模型、云同步。
@@ -84,7 +84,8 @@ JDK 17.0.21+9   •  build-tools 36.0.0  •  platform-tools 37.0.1
 > 因此「消息栏与任务栏显示一致」是类型层面的保证，不是约定。
 
 **依赖原则**：`design_system` 不 import `features`；`features/A` 不 import `features/B/presentation`；
-概览统计通过 `dashboard/mock/dashboard_mock_data.dart` **从共享数据源现算**，不自己硬编码一份。
+今日进度通过 `shared/data/arrangement_progress.dart` **从共享数据源现算**，不自己硬编码一份
+（V2.10 起概览页取消，统计函数搬到共享层，清单页直接复用）。
 
 ---
 
@@ -108,8 +109,9 @@ SafeArea、统一标题区、宽屏限宽居中和把剩余空间交给页面的
 ### 4.2 跨页面切栏与工作台内部 Tab
 
 底部四栏：`AppTab { workbench, calendar, aiAssistant, profile }`。
-「任务」和「消息」不再是底部栏目，而是**工作台的三个胶囊 Tab**
-（`WorkbenchTab { overview, tasks, messages }`）。
+「清单」和「消息」不再是底部栏目，而是**工作台的两个胶囊 Tab**
+（`WorkbenchTab { checklist, messages }`，V2.10 起；此前还有独立的 `overview`）。
+概览取消后，今日进度挂在清单顶部，工作台默认进入清单。
 
 跨页跳转用两条路：
 
@@ -118,11 +120,12 @@ SafeArea、统一标题区、宽屏限宽居中和把剩余空间交给页面的
 | 换底部栏目 | `AppShellScope.maybeOf(context)?.onSwitchTab(AppTab.calendar)` | 日历、AI、我的 |
 | 进工作台某 Tab | `AppShellScope.maybeOf(context)?.openWorkbench(WorkbenchTab.messages, messageFilter: InboxFilter.pending)` | 可**同时带筛选** |
 
-`openWorkbench` 带筛选这一点是硬的：概览的「待确认 2」点进去必须**已经筛好**，
+`openWorkbench` 带筛选这一点是硬的：从「我的」点「消息 3 条待处理」进去必须**已经筛好**，
 只跳过去不筛，等于把活又丢回给用户。
 
-工作台三个 Tab 用 `IndexedStack` + `TickerMode`：保留各自的滚动位置、搜索词、
-筛选状态，同时把隐藏页的动画停掉（三个页面的循环动画一起跑会白耗电）。
+工作台两个 Tab 用 `PageView` + `KeepAlivePage` + `TickerMode`：保留各自的滚动位置、
+搜索词、筛选状态，同时把隐藏页的动画停掉（两页的循环动画一起跑会白耗电）。
+顶部胶囊与 `onPageChanged` 双向同步，Android 返回键在消息页先回清单。
 
 ### 4.3 子页面路由
 
@@ -163,7 +166,7 @@ SafeArea、统一标题区、宽屏限宽居中和把剩余空间交给页面的
 用 Riverpod 解决的是"没有发生的问题"，换来的是构建链上多三个包和一层代码生成。
 策划案真正要的是「状态能从页面里提出来、跨页能同步」——这一点用
 `ChangeNotifier` 单例 + `InheritedWidget` 已经做到，并且**有测试守着**
-（勾任务 → 概览进度环变、加任务 → 日历多一条）。
+（勾任务 → 清单顶部今日进度变、加任务 → 日历多一条）。
 
 **接入方案（项目二起）**：`features/*/data/*_store.dart` 里的单例都实现
 `ChangeNotifier`，迁移时把它包成 `ChangeNotifierProvider` 即可，
@@ -195,7 +198,7 @@ SafeArea、统一标题区、宽屏限宽居中和把剩余空间交给页面的
 - 页面里统一显示「演示数据」标签，未实现的动作统一用 `AppFeedback` 给明确反馈，
   统一文案来自 `AppStrings.comingSoon` / `AppConfig.placeholderMessage`。
 - **数据是活的、但不是持久的**：新建 / 勾选 / 删除 / 归档 / 转化都**真的改内存数据**，
-  概览、任务、日历三处同步变化；退出应用后全部恢复种子。
+  清单、日历两处同步变化；退出应用后全部恢复种子。
 - **日历的任务事件不复制**：`DemoCalendarStore.events` 每次读取都从
   `DemoTaskStore.items` 现算任务事件，只有考试 / 个人安排 / 学习计划存在日历自己那份里。
   派生而不是复制，是为了"只有一份真相"——复制就必然有同步失败的那一天。

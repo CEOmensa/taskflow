@@ -45,11 +45,22 @@ void main() {
   }
 
   /// 点右下角 FAB 打开面板。
+  ///
+  /// V2.10 起工作台默认页是清单，页内快速输入栏也用 `add_rounded` 作前缀，
+  /// 所以按 key 点全局 FAB，不能再用 `find.byIcon`。
   Future<void> openSheet(WidgetTester tester) async {
-    await tester.tap(find.byIcon(Icons.add_rounded));
+    await tester.tap(find.byKey(const Key('quick-add-fab')));
     await tester.pumpAndSettle();
     expect(find.byType(QuickAddSheet), findsOneWidget);
   }
+
+  /// 面板里的输入框。背景清单页也有一个，必须限定在面板内。
+  Finder sheetInput() => find
+      .descendant(
+        of: find.byType(QuickAddSheet),
+        matching: find.byType(TextField),
+      )
+      .first;
 
   /// 点面板底部的主按钮。
   ///
@@ -57,7 +68,10 @@ void main() {
   /// 800×600 的测试画布上比可视区高，按钮落在滚动区外，直接 tap 会打空。
   /// 真机竖屏一般放得下，但小屏一样要滚——所以测试按用户的做法先滚到可见。
   Future<void> tapSheetButton(WidgetTester tester, String label) async {
-    final Finder button = find.text(label);
+    final Finder button = find.descendant(
+      of: find.byType(QuickAddSheet),
+      matching: find.text(label),
+    );
     await tester.ensureVisible(button);
     await tester.pumpAndSettle();
     await tester.tap(button);
@@ -80,7 +94,7 @@ void main() {
     await openWorkbench(tester);
     await openSheet(tester);
 
-    await tester.enterText(find.byType(TextField).first, '明天下午三点交高数作业');
+    await tester.enterText(sheetInput(), '明天下午三点交高数作业');
     await tester.pump();
     await tester.tap(find.text('识别'));
     await tester.pumpAndSettle();
@@ -94,14 +108,14 @@ void main() {
     await openWorkbench(tester);
     await openSheet(tester);
 
-    await tester.enterText(find.byType(TextField).first, '明天下午三点交高数作业');
+    await tester.enterText(sheetInput(), '明天下午三点交高数作业');
     await tester.pump();
     await tester.tap(find.text('识别'));
     await tester.pumpAndSettle();
 
     // 再改文字但不点识别：说明文字必须还在提示「需要重新识别」，
     // 而不是自动跟着新文本变（逐字解析既费电又会闪）。
-    await tester.enterText(find.byType(TextField).first, '下周交高数作业');
+    await tester.enterText(sheetInput(), '下周交高数作业');
     await tester.pump();
 
     expect(find.textContaining('重新识别'), findsWidgets);
@@ -112,7 +126,7 @@ void main() {
     await openWorkbench(tester);
     await openSheet(tester);
 
-    await tester.enterText(find.byType(TextField).first, '明天下午三点交高数作业');
+    await tester.enterText(sheetInput(), '明天下午三点交高数作业');
     await tester.pump();
     await tester.tap(find.text('识别'));
     await tester.pumpAndSettle();
@@ -134,7 +148,7 @@ void main() {
     await openWorkbench(tester);
     await openSheet(tester);
 
-    await tester.enterText(find.byType(TextField).first, '交高数作业');
+    await tester.enterText(sheetInput(), '交高数作业');
     await tester.pump();
     await tester.tap(find.text('识别'));
     await tester.pumpAndSettle();
@@ -197,7 +211,7 @@ void main() {
       ).first,
     );
     await tester.pump();
-    await tester.enterText(find.byType(TextField).first, '电路期末');
+    await tester.enterText(sheetInput(), '电路期末');
     await tester.pump();
     await tapSheetButton(tester, '加入日历');
 
@@ -222,7 +236,7 @@ void main() {
       ).first,
     );
     await tester.pump();
-    await tester.enterText(find.byType(TextField).first, '取快递');
+    await tester.enterText(sheetInput(), '取快递');
     await tester.pump();
     await tapSheetButton(tester, '加入日历');
 
@@ -236,7 +250,7 @@ void main() {
     await openWorkbench(tester);
     await openSheet(tester);
 
-    await tester.enterText(find.byType(TextField).first, '临时任务');
+    await tester.enterText(sheetInput(), '临时任务');
     await tester.pump();
     final int before = DemoTaskStore.instance.total;
     await tapSheetButton(tester, '加入任务列表');
@@ -253,7 +267,7 @@ void main() {
     await openWorkbench(tester);
     await openSheet(tester);
 
-    await tester.enterText(find.byType(TextField).first, '给工作台看的任务');
+    await tester.enterText(sheetInput(), '给工作台看的任务');
     await tester.pump();
     await tapSheetButton(tester, '加入任务列表');
 

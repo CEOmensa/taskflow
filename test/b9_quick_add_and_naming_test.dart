@@ -7,8 +7,8 @@ import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/design_system/components/segmented_control.dart';
 import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
-import 'package:taskflow/features/dashboard/presentation/widgets/recent_arrangements_section.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
+import 'package:taskflow/features/quick_add/presentation/quick_add_fab.dart';
 import 'package:taskflow/features/quick_add/presentation/quick_add_sheet.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/features/tasks/presentation/tasks_page.dart';
@@ -20,11 +20,11 @@ import 'support/workbench_nav.dart';
 /// V2.7 B9 验收：`quick_add` 的识别结果真正落库 + 工作台改名不伤结构。
 ///
 /// 两组断言对应指令第八节：
-/// - **保存同步**：三类各自写对 `ArrangementType`，同一条在清单 / 概览 /
-///   日历里是同一条，没有第二条；手动安排不冒充消息（`messageId == null`、
+/// - **保存同步**：三类各自写对 `ArrangementType`，同一条在清单 / 日历里
+///   是同一条，没有第二条；手动安排不冒充消息（`messageId == null`、
 ///   原文为空），日期时间按识别结果落库。
-/// - **工作台命名**：顶部是「概览 / 清单 / 消息」、无障碍标签同步、
-///   点击与滑动切换正常，而**类型层面的「任务」仍在**。
+/// - **工作台命名**：V2.10 起顶部只有「清单 / 消息」（概览已并入清单）、
+///   无障碍标签同步、点击与滑动切换正常，而**类型层面的「任务」仍在**。
 ArrangementStore get store => ArrangementStore.instance;
 
 void main() {
@@ -60,19 +60,43 @@ void main() {
   }
 
   /// 从 FAB 打开面板 → 输入一句话 → 点「识别」。
+  ///
+  /// V2.10 起工作台默认页是清单，页内快速输入栏也用 `add_rounded` 作前缀，
+  /// 所以必须限定在全局 FAB 内，不能直接 `find.byIcon`。
   Future<void> recognize(WidgetTester tester, String text) async {
-    await tester.tap(find.byIcon(Icons.add_rounded));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(QuickAddFab),
+        matching: find.byIcon(Icons.add_rounded),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.byType(QuickAddSheet), findsOneWidget);
-    await tester.enterText(find.byType(TextField).first, text);
+    // 面板背后的清单页也有输入框（快速添加栏），必须限定在面板内，
+    // 否则字会打进背景页，识别拿到的是空串。
+    final Finder input = find
+        .descendant(
+          of: find.byType(QuickAddSheet),
+          matching: find.byType(TextField),
+        )
+        .first;
+    await tester.enterText(input, text);
     await tester.pump();
-    await tester.tap(find.text('识别'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(QuickAddSheet),
+        matching: find.text('识别'),
+      ),
+    );
     await tester.pumpAndSettle();
   }
 
   /// 点面板主按钮。小屏时按钮压在滚动区外，先滚进视口。
   Future<void> submit(WidgetTester tester, String label) async {
-    final Finder button = find.widgetWithText(PrimaryButton, label);
+    final Finder button = find.descendant(
+      of: find.byType(QuickAddSheet),
+      matching: find.widgetWithText(PrimaryButton, label),
+    );
     await tester.ensureVisible(button);
     await tester.pumpAndSettle();
     await tester.tap(button);
@@ -81,11 +105,6 @@ void main() {
 
   Finder inTasks(String title) => find.descendant(
         of: find.byType(TasksPage),
-        matching: find.text(title),
-      );
-
-  Finder inRecent(String title) => find.descendant(
-        of: find.byType(RecentArrangementsSection),
         matching: find.text(title),
       );
 
@@ -131,7 +150,7 @@ void main() {
       expect(created.single.arrangementType, ArrangementType.exam);
     });
 
-    testWidgets('三类各一条：清单 / 概览 / 日历读到同一条，日期时间一致',
+    testWidgets('三类各一条：清单 / 日历读到同一条，日期时间一致',
         (WidgetTester tester) async {
       // 真机用真实时钟，每条的 id（quick-${microsecondsSinceEpoch}）都不同。
       // 测试里 AppClock 固定成同一时刻会让三条撞 id、互相覆盖——这里让
@@ -195,14 +214,10 @@ void main() {
         );
       }
 
-      // 清单 / 概览：三条都可见，且总数仍是一条一条对得上。
+      // 清单：三条都可见，且总数仍是一条一条对得上。
       await openWorkbenchTab(tester, '清单');
       for (final String title in expected.keys) {
         expect(inTasks(title), findsOneWidget, reason: '清单里少了「$title」');
-      }
-      await openWorkbenchTab(tester, '概览');
-      for (final String title in expected.keys) {
-        expect(inRecent(title), findsOneWidget, reason: '概览里少了「$title」');
       }
     });
 
@@ -229,13 +244,13 @@ void main() {
   });
 
   group('工作台命名：只改入口，不改类型', () {
-    testWidgets('顶部是「概览 / 清单 / 消息」，没有「任务」入口',
+    testWidgets('顶部是「清单 / 消息」，没有「任务」也没有「概览」入口',
         (WidgetTester tester) async {
       await openApp(tester);
       final Finder segments = find.byType(AppSegmentedControl);
       expect(segments, findsOneWidget);
 
-      for (final String label in <String>['概览', '清单', '消息']) {
+      for (final String label in <String>['清单', '消息']) {
         expect(
           find.descendant(
             of: segments,
@@ -249,6 +264,11 @@ void main() {
         find.descendant(of: segments, matching: find.text('任务')),
         findsNothing,
         reason: '工作台入口不该再叫「任务」',
+      );
+      expect(
+        find.descendant(of: segments, matching: find.text('概览')),
+        findsNothing,
+        reason: 'V2.10 起概览子页取消，不该再留一个看不见的旧入口',
       );
     });
 
@@ -267,12 +287,14 @@ void main() {
         return true;
       }
       if (root != null) walk(root);
-      // 三个入口的语义标签必须齐全（「任务」的缺席由上一个测试的
+      // 两个入口的语义标签必须齐全（「任务」的缺席由上一个测试的
       // widget 树断言保证——语义树里其它区域仍有「添加任务」等正常文案）。
       final String allLabels = labels.join('|');
-      for (final String tab in <String>['概览', '清单', '消息']) {
+      for (final String tab in <String>['清单', '消息']) {
         expect(allLabels, contains(tab), reason: '读屏要念「$tab」，实际语义标签：$labels');
       }
+      expect(allLabels, isNot(contains('概览')),
+          reason: '已取消的概览不该再出现在读屏顺序里');
       handle.dispose();
     });
 

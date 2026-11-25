@@ -187,7 +187,7 @@ class InboxMessageActions {
     AiTakeoverStore.instance.clearDraft(messageId);
     AppFeedback.message(
       context,
-      '已加入清单：「${created.displayTitle}」；概览和日历里也能看到',
+      '已加入清单：「${created.displayTitle}」；日历里也能看到',
     );
   }
 

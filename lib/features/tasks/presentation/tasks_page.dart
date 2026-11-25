@@ -19,12 +19,14 @@ import '../../../design_system/components/status_tag.dart';
 import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
 import '../../../navigation/navigation_config.dart';
+import '../../../shared/data/arrangement_progress.dart';
 import '../../../shared/data/arrangement_store.dart';
 import '../../../shared/models/arrangement.dart';
 import '../../quick_add/presentation/quick_add_fab.dart';
 import 'arrangement_presentation.dart';
 import 'widgets/arrangement_card.dart';
 import 'widgets/arrangement_completion_motion.dart';
+import 'widgets/today_progress_summary.dart';
 
 /// 清单筛选维度。
 ///
@@ -90,9 +92,16 @@ enum _TaskGroup {
 /// ## 仍然是真的交互
 ///
 /// - 搜索：只筛选，不创建任何东西；
-/// - 快速添加：写中央数据源，概览与日历同步；
+/// - 快速添加：写中央数据源，日历同步；
 /// - 勾选：真正改完成状态，走「原地确认 → 收起 → 归入已完成」三段动效；
 /// - 左滑：滑到触发位弹确认，确认后从列表移除，提示条上可撤销。
+///
+/// ## V2.10：概览页合并进来
+///
+/// 顶部多了一块**今日进度**（[TodayProgressSummary]），统计口径仍是概览原来
+/// 的 [todayProgress]：按三类正式安排算今天的完成 / 待完成 / 逾期，
+/// **不受本页搜索词和筛选影响**。它只展示、不点击、不改变列表状态。
+/// 概览的「近期安排」不再另建一份列表，本页的分组就是唯一的列表。
 class TasksPage extends StatefulWidget {
   const TasksPage({super.key, this.embedded = false});
 
@@ -465,6 +474,10 @@ class _TasksPageState extends State<TasksPage>
     final List<Arrangement> all = _items;
     final List<Arrangement> visible =
         all.where(_matches).toList(growable: false);
+    // 今日进度：**全部正式安排**里 dueAt 落在今天的那些，与当前搜索/筛选无关。
+    // 这是概览页原来的口径，合并后原样保留，不拿 visible 冒充全部统计。
+    final ({int completed, int pending, int overdue}) progress =
+        todayProgress(all, now);
     // 停留中的卡片已经不符合筛选条件（勾完就不再是「待完成」），但它还得
     // 留在屏幕上把动画播完，所以「空列表」要连它一起算。
     final bool showEmpty = visible.isEmpty && _motion.isEmpty;
@@ -473,6 +486,14 @@ class _TasksPageState extends State<TasksPage>
       // 底部 96：给右下角快速添加按钮让位。
       padding: const EdgeInsets.only(bottom: 96),
       children: <Widget>[
+          // 概览并进来后，今日进度放在列表最上面：一眼看到「今天还剩几件」，
+          // 再往下才是可操作的安排。统计用全部正式安排，不看当前筛选。
+          TodayProgressSummary(
+            completed: progress.completed,
+            pending: progress.pending,
+            overdue: progress.overdue,
+          ),
+          const SizedBox(height: AppSpacing.m),
           if (_searching) ...<Widget>[
             AppSearchField(
               controller: _searchController,
@@ -519,7 +540,7 @@ class _TasksPageState extends State<TasksPage>
               '回车 = 只记一条任务名称（显示「未设置截止时间」，不算逾期）；'
               '点「添加安排」可以选考试 / 任务 / 个人安排，并设时间、耗时和备注。'
               '清单里三类都会出现，卡片上标着类型。'
-              '改动会写入本机加密数据库：概览、日历同步变化，关掉应用再打开也还在。',
+              '改动会写入本机加密数据库：日历同步变化，关掉应用再打开也还在。',
               style: AppTypography.caption(context),
             ),
           ),

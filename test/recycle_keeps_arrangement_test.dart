@@ -5,7 +5,6 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
 import 'package:taskflow/features/calendar/presentation/calendar_page.dart';
-import 'package:taskflow/features/dashboard/presentation/widgets/recent_arrangements_section.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/features/tasks/presentation/tasks_page.dart';
@@ -27,16 +26,17 @@ import 'support/workbench_nav.dart';
 /// | `recycle` | `active` |
 ///
 /// B5 一度在 `confirmedArrangements` 里加了 `messageState != recycle`，把它
-/// 从概览摘掉，而清单和日历照旧显示——同一条安排在三个页面两种答案。
+/// 从摘要列表摘掉，而清单和日历照旧显示——同一条安排在几个页面两种答案。
 /// 那条过滤已撤回，这组用例防止它被重新加回来。
+/// （V2.10 概览取消后，摘要列表就是清单，这里只核对清单与日历。）
 ///
 /// ## 正确的三档行为
 ///
 /// | 用户动作 | 消息 | 安排 |
 /// |---|---|---|
-/// | 删消息（进回收站） | 从待处理 / 已处理消失，进回收站 | **不动**，清单 / 概览 / 日历照常显示 |
+/// | 删消息（进回收站） | 从待处理 / 已处理消失，进回收站 | **不动**，清单 / 日历照常显示 |
 /// | 撤销删除 | 回到删除前的状态 | 不动 |
-/// | 永久删除（`purgeMessage`） | 彻底不存在 | 剥离消息字段，**变成手动安排**，三处照常显示 |
+/// | 永久删除（`purgeMessage`） | 彻底不存在 | 剥离消息字段，**变成手动安排**，两处照常显示 |
 ///
 /// 要让安排消失，唯一的路是删安排本身。
 ArrangementStore get store => ArrangementStore.instance;
@@ -81,13 +81,7 @@ void main() {
     return created;
   }
 
-  /// 概览「近期安排」里的某条标题。
-  Finder recent(String title) => find.descendant(
-        of: find.byType(RecentArrangementsSection),
-        matching: find.text(title),
-      );
-
-  /// 清单页里的某条标题（限定在 [TasksPage] 内，避免命中概览里保活的同名卡片）。
+  /// 清单页里的某条标题（限定在 [TasksPage] 内，避免命中其他页面的同名文字）。
   Finder inTasks(String title) => find.descendant(
         of: find.byType(TasksPage),
         matching: find.text(title),
@@ -108,7 +102,7 @@ void main() {
       .id;
 
   Future<void> openApp(WidgetTester tester) async {
-    // 视口给足：概览是完整卡片列表、日历日视图时间轴也高，
+    // 视口给足：清单是完整卡片列表、日历日视图时间轴也高，
     // 默认 800×600 会把下半截回收掉，断言变成「找不到」。
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(1000, 4200);
@@ -141,19 +135,12 @@ void main() {
       store.confirmedArrangements.any((Arrangement c) => c.id == a.id),
       isTrue,
     );
-  });
-
-  testWidgets('同一情况下，概览仍显示该安排', (WidgetTester tester) async {
-    final Arrangement a = await recycleWithArrangement();
-    await openApp(tester);
-
-    expect(recent(a.arrangementTitle!), findsOneWidget);
 
     // 来源继续显示「已保存的那一份」（微信 · 社团部长群 · 王宇），
     // 不因为消息进了回收站就改口说「来源未知」。
     expect(
       find.descendant(
-        of: find.ancestor(of: recent(a.arrangementTitle!), matching: find.byType(ArrangementCard)),
+        of: find.ancestor(of: inTasks(a.arrangementTitle!), matching: find.byType(ArrangementCard)),
         matching: find.textContaining('社团部长群', findRichText: true),
       ),
       findsOneWidget,
@@ -203,7 +190,7 @@ void main() {
     expect(find.text(summary), findsNothing);
   });
 
-  testWidgets('永久删除消息后，安排转为无来源安排，清单、概览和日历仍显示',
+  testWidgets('永久删除消息后，安排转为无来源安排，清单和日历仍显示',
       (WidgetTester tester) async {
     final Arrangement before = await recycleWithArrangement();
     final String title = before.arrangementTitle!;
@@ -223,13 +210,10 @@ void main() {
 
     await openApp(tester);
 
-    // 概览：还在，且不再画来源行（也就不会冒出「来源未知」）。
-    expect(recent(title), findsOneWidget);
-    expect(find.textContaining('来源未知'), findsNothing);
-
-    // 清单
+    // 清单：还在，且不再画来源行（也就不会冒出「来源未知」）。
     await openWorkbenchTab(tester, '清单');
     expect(inTasks(title), findsOneWidget);
+    expect(find.textContaining('来源未知'), findsNothing);
 
     // 日历
     await openCalendar(tester);
@@ -240,7 +224,7 @@ void main() {
     );
   });
 
-  testWidgets('未确认 AI 建议仍不显示在概览', (WidgetTester tester) async {
+  testWidgets('未确认 AI 建议仍不显示在清单', (WidgetTester tester) async {
     // 顺带守住另一头：撤回回收站过滤**不等于**放开 AI 建议。
     await store.add(
       Arrangement(
@@ -256,7 +240,7 @@ void main() {
     );
     await openApp(tester);
 
-    expect(recent('建议：晚上自习两小时'), findsNothing);
+    expect(inTasks('建议：晚上自习两小时'), findsNothing);
     expect(store.aiSuggestions.any((Arrangement s) => s.id == 'suggest-1'), isTrue);
     // 日历建议区照旧能看到它（虚线 + 待确认）。
     expect(
@@ -265,16 +249,13 @@ void main() {
     );
   });
 
-  testWidgets('同一 arrangementId 在清单、概览和日历中保持一致',
+  testWidgets('同一 arrangementId 在清单和日历中保持一致',
       (WidgetTester tester) async {
     final Arrangement a = await recycleWithArrangement();
     final String title = a.arrangementTitle!;
     await openApp(tester);
 
-    // 概览卡片绑定的就是这条记录。
-    expect(cardIdOf(tester, recent(title)), a.id);
-
-    // 清单卡片同样。
+    // 清单卡片绑定的就是这条记录。
     await openWorkbenchTab(tester, '清单');
     expect(cardIdOf(tester, inTasks(title)), a.id);
 

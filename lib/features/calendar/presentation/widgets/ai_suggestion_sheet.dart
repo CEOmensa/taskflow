@@ -74,8 +74,8 @@ Future<void> showAiSuggestionSheet(
         ),
         const SizedBox(height: AppSpacing.l),
         Text(
-          '这是 AI 提的时间建议，还没进入清单。确认加入后它会出现在清单、'
-          '概览和日历里；也可以先不管它，它只留在日历的建议区。',
+          '这是 AI 提的时间建议，还没进入清单。确认加入后它会出现在清单和'
+          '日历里；也可以先不管它，它只留在日历的建议区。',
           style: AppTypography.body(context)
               .copyWith(color: palette.textSecondary),
         ),
@@ -175,7 +175,7 @@ class _ConfirmSuggestionButtonState extends State<_ConfirmSuggestionButton> {
     messenger
       ?..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
-        content: Text(ok ? '已加入清单，概览和日历同步更新' : '这条建议已经不在了'),
+        content: Text(ok ? '已加入清单，日历同步更新' : '这条建议已经不在了'),
         duration: const Duration(seconds: 2),
       ));
   }

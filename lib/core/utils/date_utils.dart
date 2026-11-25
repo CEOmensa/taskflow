@@ -98,6 +98,23 @@ class AppDateUtils {
       '${value.year}年${value.month}月${value.day}日 '
       '周${weekdayLabels[value.weekday - 1]}';
 
+  /// 卡片左侧的日期文案：**同年省略年份，跨年补上年份**。
+  ///
+  /// 卡片左侧那一列只放绝对日期，不放「今天 / 明天」——相对词在跨日后会变，
+  /// 和「星期三」放在一起容易让人误读成「今天就是周三」。相对词留在正文
+  /// 下方的时间行（见 [relativeLabel]）。
+  static String shortDateLabel(DateTime value, DateTime now) =>
+      value.year == now.year
+          ? '${value.month}月${value.day}日'
+          : '${value.year}年${value.month}月${value.day}日';
+
+  /// 完整的星期名（「星期四」）。
+  ///
+  /// 与 [weekdayLabels] 里的单字（「四」）分开：[weekdayLabels] 给月视图表头
+  /// 和「11月18日 周三」这种紧凑写法用，卡片左侧空间够，写全更好认。
+  static String weekdayName(DateTime value) =>
+      '星期${weekdayLabels[value.weekday - 1]}';
+
   /// 距今天数（负数表示已过去）。用于考试倒计时。
   static int daysUntil(DateTime value, DateTime now) =>
       dateOnly(value).difference(dateOnly(now)).inDays;

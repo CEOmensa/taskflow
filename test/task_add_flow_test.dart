@@ -6,7 +6,7 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/task_card.dart';
 import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
-import 'package:taskflow/features/dashboard/presentation/recent_arrangements.dart';
+import 'package:taskflow/shared/data/arrangement_progress.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/quick_add/presentation/quick_add_sheet.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
@@ -34,7 +34,7 @@ import 'support/workbench_nav.dart';
 /// 3. 只选日期 → 不补具体时刻，当天零点不误判逾期；
 /// 4. 清空截止时间 / 取消创建 / 空名称提交；
 /// 5. 从输入栏打开详细设置时名称保留；
-/// 6. 创建后任务列表、详情、日历、概览的数据一致；
+/// 6. 创建后清单、详情、日历、今日进度的数据一致；
 /// 7. 长文本 + 深色 + 字体放大不溢出。
 void main() {
   final DateTime fixedNow = DateTime(2026, 11, 15, 15, 30);
@@ -318,10 +318,10 @@ void main() {
     expect(added.note, '带计算器和学生证');
 
     // ① 任务列表：卡片只写「什么时候、要花多久」，不再有优先级。
-    expect(
-      find.textContaining('今天 21:30 · 预计 1 小时 30 分'),
-      findsWidgets,
-    );
+    // V2.10 起时长单独占一行（和相对时间挤一行会被长标题挤掉），
+    // 所以这里分别断言两行都在，而不是拼在一起的旧字符串。
+    expect(find.textContaining('截止 今天 21:30'), findsWidgets);
+    expect(find.textContaining('预计 1 小时 30 分'), findsWidgets);
     expect(find.textContaining('优先级'), findsNothing,
         reason: '任务列表不应再出现优先级字样');
 
@@ -350,29 +350,25 @@ void main() {
     expect(event.startLabel, '20:00');
     expect(event.endLabel, '21:30');
 
-    // ④ 概览：与清单读同一个数据源（中央 ArrangementStore 的正式安排）。
+    // ④ 今日进度：与清单读同一个数据源（中央 ArrangementStore 的正式安排）。
     final Arrangement? stored = ArrangementStore.instance.byId(added.id);
     expect(stored, isNotNull, reason: '新加的任务必须写进统一数据源');
     expect(stored!.arrangementState, ArrangementState.active);
     expect(stored.arrangementTitle, '完成电路实验报告');
 
-    final Map<RecentGroup, List<Arrangement>> groups = groupRecentArrangements(
-      ArrangementStore.instance.confirmedArrangements,
+    final List<Arrangement> all =
+        ArrangementStore.instance.confirmedArrangements;
+    final ({int completed, int pending, int overdue}) withIt =
+        todayProgress(all, fixedNow);
+    final ({int completed, int pending, int overdue}) withoutIt =
+        todayProgress(
+      all.where((Arrangement a) => a.id != added.id),
       fixedNow,
     );
     expect(
-      groups.values.any(
-        (List<Arrangement> bucket) =>
-            bucket.any((Arrangement a) => a.id == added.id),
-      ),
-      isTrue,
-      reason: '新加的任务要出现在「近期安排」的某个分组里',
-    );
-    expect(
-      groups[RecentGroup.today]!
-          .any((Arrangement a) => a.id == added.id),
-      isTrue,
-      reason: '今晚 20:00 截止的任务属于「今天」组',
+      withIt.pending,
+      withoutIt.pending + 1,
+      reason: '今晚 20:00 截止的任务属于「今天」，要进今日进度的分母',
     );
   });
 

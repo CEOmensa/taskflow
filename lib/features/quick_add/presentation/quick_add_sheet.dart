@@ -1,7 +1,12 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../../../core/utils/app_clock.dart';
 import '../../../core/utils/date_utils.dart';
+import '../../../data/attachments/attachment_picker.dart';
+import '../../../data/attachments/attachment_service.dart';
 import '../../../design_system/colors.dart';
 import '../../../design_system/components/app_bottom_sheet.dart';
 import '../../../design_system/components/app_buttons.dart';
@@ -14,6 +19,13 @@ import '../../../design_system/typography.dart';
 import '../../../shared/models/arrangement.dart';
 import '../../../shared/models/task_item.dart';
 import '../../ai_takeover/domain/arrangement_classifier.dart';
+
+/// 删掉一张还没入库的临时图片。
+///
+/// 做成可注入的函数只为一件事：`flutter test` 跑在 FakeAsync 里，真实的
+/// 文件 I/O 的 Future 不会完成，界面测试会卡在删除那一步。生产环境用的
+/// 仍然是 [deletePickedTempFile]（它会先校验路径确实是我们的临时目录）。
+typedef DiscardTempFile = Future<void> Function(String path);
 
 /// 快速添加能创建的三类东西。
 ///
@@ -42,6 +54,7 @@ class QuickAddResult {
     this.dueAt,
     this.dueHasTime = true,
     this.note = '',
+    this.images = const <PickedImage>[],
   });
 
   final String title;
@@ -75,6 +88,16 @@ class QuickAddResult {
   /// 现在这里是真字段（详情页的「编辑」自 V2.4 起已可用），空着就是空着，
   /// 不塞系统文案。
   final String note;
+
+  /// 保存前选好、但**还没入库**的图片（V2.10）。
+  ///
+  /// 这些是选图器给出的**临时明文路径**，只有安排真正写进数据库、拿到稳定
+  /// ID 之后才由 [openQuickAdd] 交给附件服务加密入库。责任划分很清楚：
+  /// - 面板负责「选、看、移除」，并在用户取消时删掉临时文件；
+  /// - 调用方负责「安排落库 → 逐张加密入库 → 删临时文件 → 如实汇报」。
+  ///
+  /// 这样面板不必知道附件服务，测试里塞一个假 picker 就能覆盖全部状态。
+  final List<PickedImage> images;
 }
 
 /// 全局快速添加面板（策划案第七章）。
@@ -99,11 +122,14 @@ class QuickAddSheet extends StatefulWidget {
     this.submitLabel,
     this.editingTask,
     this.editingArrangement,
+    this.picker,
+    this.attachable,
+    this.discardTemp,
   });
 
   /// 打开时预选的类型。
   ///
-  /// 概览页的「添加考试」「个人安排」快捷入口直接带着类型打开，
+  /// 调用方直接带着类型打开面板时预选好，
   /// 用户不用再点一次类型胶囊——按钮上写的是「考试」，点进去却是「任务」，
   /// 那是把选择成本又还给了他。
   final QuickAddKind initialKind;
@@ -157,6 +183,23 @@ class QuickAddSheet extends StatefulWidget {
   /// 两个字段互斥，同时传时以 [editingArrangement] 为准（它信息更全）。
   final Arrangement? editingArrangement;
 
+  /// 选图能力；测试注入用，生产环境走 [PlatformAttachmentPicker]。
+  ///
+  /// 面板只负责「选出来、看得见、能移除」，加密入库由调用方在安排落库后做。
+  final AttachmentPicker? picker;
+
+  /// 是否显示「图片（可选）」这一段。
+  ///
+  /// 默认按环境判断：附件服务可用（[AttachmentService.maybeRuntime] 非空）
+  /// **且**是新建时显示。编辑走的是详情页的「图片附件」区，那里已经能加、
+  /// 能看大图、能删，面板里再来一套会变成两个入口两套逻辑。
+  ///
+  /// 测试需要在不带数据库的环境里验证这段界面时显式传 `true`。
+  final bool? attachable;
+
+  /// 删临时图片的方式；测试注入用，生产环境走 [deletePickedTempFile]。
+  final DiscardTempFile? discardTemp;
+
   /// 是否处于编辑模式。
   bool get isEditing => editingArrangement != null || editingTask != null;
 
@@ -171,6 +214,9 @@ class QuickAddSheet extends StatefulWidget {
     String? subtitle,
     TaskItem? editingTask,
     Arrangement? editingArrangement,
+    AttachmentPicker? picker,
+    bool? attachable,
+    DiscardTempFile? discardTemp,
   }) {
     final bool editing = editingTask != null || editingArrangement != null;
     return AppBottomSheet.show<QuickAddResult>(
@@ -188,6 +234,9 @@ class QuickAddSheet extends StatefulWidget {
         submitLabel: submitLabel,
         editingTask: editingTask,
         editingArrangement: editingArrangement,
+        picker: picker,
+        attachable: attachable,
+        discardTemp: discardTemp,
       ),
     );
   }
@@ -248,7 +297,7 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
   /// - `false`：识别结果可以覆盖类型（默认的「任务」不算选择）；
   /// - `true`：识别结果**不能**静默覆盖，只在提示里说明分歧。
   ///
-  /// 从概览「添加考试」这类入口进来时算 `true`——用户点的按钮就写着
+  /// 从「添加考试」这类入口带着类型进来时算 `true`——用户点的按钮就写着
   /// 「考试」，那不是默认值，是他已经选过的。
   late bool _kindPicked = widget.initialKind != QuickAddKind.task;
 
@@ -267,6 +316,29 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
   /// `_submit`。这里挡住第二次，保证一次点击最多生成一条记录；写入本身由
   /// [openQuickAdd] / `openEditTask` / `openEditArrangement` 串行 await。
   bool _submitting = false;
+
+  /// 保存前选好的图片（临时明文，未入库）。
+  final List<PickedImage> _images = <PickedImage>[];
+
+  /// 正在弹选图器：期间按钮禁点，避免连点弹出两个系统界面。
+  bool _picking = false;
+
+  /// 图片是否已经交给调用方。
+  ///
+  /// true 表示 [_submit] 已把它们放进了 [QuickAddResult]，**临时文件的所有权
+  /// 转移给了调用方**，dispose 不能删；false 表示用户取消了这次创建，
+  /// 留在列表里的临时明文必须由面板自己清掉。
+  bool _handedOff = false;
+
+  AttachmentPicker get _picker => widget.picker ?? PlatformAttachmentPicker();
+
+  DiscardTempFile get _discardTemp =>
+      widget.discardTemp ?? deletePickedTempFile;
+
+  /// 是否显示「图片（可选）」这一段。见 [QuickAddSheet.attachable]。
+  bool get _canAttach =>
+      widget.attachable ??
+      (!widget.isEditing && AttachmentService.maybeRuntime != null);
 
   /// 耗时输入的错误提示；同一时刻只显示一条，不把两个输入框各自撑高。
   String? _durationError;
@@ -317,11 +389,60 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
 
   @override
   void dispose() {
+    // 用户取消创建时，选好的图片还只是私有缓存里的**明文临时文件**。
+    // 不在这里删，它们就会一直留到下次启动的 sweepCache（且只清 1 小时前的）。
+    // 已经交给调用方的不在此列：那时删掉就等于把要入库的图弄丢了。
+    if (!_handedOff) {
+      for (final PickedImage image in _images) {
+        unawaited(_discardTemp(image.path));
+      }
+    }
     _text.dispose();
     _note.dispose();
     _hoursController.dispose();
     _minutesController.dispose();
     super.dispose();
+  }
+
+  /// 选一张图，加入待保存列表（可以逐次添加多张）。
+  Future<void> _pickImage() async {
+    if (_picking) {
+      return;
+    }
+    setState(() => _picking = true);
+    try {
+      final PickedImage? picked = await _picker.pickImage();
+      // 用户在系统界面按返回：不是失败，不弹提示、不改任何状态。
+      if (picked == null) {
+        return;
+      }
+      if (!mounted) {
+        // 面板已经关掉：这张图没人要了，立刻删掉临时明文。
+        unawaited(_discardTemp(picked.path));
+        return;
+      }
+      setState(() => _images.add(picked));
+    } on AttachmentPickerException catch (error) {
+      if (mounted) {
+        AppFeedback.message(context, error.message);
+      }
+    } catch (_) {
+      // 兜底不透底层异常原文（可能带路径）。
+      if (mounted) {
+        AppFeedback.message(context, '没能添加这张图片，请重试。');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _picking = false);
+      }
+    }
+  }
+
+  /// 移除一张还没保存的图：立刻删临时文件，不等保存。
+  void _removeImage(int index) {
+    final PickedImage removed = _images.removeAt(index);
+    setState(() {});
+    unawaited(_discardTemp(removed.path));
   }
 
   /// 展开耗时输入，并用当前值预填（没有值就留空）。
@@ -573,6 +694,9 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
     }
     // 校验全部通过才上锁：校验失败时面板还在，用户可以改完再提交。
     _submitting = true;
+    // 图片所有权移交：从这里开始临时文件由 openQuickAdd 负责加密入库并清理，
+    // dispose 不能再删。
+    _handedOff = true;
     Navigator.of(context).pop(
       QuickAddResult(
         title: title,
@@ -582,6 +706,7 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
         dueAt: _dueAt,
         dueHasTime: _dueAt == null ? true : _dueHasTime,
         note: _note.text.trim(),
+        images: List<PickedImage>.unmodifiable(_images),
       ),
     );
   }
@@ -931,6 +1056,16 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
           maxLines: 2,
           textInputAction: TextInputAction.newline,
         ),
+
+        // 图片（V2.10）：只有新建时出现。保存前只是私有缓存里的临时明文，
+        // 安排落库拿到 ID 之后才加密入库——附件只认安排 ID，没有 ID 谈不上附件。
+        if (_canAttach) ...<Widget>[
+          const SizedBox(height: AppSpacing.l),
+          _label(context, '图片（可选）'),
+          const SizedBox(height: AppSpacing.s),
+          _imagePickerRow(context, palette),
+        ],
+
         const SizedBox(height: AppSpacing.l),
 
         Wrap(
@@ -969,10 +1104,11 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
                   '改动会写进本机加密数据库，关掉应用再打开也还在。'
               : switch (_kind) {
                   null =>
-                    '类型还没定：先在上面选一个，三类都会写进清单、概览和日历。'
+                    '类型还没定：先在上面选一个，三类都会写进清单，'
+                        '有时间的还会出现在日历。'
                         '我不替你默认成任务——猜错了你反而要去改两遍。',
                   QuickAddKind.task =>
-                    '保存后清单、概览统计、日历都会立刻变化，'
+                    '保存后清单、今日进度和日历都会立刻变化，'
                         '改动会写进本机加密数据库，关掉应用再打开也还在。',
                   QuickAddKind.exam =>
                     '考试会同时进清单和日历（橙色事件）——清单里要能看到它，'
@@ -984,6 +1120,144 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
           style: AppTypography.caption(context).copyWith(color: palette.textHint),
         ),
       ],
+    );
+  }
+
+  /// 图片选择区：还没选时有「添加图片」按钮，选了之后是缩略图 + 继续添加。
+  ///
+  /// 不设张数上限（详情页也没有），但每张都受既有的 20 MB 单张上限约束——
+  /// 那是原生选图层的规则，这里不重复实现也不放宽。
+  Widget _imagePickerRow(BuildContext context, AppPalette palette) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        if (_images.isEmpty)
+          OutlinedButton.icon(
+            onPressed: _picking ? null : _pickImage,
+            icon: _picking
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.add_photo_alternate_outlined, size: 18),
+            label: Text(_picking ? '正在读取…' : '添加图片'),
+          )
+        else
+          Wrap(
+            spacing: AppSpacing.s,
+            runSpacing: AppSpacing.s,
+            children: <Widget>[
+              for (int i = 0; i < _images.length; i++)
+                _pendingThumb(context, palette, i),
+              _addImageTile(context, palette),
+            ],
+          ),
+        const SizedBox(height: AppSpacing.xs),
+        Text(
+          _images.isEmpty
+              ? '可以附上板书、作业截图。图片加密保存在本机，单张不超过 20 MB。'
+              : '已选 ${_images.length} 张，保存后才加密入库；点右上角 × 可以移除。',
+          style: AppTypography.caption(context),
+        ),
+      ],
+    );
+  }
+
+  Widget _pendingThumb(BuildContext context, AppPalette palette, int index) {
+    final PickedImage image = _images[index];
+    return SizedBox(
+      key: Key('quick-add-image-$index'),
+      width: 72,
+      height: 72,
+      child: Stack(
+        children: <Widget>[
+          Positioned.fill(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              child: ColoredBox(
+                color: palette.surfaceMuted,
+                child: Image.file(
+                  File(image.path),
+                  fit: BoxFit.cover,
+                  // 测试环境里路径可能是假的：画个占位，不要抛异常把面板打崩。
+                  errorBuilder:
+                      (BuildContext context, Object error, StackTrace? stack) =>
+                          Icon(
+                            Icons.image_outlined,
+                            color: palette.textSecondary,
+                            size: 22,
+                          ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            right: 0,
+            top: 0,
+            child: Semantics(
+              button: true,
+              label: '移除第 ${index + 1} 张图片',
+              child: InkWell(
+                key: Key('quick-add-image-remove-$index'),
+                onTap: () => _removeImage(index),
+                customBorder: const CircleBorder(),
+                child: Container(
+                  margin: const EdgeInsets.all(2),
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                    color: palette.background.withValues(alpha: 0.86),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 14,
+                    color: palette.textPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _addImageTile(BuildContext context, AppPalette palette) {
+    return SizedBox(
+      width: 72,
+      height: 72,
+      child: Material(
+        color: palette.surfaceMuted,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        child: InkWell(
+          onTap: _picking ? null : _pickImage,
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              if (_picking)
+                const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                Icon(
+                  Icons.add_photo_alternate_outlined,
+                  size: 20,
+                  color: palette.textSecondary,
+                ),
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                _picking ? '正在读取' : '再加一张',
+                textAlign: TextAlign.center,
+                style: AppTypography.caption(context).copyWith(fontSize: 10.5),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

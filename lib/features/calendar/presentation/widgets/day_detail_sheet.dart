@@ -131,7 +131,7 @@ class DayDetailSheet extends StatelessWidget {
             const SizedBox(width: AppSpacing.xs),
             Expanded(
               child: Text(
-                '共 ${arrangements.length} 项 · 演示数据，改动会同步到清单与概览',
+                '共 ${arrangements.length} 项 · 演示数据，改动会同步到清单与日历',
                 style: AppTypography.caption(context)
                     .copyWith(color: palette.textHint),
               ),
@@ -181,6 +181,8 @@ class DayDetailSheet extends StatelessWidget {
           arrangement: a,
           now: now,
           onTap: () => onTapArrangement(a),
+          // 这一天面板里的卡片全是同一天，左侧日期块是本行的噪音。
+          showDateBlock: false,
         ),
         const SizedBox(height: AppSpacing.s),
       ],

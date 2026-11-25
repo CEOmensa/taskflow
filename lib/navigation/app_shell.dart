@@ -40,7 +40,7 @@ class AppShellScope extends InheritedWidget {
 /// 主页面容器：唯一 Scaffold + 唯一底部导航。
 ///
 /// - 四个一级栏目：工作台 / 日历 / AI 助手 / 我的（策划案第六章）。
-///   工作台内部再分「概览 / 任务 / 消息」三个 Tab。
+///   工作台内部再分「清单 / 消息」两个 Tab（V2.10 合并概览后）。
 /// - [IndexedStack] 让四个页面切换后仍保留各自的滚动位置、筛选条件、
 ///   搜索词与日历选中日期——这是"切回来还在原处"的实现基础。
 /// - 切换时叠加一层 240ms 的「水平位移 + 淡入」过渡：位移方向跟随目标栏位
@@ -49,8 +49,9 @@ class AppShellScope extends InheritedWidget {
 /// - 为什么不是完整的共享轴（旧页左移出 + 新页右移入）：那需要两页同时在场，
 ///   只能放弃 [IndexedStack]，代价是每个页面的状态在切换后全部丢失。
 ///   项目一的交互约定是"切回来还在原处"，优先级高于转场的完整度。
-/// - [PopScope] 实现 Android 返回习惯：非工作台先回工作台，工作台内非概览
-///   先回概览，最后才退出应用。
+/// - [PopScope] 实现 Android 返回习惯：非工作台先回工作台，工作台内消息页
+///   先回清单，最后才退出应用。清单是工作台的第一页，回到这里之后由外层
+///   导航继续处理。
 class AppShell extends StatefulWidget {
   const AppShell({super.key, this.initialTab = AppTab.workbench});
 

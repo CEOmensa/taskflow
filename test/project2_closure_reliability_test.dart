@@ -106,11 +106,24 @@ void main() {
 
   /// 走真实 FAB → 面板 → 主按钮，提交一条任务，只泵一帧（写入可能仍在途）。
   Future<void> submitQuickAdd(WidgetTester tester, String title) async {
-    await tester.tap(find.byIcon(Icons.add_rounded));
+    // 清单页的快速输入栏也用 `add_rounded`，按 key 点全局 FAB；
+    // 面板背后的清单页还有输入框，输入必须限定在面板内。
+    await tester.tap(find.byKey(const Key('quick-add-fab')));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).first, title);
+    await tester.enterText(
+      find
+          .descendant(
+            of: find.byType(QuickAddSheet),
+            matching: find.byType(TextField),
+          )
+          .first,
+      title,
+    );
     await tester.pump();
-    final Finder button = find.text('加入任务列表');
+    final Finder button = find.descendant(
+      of: find.byType(QuickAddSheet),
+      matching: find.text('加入任务列表'),
+    );
     await tester.ensureVisible(button);
     await tester.pumpAndSettle();
     await tester.tap(button);

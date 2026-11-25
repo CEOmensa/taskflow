@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/utils/app_clock.dart';
+import '../../../data/attachments/attachment_picker.dart';
+import '../../../data/attachments/attachment_service.dart';
+import '../../../data/models/persistence_models.dart';
+import '../../../data/security/attachment_cipher.dart';
 import '../../../design_system/colors.dart';
 import '../../../design_system/spacing.dart';
 import '../../../core/constants/app_strings.dart';
@@ -129,6 +133,9 @@ class QuickAddFab extends StatelessWidget {
         child: Material(
           color: Colors.transparent,
           child: InkWell(
+            // 稳定 key：清单页的快速输入栏也用 `add_rounded` 作前缀，
+            // 测试与自动化无法只靠图标区分哪个是全局 FAB。
+            key: const Key('quick-add-fab'),
             onTap: () => _open(context),
             customBorder: const CircleBorder(),
             child: Container(
@@ -163,7 +170,7 @@ class QuickAddFab extends StatelessWidget {
 
 /// 打开快速添加面板，并把结果写进**对应的**演示数据源。
 ///
-/// 抽成顶层函数是因为入口不止一个：右下角 FAB、概览页的「快捷操作」宫格
+/// 抽成顶层函数是因为入口不止一个：右下角 FAB、清单页的「添加安排」
 /// 都要开同一个面板。各写一份必然长歪，最后变成两个面板行为不一致。
 ///
 /// 三类结果的写入暂时各走各的适配器（两个适配器都在写中央 Store）：
@@ -187,6 +194,9 @@ Future<bool> openQuickAdd(
   String initialTitle = '',
   String sheetTitle = '快速添加',
   bool showKindSelector = true,
+  AttachmentGateway? attachments,
+  AttachmentPicker? imagePicker,
+  DiscardTempFile? discardTemp,
 }) async {
   final QuickAddResult? result = await QuickAddSheet.show(
     context,
@@ -194,8 +204,17 @@ Future<bool> openQuickAdd(
     initialTitle: initialTitle,
     title: sheetTitle,
     showKindSelector: showKindSelector,
+    picker: imagePicker,
+    // 注入了网关就等于「附件可用」，不必依赖运行时的数据库实例。
+    attachable: attachments == null ? null : true,
+    discardTemp: discardTemp,
   );
-  if (result == null || !context.mounted) {
+  if (result == null) {
+    return false;
+  }
+  if (!context.mounted) {
+    // 面板关了、界面也没了：数据还没写，先把选好的临时明文清掉。
+    await _discardPickedImages(result.images, discardTemp);
     return false;
   }
 
@@ -203,24 +222,28 @@ Future<bool> openQuickAdd(
   // 先拿住 MaterialApp 级的 messenger：面板/页面随后可能已经关掉，
   // 数据操作仍要正确完成，提示只在 UI 还活着时显示。
   final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
+  final AttachmentGateway? gateway = attachments ?? AttachmentService.maybeRuntime;
 
   final Future<UndoResult> Function() removeSaved;
+  final String savedId;
   try {
     if (result.kind == QuickAddKind.task) {
       final TaskItem? saved = await _addTask(id, result);
       if (saved == null) {
         // 门禁拒绝：一条都没写进去，不能假装保存成功，也不能给撤销入口。
+        // 图片同样一张都不能入库——没有安排可以挂。
+        await _discardPickedImages(result.images, discardTemp);
         _feedback(messenger, '这条任务没能保存，本机数据没有改动');
         return false;
       }
-      final String savedId = saved.id;
+      savedId = saved.id;
       removeSaved = () async =>
           (await DemoTaskStore.instance.removeById(savedId)) >= 0
               ? UndoResult.done
               : UndoResult.missing;
     } else {
       final Arrangement saved = await _addCalendarEvent(id, result);
-      final String savedId = saved.id;
+      savedId = saved.id;
       removeSaved = () async =>
           await DemoCalendarStore.instance.removeOwnById(savedId)
               ? UndoResult.done
@@ -228,13 +251,31 @@ Future<bool> openQuickAdd(
     }
   } on LocalWriteException {
     // 落库失败：store 不会发布内存变更，这里也绝不给成功反馈。
+    await _discardPickedImages(result.images, discardTemp);
     _feedback(messenger, AppStrings.writeFailed);
     return false;
   }
 
+  // 安排已经落库、拿到稳定 ID，图片才可能挂上去（附件只认安排 ID）。
+  final _ImageImportOutcome imported = await _importPickedImages(
+    gateway,
+    savedId,
+    result.images,
+    discardTemp,
+  );
+
   final _UndoRunner undo = _UndoRunner(
     messenger: messenger,
-    write: removeSaved,
+    write: () async {
+      final UndoResult outcome = await removeSaved();
+      if (outcome == UndoResult.done) {
+        // 撤销这次新建 = 这条安排从来没存在过，图片也要跟着消失，
+        // 否则会留下界面上再也点不到的孤儿密文。
+        // 只处理这一条安排的附件：它是刚建的，里面只可能有这批图。
+        await _purgeAttachments(gateway, savedId);
+      }
+      return outcome;
+    },
     successText: '已撤销，这次添加没有保留',
     missingText: '这条安排已经不在了，无需撤销',
     // 新建撤销不会产生 conflict；统一传入，文案集中在这里。
@@ -242,13 +283,110 @@ Future<bool> openQuickAdd(
   );
   _feedback(
     messenger,
-    result.kind == QuickAddKind.task
-        ? '已添加任务「${result.title}」· 已保存到本机'
-        : '已加入日历「${result.title}」（${result.kind.label}）',
+    _savedMessage(result, imported),
     actionLabel: '撤销',
     onAction: undo.call,
   );
   return true;
+}
+
+/// 图片入库结果。
+///
+/// [failed] 记的是**序号（从 1 开始）**，因为用户在界面上数的是「第几张」，
+/// 而不是文件名——文件名里可能带相册里的原始信息，不适合播报。
+typedef _ImageImportOutcome = ({int total, List<int> failed});
+
+/// 把选好的图逐张加密入库，**每一张都如实记账**。
+///
+/// 三条必须守住的边界：
+/// 1. 一张失败不影响其它张：能存的都存，最终按序号汇报哪几张没存上；
+/// 2. 无论成功失败，临时明文都要删（删不掉由下次启动的 sweepCache 兜底）；
+/// 3. 不重试、不重建安排：安排已经保存成功，重试只该发生在附件层
+///    （用户可以在这条安排的详情页重新添加）。
+Future<_ImageImportOutcome> _importPickedImages(
+  AttachmentGateway? gateway,
+  String arrangementId,
+  List<PickedImage> images,
+  DiscardTempFile? discardTemp,
+) async {
+  final DiscardTempFile discard = discardTemp ?? deletePickedTempFile;
+  if (images.isEmpty) {
+    return (total: 0, failed: const <int>[]);
+  }
+  final List<int> failed = <int>[];
+  for (int i = 0; i < images.length; i++) {
+    final PickedImage image = images[i];
+    try {
+      if (gateway == null) {
+        // 附件服务没起来（数据库打不开等）：不能假装存上了。
+        throw const AttachmentException(
+          AttachmentFailure.database,
+          '附件功能当前不可用',
+        );
+      }
+      await gateway.importImage(
+        sourcePath: image.path,
+        fileName: image.fileName,
+        mimeType: image.mimeType,
+        arrangementId: arrangementId,
+      );
+    } catch (_) {
+      failed.add(i + 1);
+    } finally {
+      await discard(image.path);
+    }
+  }
+  return (total: images.length, failed: failed);
+}
+
+/// 只删临时明文，不动任何数据（安排都没写进去时用）。
+Future<void> _discardPickedImages(
+  List<PickedImage> images,
+  DiscardTempFile? discardTemp,
+) async {
+  final DiscardTempFile discard = discardTemp ?? deletePickedTempFile;
+  for (final PickedImage image in images) {
+    await discard(image.path);
+  }
+}
+
+/// 清掉某条安排名下的全部附件（撤销新建时用）。
+///
+/// 走窄接口 `listFor + delete`，不碰运维级的按安排批量删除：这里只需要
+/// 「把刚才那几张删掉」，不需要清理策略。
+Future<void> _purgeAttachments(
+  AttachmentGateway? gateway,
+  String arrangementId,
+) async {
+  if (gateway == null) {
+    return;
+  }
+  try {
+    final List<AttachmentRecord> records = await gateway.listFor(arrangementId);
+    for (final AttachmentRecord record in records) {
+      await gateway.delete(record);
+    }
+  } catch (_) {
+    // 删不掉不阻塞撤销：安排已经删了，残图由启动时的孤儿清理兜底。
+  }
+}
+
+/// 保存成功的提示语：图片的成败必须说清楚，不能一句「已保存」带过。
+String _savedMessage(QuickAddResult result, _ImageImportOutcome imported) {
+  final String base = result.kind == QuickAddKind.task
+      ? '已添加任务「${result.title}」· 已保存到本机'
+      : '已加入日历「${result.title}」（${result.kind.label}）';
+  if (imported.total == 0) {
+    return base;
+  }
+  if (imported.failed.isEmpty) {
+    return '$base · ${imported.total} 张图片已加密保存';
+  }
+  final String which = imported.failed.length == 1
+      ? '第 ${imported.failed.single} 张'
+      : '第 ${imported.failed.join('、')} 张';
+  return '$base；但$which图片没存上（共 ${imported.total} 张），'
+      '可以在这条安排的详情页重新添加';
 }
 
 /// 打开「编辑任务」面板，把结果写回 [DemoTaskStore]。

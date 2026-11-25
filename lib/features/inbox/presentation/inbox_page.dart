@@ -171,7 +171,7 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
     if (result.converted > 0) {
       AppFeedback.message(
         context,
-        '已生成演示消息 · AI 自动加入 ${result.converted} 条安排，清单 / 概览 / 日历已同步',
+        '已生成演示消息 · AI 自动加入 ${result.converted} 条安排，清单 / 日历已同步',
       );
       return;
     }

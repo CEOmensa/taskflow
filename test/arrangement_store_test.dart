@@ -34,16 +34,16 @@ void main() {
     store.resetForTest();
   });
 
-  /// 概览页读的那份列表（与 `DashboardPage` 用的是同一个入口）。
+  /// 清单页读的那份列表（`confirmedArrangements`，唯一的正式安排入口）。
   ///
-  /// B5 起概览不再有中间快照：它读的就是 [ArrangementStore.confirmedArrangements]。
+  /// 页面不再有中间快照：清单读的就是 [ArrangementStore.confirmedArrangements]。
   List<Arrangement> overviewArrangements() => store.confirmedArrangements;
 
   // ---------------------------------------------------------------------------
   // ① 唯一数据源：写一次，四端同时看得到
   // ---------------------------------------------------------------------------
 
-  test('清单新增一条安排：中央 Store、概览、日历立即是同一个 id', () async {
+  test('清单新增一条安排：中央 Store、日历立即是同一个 id', () async {
     final TaskItem created = (await DemoTaskStore.instance.add(
       TaskItem(
         id: 'task-b1-1',
@@ -71,10 +71,10 @@ void main() {
     expect(calendarMatches.first.startLabel, '14:00',
         reason: '15:00 截止、耗时 60 分钟 → 块的起点是 14:00');
 
-    // 概览投影
+    // 清单投影
     final Iterable<Arrangement> overviewMatches = overviewArrangements()
         .where((Arrangement a) => a.id == created.id);
-    expect(overviewMatches, isNotEmpty, reason: '同一条安排必须出现在概览「近期安排」里');
+    expect(overviewMatches, isNotEmpty, reason: '同一条安排必须出现在清单的正式集合里');
     expect(overviewMatches.first.displayTitle, 'B1 联调用例');
   });
 
@@ -90,8 +90,8 @@ void main() {
     expect(event?.startLabel, '09:00');
   });
 
-  test('概览勾选完成：日历与清单同时变成已完成', () async {
-    // 概览那一行的勾选最终调的就是这个方法
+  test('清单勾选完成：日历与清单同时变成已完成', () async {
+    // 清单那一行的勾选最终调的就是这个方法
     await DemoTaskStore.instance.toggle('task-003');
 
     expect(DemoTaskStore.instance.byId('task-003')?.isCompleted, isTrue);

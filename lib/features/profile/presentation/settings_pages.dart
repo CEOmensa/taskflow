@@ -148,7 +148,8 @@ class AboutPage extends StatelessWidget {
                 Text(
                   '已完成：基础工程、设计系统、主题、导航、五大页面、'
                   '三类安排（考试 / 任务 / 个人安排）、消息的三条去路与回收站、'
-                  '概览 / 清单 / 日历共用同一份数据、AI 接管（本地演示规则）、'
+                  '概览已并入清单（V2.10）：工作台只剩清单 / 消息两页，'
+                  '清单 / 日历共用同一份数据、AI 接管（本地演示规则）、'
                   '本地加密数据库与持久化（SQLCipher + Android Keystore）、'
                   'Android 适配、APK 构建。',
                   style: AppTypography.body(context),

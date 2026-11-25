@@ -6,7 +6,6 @@ import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/filter_chip.dart';
 import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
 import 'package:taskflow/features/calendar/presentation/calendar_page.dart';
-import 'package:taskflow/features/dashboard/presentation/widgets/recent_arrangements_section.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/features/tasks/presentation/tasks_page.dart';
@@ -16,24 +15,24 @@ import 'package:taskflow/shared/models/arrangement.dart';
 import 'package:taskflow/shared/models/calendar_event.dart';
 import 'support/workbench_nav.dart';
 
-/// 日历 / 清单 / 概览三端同步（B10）。
+/// 日历 / 清单两端同步（B10；V2.10 概览取消后从「三端」收成两端）。
 ///
 /// ## 这一组要证明的事
 ///
 /// 1. **只有一个正式集合**：`ArrangementStore.confirmedArrangements`
-///    （`active && !isAiSuggested`）。三端不许各自 `.where(...)` 出第二份。
+///    （`active && !isAiSuggested`）。两端不许各自 `.where(...)` 出第二份。
 /// 2. **没有日期的安排不许从日历消失**：它们进「未安排时间」区域，
-///    用与清单、概览同一张 [ArrangementCard]，也不许被编造一个时间。
-/// 3. **一次操作三端同变**：完成 / 编辑 / 拖动 / 删除 / 撤销，改的都是
-///    同一行记录（同一个 `Arrangement.id`），不是三份副本。
+///    用与清单同一张 [ArrangementCard]，也不许被编造一个时间。
+/// 3. **一次操作两端同变**：完成 / 编辑 / 拖动 / 删除 / 撤销，改的都是
+///    同一行记录（同一个 `Arrangement.id`），不是两份副本。
 /// 4. **日历类型胶囊保持原样**：它只影响日历当前视图，不改中央数据，
-///    也不影响清单与概览。本次改动**没动**它。
+///    也不影响清单。本次改动**没动**它。
 ///
 /// ## 为什么 UI 断言要限定页面
 ///
-/// 工作台用 [PageView] 承载三个 Tab 且**全部保活**：切到清单时概览仍在树里。
-/// 于是 `find.text('班会')` 可能同时命中两页的卡片。所有查找都必须用
-/// `TasksPage` / `RecentArrangementsSection` / `CalendarPage` 作祖先限定。
+/// 工作台用 [PageView] 承载清单与消息且**全部保活**；日历页也在底部
+/// [IndexedStack] 里常驻。于是 `find.text('班会')` 可能同时命中多个页面的
+/// 卡片。所有查找都必须用 `TasksPage` / `CalendarPage` 作祖先限定。
 ArrangementStore get store => ArrangementStore.instance;
 
 void main() {
@@ -101,11 +100,6 @@ void main() {
 
   Finder inTasks(String title) => find.descendant(
         of: find.byType(TasksPage),
-        matching: find.text(title),
-      );
-
-  Finder recent(String title) => find.descendant(
-        of: find.byType(RecentArrangementsSection),
         matching: find.text(title),
       );
 
@@ -201,7 +195,7 @@ void main() {
       }
     });
 
-    testWidgets('AI 建议不出现在清单和概览', (WidgetTester tester) async {
+    testWidgets('AI 建议不出现在清单', (WidgetTester tester) async {
       const String aiTitle = '高数第 4 章复习';
       expect(store.aiSuggestions.any((Arrangement a) => a.arrangementTitle == aiTitle),
           isTrue,
@@ -210,24 +204,20 @@ void main() {
       await openApp(tester);
       await gotoTab(tester, '清单');
       expect(inTasks(aiTitle), findsNothing);
-      await gotoTab(tester, '概览');
-      expect(recent(aiTitle), findsNothing);
     });
 
-    testWidgets('已删除的安排三端都不显示', (WidgetTester tester) async {
+    testWidgets('已删除的安排两端都不显示', (WidgetTester tester) async {
       await openApp(tester);
       expect(await store.removeArrangement('personal-003'), isTrue);
 
       await gotoTab(tester, '清单');
       expect(inTasks('校医院体检'), findsNothing);
-      await gotoTab(tester, '概览');
-      expect(recent('校医院体检'), findsNothing);
       await gotoCalendar(tester);
       expect(inCalendar(find.text('校医院体检')), findsNothing);
       expect(DemoCalendarStore.instance.eventById('personal-003'), isNull);
     });
 
-    testWidgets('回收站消息关联的 active 安排仍在三端（消息页不在本次范围）',
+    testWidgets('回收站消息关联的 active 安排仍在两端（消息页不在本次范围）',
         (WidgetTester tester) async {
       // task-001 的来源是 msg-002；把消息丢进回收站，安排本身不动。
       expect(await store.moveToRecycle('msg-002'), isTrue);
@@ -237,8 +227,6 @@ void main() {
       await gotoTab(tester, '清单');
       await revealIn(tester, TasksPage, inTasks(taskTitle));
       expect(inTasks(taskTitle), findsOneWidget);
-      await gotoTab(tester, '概览');
-      expect(recent(taskTitle), findsOneWidget);
       await gotoCalendar(tester);
       await revealIn(tester, CalendarPage, inCalendar(find.text(taskTitle)));
       expect(inCalendar(find.text(taskTitle)), findsOneWidget);
@@ -250,7 +238,7 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('二、三类安排与无日期安排', () {
-    testWidgets('三类三条同 id，清单 / 概览 / 日历都能看到', (WidgetTester tester) async {
+    testWidgets('三类三条同 id，清单 / 日历都能看到', (WidgetTester tester) async {
       // 日历下方列表只列**选中日**的安排，种子里三条个人安排分别在前天 /
       // 明天 / 四天后，拿它们测「今天都看得见」会是假失败。这里补一条
       // 今天的个人安排，三条正好凑齐三类且都落在今天。
@@ -272,11 +260,6 @@ void main() {
         expect(inTasks(title), findsOneWidget, reason: '清单缺「$title」');
       }
 
-      await gotoTab(tester, '概览');
-      for (final String title in <String>[examTitle, taskTitle, '和同学吃饭']) {
-        expect(recent(title), findsOneWidget, reason: '概览缺「$title」');
-      }
-
       await gotoCalendar(tester);
       for (final String title in <String>[examTitle, taskTitle, '和同学吃饭']) {
         await revealIn(tester, CalendarPage, inCalendar(find.text(title)));
@@ -285,7 +268,7 @@ void main() {
       }
     });
 
-    testWidgets('无日期安排：三端都看得见，日历放进「未安排时间」且不编造时间',
+    testWidgets('无日期安排：两端都看得见，日历放进「未安排时间」且不编造时间',
         (WidgetTester tester) async {
       final Arrangement created = await store.createArrangement(
         type: ArrangementType.personal,
@@ -299,9 +282,6 @@ void main() {
       await gotoTab(tester, '清单');
       await revealIn(tester, TasksPage, inTasks('整理书桌'));
       expect(inTasks('整理书桌'), findsOneWidget);
-
-      await gotoTab(tester, '概览');
-      expect(recent('整理书桌'), findsOneWidget);
 
       await gotoCalendar(tester);
       final Finder heading =
@@ -391,7 +371,7 @@ void main() {
         )
         .first;
 
-    testWidgets('清单勾完成 → 概览与日历同步', (WidgetTester tester) async {
+    testWidgets('清单勾完成 → 日历同步', (WidgetTester tester) async {
       await openApp(tester);
       await gotoTab(tester, '清单');
       await revealIn(tester, TasksPage, inTasks(taskTitle));
@@ -405,16 +385,14 @@ void main() {
         DemoCalendarStore.instance.eventById('task-001')!.isCompleted,
         isTrue,
       );
-      await gotoTab(tester, '概览');
-      expect(recent(taskTitle), findsOneWidget);
     });
 
-    testWidgets('概览勾完成 → 清单与日历同步', (WidgetTester tester) async {
+    testWidgets('清单里勾考试完成 → 日历同步', (WidgetTester tester) async {
       await openApp(tester);
-      await gotoTab(tester, '概览');
-      expect(recent(examTitle), findsOneWidget);
+      await gotoTab(tester, '清单');
+      await revealIn(tester, TasksPage, inTasks(examTitle));
 
-      await tester.tap(circleOf(recent(examTitle), find.byType(RecentArrangementsSection)));
+      await tester.tap(circleOf(inTasks(examTitle), find.byType(TasksPage)));
       await settle(tester);
       await flush(tester);
 
@@ -423,12 +401,9 @@ void main() {
         DemoCalendarStore.instance.eventById('exam-001')!.isCompleted,
         isTrue,
       );
-      await gotoTab(tester, '清单');
-      await revealIn(tester, TasksPage, inTasks(examTitle));
-      expect(inTasks(examTitle), findsOneWidget);
     });
 
-    testWidgets('日历改时间 → 清单与概览读到同一个新时间',
+    testWidgets('日历改时间 → 清单读到同一个新时间',
         (WidgetTester tester) async {
       await openApp(tester);
 
@@ -458,12 +433,9 @@ void main() {
         findsWidgets,
         reason: '清单卡片要看到新时间',
       );
-
-      await gotoTab(tester, '概览');
-      expect(recent('电路分析实验报告'), findsOneWidget);
     });
 
-    testWidgets('编辑标题与类型 → 三端同步，旧内容不残留',
+    testWidgets('编辑标题与类型 → 两端同步，旧内容不残留',
         (WidgetTester tester) async {
       await openApp(tester);
       expect(
@@ -489,14 +461,11 @@ void main() {
       await revealIn(tester, TasksPage, inTasks('班会（改）'));
       expect(inTasks('班会（改）'), findsOneWidget);
       expect(inTasks(personalTitle), findsNothing, reason: '旧标题不许残留');
-      await gotoTab(tester, '概览');
-      expect(recent('班会（改）'), findsOneWidget);
-      expect(recent(personalTitle), findsNothing);
       await gotoCalendar(tester);
       expect(inCalendar(find.text('班会（改）')), findsWidgets);
     });
 
-    testWidgets('删除 → 三端移除；撤销 → 三端恢复', (WidgetTester tester) async {
+    testWidgets('删除 → 两端移除；撤销 → 两端恢复', (WidgetTester tester) async {
       // 用今天的任务：日历列表只列选中日，拿别的日期的安排测「日历也移除了」
       // 会因为本来就不在列表里而变成假通过。
       await openApp(tester);
@@ -507,8 +476,6 @@ void main() {
 
       await gotoTab(tester, '清单');
       expect(inTasks(taskTitle), findsNothing);
-      await gotoTab(tester, '概览');
-      expect(recent(taskTitle), findsNothing);
       await gotoCalendar(tester);
       expect(inCalendar(find.text(taskTitle)), findsNothing);
 
@@ -521,8 +488,6 @@ void main() {
       await gotoTab(tester, '清单');
       await revealIn(tester, TasksPage, inTasks(taskTitle));
       expect(inTasks(taskTitle), findsOneWidget);
-      await gotoTab(tester, '概览');
-      expect(recent(taskTitle), findsOneWidget);
       await gotoCalendar(tester);
       await revealIn(tester, CalendarPage, inCalendar(find.text(taskTitle)));
       expect(inCalendar(find.text(taskTitle)), findsOneWidget);

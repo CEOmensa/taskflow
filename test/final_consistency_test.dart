@@ -5,7 +5,6 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/app_buttons.dart';
 import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
-import 'package:taskflow/features/dashboard/presentation/widgets/recent_arrangements_section.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/inbox/presentation/widgets/convert_to_arrangement_sheet.dart';
 import 'package:taskflow/features/inbox/presentation/widgets/inbox_message_card.dart';
@@ -21,7 +20,10 @@ import 'support/workbench_nav.dart';
 ///
 /// 前面的批次已经把每一条规则单独测过了（B3 的消息三条去路、B5 的回收站口径、
 /// B6 的日历投影、B7 的 AI 门禁）。这一组**不重复**那些细节，只做一件事：
-/// 把「用户真的会遇到的四条链路」从头走到尾，确认四端读到的仍然是同一行记录。
+/// 把「用户真的会遇到的四条链路」从头走到尾，确认各处读到的仍然是同一行记录。
+///
+/// V2.10 概览并入清单后，原来「四端」里的概览不再是一端：它有价值的今日进度
+/// 已在清单顶部，下面这些场景改为核对消息 / 清单 / 日历三处。
 ///
 /// | 场景 | 走的是哪条真实路径 |
 /// |---|---|
@@ -116,13 +118,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  /// 概览「近期安排」里的某条标题。
-  Finder recent(String title) => find.descendant(
-        of: find.byType(RecentArrangementsSection),
-        matching: find.text(title),
-      );
-
-  /// 清单页里的某条标题（限定在 [TasksPage] 内，避免命中概览保活的同名卡片）。
+  /// 清单页里的某条标题（限定在 [TasksPage] 内，避免命中其他页面同名文字）。
   Finder inTasks(String title) => find.descendant(
         of: find.byType(TasksPage),
         matching: find.text(title),
@@ -170,7 +166,7 @@ void main() {
     return store.byMessageId('msg-007')!;
   }
 
-  testWidgets('场景一：消息转为考试 → 已处理 / 清单 / 概览 / 日历四处同一 id',
+  testWidgets('场景一：消息转为考试 → 已处理 / 清单 / 日历三处同一 id',
       (WidgetTester tester) async {
     await openApp(tester);
     final Arrangement saved = await convertByUi(tester, ArrangementType.exam);
@@ -194,12 +190,7 @@ void main() {
     expect(inTasks(planTitle), findsOneWidget);
     expect(cardIdOf(tester, inTasks(planTitle)), saved.id);
 
-    // ④ 概览「近期安排」：同一条，同一个 id。
-    await openTab(tester, '概览');
-    expect(recent(planTitle), findsOneWidget);
-    expect(cardIdOf(tester, recent(planTitle)), saved.id);
-
-    // ⑤ 日历正式区：投影里只有一条，id 与安排相同。
+    // ④ 日历正式区：投影里只有一条，id 与安排相同。
     //    （日历页当天的渲染由 calendar_category_test 守着，这里核对数据源与 id。）
     final List<CalendarEvent> events = DemoCalendarStore.instance.confirmedEvents
         .where((CalendarEvent e) => e.id == saved.id)
@@ -271,12 +262,10 @@ void main() {
     expect(store.recycled.any((Arrangement m) => m.id == saved.id), isTrue);
     expect(store.byId(saved.id)!.isActive, isTrue);
 
-    // 清单 / 概览 / 日历三处照旧能看到它。
+    // 清单 / 日历两处照旧能看到它。
     await openTab(tester, '清单');
     await revealInTasks(tester, title);
     expect(inTasks(title), findsOneWidget);
-    await openTab(tester, '概览');
-    expect(recent(title), findsOneWidget);
     expect(DemoCalendarStore.instance.eventById(saved.id), isNotNull);
 
     // 永久删除：消息字段剥离，安排变成「手动安排」，仍然显示。
@@ -292,12 +281,10 @@ void main() {
     await openTab(tester, '清单');
     await revealInTasks(tester, title);
     expect(inTasks(title), findsOneWidget);
-    await openTab(tester, '概览');
-    expect(recent(title), findsOneWidget);
     expect(DemoCalendarStore.instance.eventById(saved.id), isNotNull);
   });
 
-  testWidgets('场景三：清单勾选完成 → 概览 / 日历 / 消息关联安排同步',
+  testWidgets('场景三：清单勾选完成 → 日历 / 消息关联安排同步',
       (WidgetTester tester) async {
     await openApp(tester);
     final Arrangement saved = await convertByUi(tester, ArrangementType.task);
@@ -324,9 +311,8 @@ void main() {
     // 日历投影跟着变。
     expect(DemoCalendarStore.instance.eventById(saved.id)!.isCompleted, isTrue);
 
-    // 概览「近期安排」：它落到「已完成」那一组，仍然出现（不是消失）。
-    await openTab(tester, '概览');
-    expect(recent(title), findsOneWidget);
+    // 清单里它落到「已完成」那一组，仍然出现（不是消失）。
+    expect(inTasks(title), findsOneWidget);
     expect(find.textContaining('已完成'), findsWidgets);
   });
 
@@ -355,23 +341,23 @@ void main() {
     expect(event.startLabel, '09:00');
     expect(event.isCompleted, isTrue);
 
-    // 概览读的也是同一行：卡片上显示的是 09:00。
-    await openTab(tester, '概览');
-    expect(recent(after.arrangementTitle!), findsOneWidget);
+    // 清单读的也是同一行：卡片上显示的是 09:00。
+    await openTab(tester, '清单');
+    await revealInTasks(tester, after.arrangementTitle!);
     expect(
       find.descendant(
         of: find.ancestor(
-          of: recent(after.arrangementTitle!),
+          of: inTasks(after.arrangementTitle!),
           matching: find.byType(ArrangementCard),
         ),
         matching: find.textContaining('09:00'),
       ),
       findsOneWidget,
-      reason: '概览的时间必须跟着日历一起变',
+      reason: '清单的时间必须跟着日历一起变',
     );
   });
 
-  testWidgets('场景四续：详情里改时间 → 清单 / 概览 / 日历同步，原文与来源不变',
+  testWidgets('场景四续：详情里改时间 → 清单 / 日历同步，原文与来源不变',
       (WidgetTester tester) async {
     await openApp(tester);
     final Arrangement saved = await convertByUi(tester, ArrangementType.exam);
@@ -400,13 +386,11 @@ void main() {
     expect(event.endLabel, '16:00');
     expect(event.date, DateTime(2026, 11, 18));
 
-    // 清单与概览都读这一行，标题与时间一起换掉。
+    // 清单读这一行，标题与时间一起换掉。
     await openTab(tester, '清单');
     await revealInTasks(tester, '改过时间的期中考试');
     expect(inTasks('改过时间的期中考试'), findsOneWidget);
-    await openTab(tester, '概览');
-    expect(recent('改过时间的期中考试'), findsOneWidget);
-    expect(recent(saved.arrangementTitle!), findsNothing,
+    expect(inTasks(saved.arrangementTitle!), findsNothing,
         reason: '旧标题不该还在——那说明存在第二份记录');
   });
 }

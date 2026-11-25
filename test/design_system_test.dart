@@ -10,7 +10,7 @@ import 'package:taskflow/design_system/components/state_views.dart';
 import 'package:taskflow/design_system/components/status_tag.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
-import 'package:taskflow/features/dashboard/presentation/recent_arrangements.dart';
+import 'package:taskflow/shared/data/arrangement_progress.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/features/tasks/mock/tasks_mock_data.dart';
 import 'package:taskflow/shared/data/arrangement_store.dart';
@@ -57,7 +57,7 @@ void main() {
       expect(AppDateUtils.weekDays(DateTime(2026, 11, 14)).length, 7);
     });
 
-    test('演示数据符合预期，且概览统计与统一数据源同一口径', () async {
+    test('演示数据符合预期，今日进度与统一数据源同一口径', () async {
       final DateTime now = DateTime(2026, 11, 14, 10);
       // 种子数据按 AppClock 生成，不把时钟钉住的话「今天」就对不上。
       AppClock.use(() => now);
@@ -74,7 +74,8 @@ void main() {
       final List tasks = TasksMockData.items(now);
       expect(tasks.length, 9);
 
-      // B5 起概览不再自己聚合一份快照：它读的就是中央 Store 的正式安排。
+      // 今日进度（V2.10 起挂在清单顶部）不再自己聚合一份快照：
+      // 它读的就是中央 Store 的正式安排。
       // 这里验的是「同一份数据、同一套今天口径」，不是某个中间层的数字。
       final List<Arrangement> confirmed =
           ArrangementStore.instance.confirmedArrangements;

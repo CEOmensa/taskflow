@@ -11,7 +11,7 @@
 > - **消息没有六态七筛选**：只剩「待处理 / 已处理 / 回收站」三条轴，
 >   每条消息三条去路（转为清单 / 转化为已处理 / 删除）。
 > - **数据源唯一**：`ArrangementStore`（`lib/shared/data/arrangement_store.dart`），
->   清单 / 概览 / 日历 / 消息关联全部是它的只读投影。
+>   清单 / 日历 / 消息关联全部是它的只读投影（V2.10 起概览已并入清单）。
 > - **AI 接管**：本地关键词规则，不联网、不读通知、不申请权限，
 >   设置与草稿只在本次运行会话内有效。
 > - **仍然没有**：真实数据库与持久化、真实通知监听、本地 AI 模型、云同步。
@@ -206,13 +206,13 @@ AppBottomSheet / EmptyState / PrimaryButton` 等都在 **≥3 个页面**使用�
 
 `design_system/components/segmented_control.dart`
 
-工作台顶部「概览 / 清单 / 消息」的切换器（V2.7 B9 起；此前「清单」叫「任务」，
-只是入口改名，三类安排里的「任务」类型标签不变）。`AnimatedPositioned` 滑动指示器，
+工作台顶部「清单 / 消息」的切换器（V2.10 起；概览已并入清单，此前是
+「概览 / 清单 / 消息」三格）。`AnimatedPositioned` 滑动指示器，
 220ms `easeOutCubic`；每个分段包 `Semantics(button: true, selected: ...)`。
 
 ```dart
 AppSegmentedControl(
-  labels: const <String>['概览', '清单', '消息'],
+  labels: const <String>['清单', '消息'],
   selectedIndex: index,
   onChanged: (int i) => setState(() => index = i),
 )
@@ -239,7 +239,7 @@ ProgressRing(
 )
 ```
 
-> **只负责画比例**，不知道比例从哪来。概览页的 `TodayProgressCard` 与 AI 数据分析卡
+> **只负责画比例**，不知道比例从哪来。清单顶部的 `TodayProgressSummary` 与 AI 数据分析卡
 > 都用它，保证两处字号/线宽一致。
 
 ### 5.3 AI 响应卡四件套
@@ -256,16 +256,22 @@ ProgressRing(
 四者共用外壳 `AiResponseCard({icon, title, subtitle, child, trailing, accent, footer,
 dangerous})`，所以圆角、内边距、图标尺寸只有一份定义。
 
-### 5.4 概览页四个业务组件
+### 5.4 清单顶部的今日进度（V2.10 起）
 
-`features/dashboard/presentation/widgets/`
+`features/tasks/presentation/widgets/today_progress_summary.dart`
+
+概览页取消后，它唯一不可替代的能力「今日进度」被压缩成一行卡，放在清单最上方：
 
 | 组件 | 说明 |
 |---|---|
-| `TodayProgressCard` | 进度环 + 「已完成 x / 总 y 项」+ 逾期小字。全部完成时环变成功绿 |
-| `FocusSection` | 「重点与今日安排」：一组紧凑行，内部按已逾期 / 今日 / 即将到来分段（V2.5 起替代 `HighlightRail` + `TodayTimeline` + 首页待办列表） |
-| `InboxStatCard` | 待处理消息：未处理 / 已转化 / 已归档**三个独立口径**，点整卡跳消息 Tab 并带「未处理」筛选 |
-| `QuickActionsPanel` | 快捷操作宫格，字号 > 1.2 倍时自动从 4 列变 2 列 |
+| `TodayProgressSummary` | 52dp 进度环 + 「今日进度 / 已完成 x / y 项」+ 逾期小字。全部完成时环变成功绿；**不可点击**，不改变筛选 |
+
+口径来自 `shared/data/arrangement_progress.dart` 的 `todayProgress`：只数 `dueAt`
+落在今天的正式安排，逾期是待完成的子集；统计全部安排，不用清单当前筛选冒充。
+
+> 概览原来的 `FocusSection` / `InboxStatCard` / `QuickActionsPanel` / `TodayProgressCard`
+> 已随 V2.10 合并**删除**：前两者与清单重复，快捷操作宫格与全局 FAB 和清单的
+> 「添加安排」重复。历史说明保留在 `docs/b5_overview_notes.md`。
 
 > `FocusSection` 每行 48dp 高（WCAG 2.5.5 触控下限），左边固定 24dp 槽位：
 > 任务画勾选圆环、事件画类型圆点，两种占同宽，标题才在同一条竖线上。
@@ -293,8 +299,8 @@ dangerous})`，所以圆角、内边距、图标尺寸只有一份定义。
 | `quick_add_sheet.dart` | 面板本体。一句话输入 + 手动表单（日期/时间/预计耗时（小时+分钟，可留空）/备注/类型）；V2.5 起没有优先级与分类 |
 | `quick_add_fab.dart` | 右下角 FAB + **顶层函数 `openQuickAdd(context)`** |
 
-`openQuickAdd` 是顶层函数而不是 FAB 的私有方法：入口有三个（FAB、概览页快捷操作宫格、
-任务页「添加任务」按钮），各写一份必然长歪。它负责「开面板 → 落库 → 4 秒 SnackBar + 撤销」，
+`openQuickAdd` 是顶层函数而不是 FAB 的私有方法：入口有两个（全局 FAB、清单页的
+「添加安排」按钮），各写一份必然长歪。它负责「开面板 → 落库 → 4 秒 SnackBar + 撤销」，
 页面只管摆按钮。三个入口的差异全部收敛成参数，见 8.1。
 
 ---
@@ -309,7 +315,7 @@ dangerous})`，所以圆角、内边距、图标尺寸只有一份定义。
 | `TimeGridBackdrop` | `calendar/presentation/widgets/time_grid.dart` | 周视图、日视图 | 两个视图各画一遍网格必然对不齐（56dp vs 60dp 那种） |
 | `TimeBlock` | 同上 | 周视图、日视图 | 块高、长按拖动、吸附、虚线边框（AI 建议）全在这里；手势契约见 §6.3 |
 | `DayDetailSheet` | `calendar/.../day_detail_sheet.dart` | 日历月视图 | 点日期弹出当日详情，按类型分组 |
-| `showEventDetailSheet` | `calendar/.../event_detail_sheet.dart` | 日历、概览「今日学习安排」 | 两处点开的本来就是同一件事，面板各写一份迟早不一致 |
+| `showEventDetailSheet` | `calendar/.../event_detail_sheet.dart` | 日历 | 点开的本来就是同一件事，面板各写一份迟早不一致 |
 
 ### 6.1 `AppSearchField`
 
@@ -680,3 +686,50 @@ V2.5 起卡片上没有左侧 3px 优先级色条、没有「高优先级」文�
 
 `dashboard_focus_test.dart` 用两条用例守着：已完成的两条种子任务不出现；
 勾选后「写回 store + 行消失 + 出现带撤销的提示」三件事同时成立。
+
+---
+
+## 十一、V2.10 变更：卡片日期块 + 创建时加图
+
+### 11.1 `ArrangementCard` 的左侧日期块
+
+`features/tasks/presentation/widgets/arrangement_card.dart`
+
+卡片左侧原本只有 48dp 勾选圈；V2.10 起圈**上方**多了一列日期：
+
+```
+11月16日        ← arrangementDateBlock().date（同年省略年份，跨年写 2027年1月4日）
+星期一          ← arrangementDateBlock().weekday
+  ( ○ )         ← 48dp 勾选圈，位置与触控范围都没变
+```
+
+| 约定 | 说明 |
+|---|---|
+| 绝对日期在左、相对日期在正文 | 左边看「哪天」，正文时间行仍是「截止 明天 20:00」 |
+| 没有日期就不出现 | 不编日期、不给星期；「未设置」由时间行说明 |
+| `showDateBlock: false` | 日历「某一天」的面板里全是同一天，再标一遍是噪音 |
+| 不接收点击 | 点日期块等于点卡片正文（进详情），不会误勾完成 |
+
+文案由 `core/utils/date_utils.dart` 的 `shortDateLabel` / `weekdayName` 与
+`arrangement_presentation.dart` 的 `arrangementDateBlock` 生成，都是纯函数，
+`checklist_card_date_test.dart` 用写死的期望字符串核对（不是拿被测函数算一遍）。
+
+时长从「相对时间 · 预计 1 小时 30 分」里拆出来单独一行：长标题 + 大字体下
+两者挤一行会把时长省略掉，而时长正是要看清的信息之一。
+
+### 11.2 `QuickAddSheet` 的「图片（可选）」
+
+创建面板新增一段图片选择，规则只在两个地方：
+
+| 层 | 负责什么 |
+|---|---|
+| `QuickAddSheet` | 选图（可逐次多张）、缩略图预览、移除；取消时删临时明文 |
+| `openQuickAdd` | 安排落库拿到 ID 后逐张 `importImage`；如实汇报哪几张没存上；撤销时清附件 |
+
+- 附件只认**安排 ID**，所以顺序不能反：先落库，再加密入库。
+- 编辑模式不显示这一段：详情页的 `AttachmentSection` 已经能加、能看大图、能删。
+- `picker` / `attachable` / `discardTemp` 三个参数只为测试注入（真实文件 I/O 在
+  FakeAsync 里不会完成），生产默认值仍是真实实现。
+- 部分失败**不说成功**：提示写明「第 2 张没存上（共 3 张），可以在这条安排的
+  详情页重新添加」，安排本身不会重复创建。
+- 撤销这次新建会 `listFor + delete` 清掉这批附件，避免留下界面点不到的孤儿密文。
