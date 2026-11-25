@@ -129,7 +129,14 @@ void main() {
             child: Scaffold(
               body: SingleChildScrollView(
                 padding: const EdgeInsets.all(AppSpacing.xl),
-                child: ConvertToArrangementSheet(message: message),
+                child: ConvertToArrangementSheet(
+                  message: message,
+                  // 纯布局用例：只为覆盖含图片区的小屏 / 大字体排版，不触发写入。
+                  attachable: true,
+                  submit: (draft, {required bool retryOnlyImages}) async {
+                    throw StateError('layout-only');
+                  },
+                ),
               ),
             ),
           ),

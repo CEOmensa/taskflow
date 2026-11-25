@@ -11,6 +11,10 @@ import '../../../../design_system/components/status_tag.dart';
 import '../../../../design_system/radius.dart';
 import '../../../../design_system/spacing.dart';
 import '../../../../design_system/typography.dart';
+import '../../../../data/attachments/attachment_picker.dart';
+import '../../../../data/attachments/attachment_service.dart';
+import '../../../quick_add/presentation/picked_image_persistence.dart';
+import '../../../quick_add/presentation/widgets/pending_image_section.dart';
 import '../../../../shared/models/arrangement.dart';
 import '../../../../shared/models/inbox_message.dart';
 import '../../../ai_takeover/data/ai_takeover_store.dart';
@@ -26,6 +30,7 @@ class ArrangementDraft {
     this.dueHasTime = true,
     this.durationMinutes,
     this.note = '',
+    this.images = const <PickedImage>[],
   });
 
   final ArrangementType type;
@@ -44,7 +49,55 @@ class ArrangementDraft {
   final int? durationMinutes;
 
   final String note;
+
+  /// 用户选好但还没入库的图片（临时明文路径）。
+  ///
+  /// 面板负责选 / 看 / 移除；调用方在安排拿到稳定 ID 后逐张加密入库。
+  /// 部分失败重试时这里只装**还没存上**的那几张。
+  final List<PickedImage> images;
 }
+
+/// 一次「创建安排 + 保存图片」的结果。
+///
+/// 数据库写入与文件写入不是同一个事务，所以必须分别记账：
+/// [imageReport.failed] 非空表示安排已经存在、但有图没存上。
+class ConvertSubmitOutcome {
+  const ConvertSubmitOutcome({
+    required this.arrangement,
+    required this.imageReport,
+    this.reusedExisting = false,
+  });
+
+  final Arrangement arrangement;
+  final PickedImageImportReport imageReport;
+
+  /// true 表示这条消息早已有安排，本次只是补存失败的图片，字段没有被覆盖。
+  final bool reusedExisting;
+
+  bool get complete => imageReport.complete;
+}
+
+/// 提交阶段的可展示失败。
+///
+/// 抛这个异常而不是静默返回 false，是为了让面板留在原地、原样保留图片，
+/// 用户能看完原因再决定重试还是取消。
+class ConvertSubmitFailure implements Exception {
+  const ConvertSubmitFailure(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'ConvertSubmitFailure($message)';
+}
+
+/// 真正执行写入的回调，由消息域入口提供。
+///
+/// 面板只负责收集用户确认的内容与展示处理中状态；门禁、数据库写入、
+/// 图片加密都由回调完成，结果按 [ConvertSubmitOutcome] 分项汇报。
+typedef ConvertSubmitter = Future<ConvertSubmitOutcome> Function(
+  ArrangementDraft draft, {
+  required bool retryOnlyImages,
+});
 
 /// 「转为清单」的安排设置面板（B3 由 ConvertToTaskSheet 扩展而来）。
 ///
@@ -64,10 +117,17 @@ class ConvertToArrangementSheet extends StatefulWidget {
   const ConvertToArrangementSheet({
     super.key,
     required this.message,
+    required this.submit,
     this.preset,
+    this.picker,
+    this.attachable,
+    this.discardTemp,
   });
 
   final InboxMessage message;
+
+  /// 真正写数据的回调；面板在它返回前一直显示处理中状态。
+  final ConvertSubmitter submit;
 
   /// AI 接管给出的草稿（B7）。非空时用它预填，并在顶部说明这是 AI 预填。
   ///
@@ -75,17 +135,36 @@ class ConvertToArrangementSheet extends StatefulWidget {
   /// 规则只能有一份。两套表单最终一定会在「只到日」的语义或耗时校验上分叉。
   final AiDraft? preset;
 
-  /// 打开面板；返回用户确认的内容，`null` 表示取消。
-  static Future<ArrangementDraft?> show(
+  /// 选图 / 删临时文件的注入点，与快速添加面板用同一组类型。
+  final AttachmentPicker? picker;
+  final bool? attachable;
+  final DiscardTempFile? discardTemp;
+
+  /// 打开面板；返回写入结果，`null` 表示用户取消。
+  ///
+  /// 写入开始后返回 null 不代表没写——这时的真实结果由 [ConvertSubmitter]
+  /// 落库，面板只在全部图片成功时关闭；详见交付文档里的阶段表。
+  static Future<ConvertSubmitOutcome?> show(
     BuildContext context, {
     required InboxMessage message,
+    required ConvertSubmitter submit,
     AiDraft? preset,
+    AttachmentPicker? picker,
+    bool? attachable,
+    DiscardTempFile? discardTemp,
   }) {
-    return AppBottomSheet.show<ArrangementDraft>(
+    return AppBottomSheet.show<ConvertSubmitOutcome>(
       context,
       title: '转为清单',
       subtitle: '${message.origin.compactLabel} · ${message.receivedLabel}',
-      child: ConvertToArrangementSheet(message: message, preset: preset),
+      child: ConvertToArrangementSheet(
+        message: message,
+        submit: submit,
+        preset: preset,
+        picker: picker,
+        attachable: attachable,
+        discardTemp: discardTemp,
+      ),
     );
   }
 
@@ -159,6 +238,33 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
 
   String? _durationError;
 
+  /// 待选图片区（与快速添加共用同一份实现）。
+  final GlobalKey<PendingImageSectionState> _imageKey =
+      GlobalKey<PendingImageSectionState>();
+
+  /// 提交期间锁住按钮和返回键，挡住重复提交。
+  bool _submitting = false;
+
+  /// 写入失败或图片部分失败时留在面板里的说明，用户可重试或取消。
+  String? _submitError;
+
+  /// 已经落库的安排 + 没存上的图片；用户点取消时要如实交代。
+  ConvertSubmitOutcome? _lastOutcome;
+
+  List<PickedImage> get _images =>
+      _imageKey.currentState?.images ?? const <PickedImage>[];
+
+  bool get _picking => _imageKey.currentState?.picking ?? false;
+
+  bool get _canAttach =>
+      widget.attachable ?? AttachmentService.maybeRuntime != null;
+
+  void _onImagesChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -195,7 +301,8 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
     super.dispose();
   }
 
-  bool get _canSubmit => _title.text.trim().isNotEmpty;
+  bool get _canSubmit =>
+      _title.text.trim().isNotEmpty && !_submitting && !_picking;
 
   bool get _hasTime => _hour != null;
 
@@ -287,24 +394,96 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
     return hours! * 60 + minutes!;
   }
 
-  void _submit() {
-    final String value = _title.text.trim();
-    if (value.isEmpty) {
+  Future<void> _submit() async {
+    if (!_canSubmit) {
       return;
     }
+    final String value = _title.text.trim();
     final int? duration = _readDuration();
     if (_durationError != null) {
       setState(() {});
       return;
     }
-    Navigator.of(context).pop(ArrangementDraft(
-      type: _type,
-      title: value,
-      dueAt: _dueAt,
-      dueHasTime: _hasTime,
-      durationMinutes: duration,
-      note: _note.text.trim(),
-    ));
+    // 校验全过才上锁；写入期间按钮禁用、返回键拦住，连续点不会排两次提交。
+    setState(() {
+      _submitting = true;
+      _submitError = null;
+    });
+    try {
+      final ConvertSubmitOutcome outcome = await widget.submit(
+        ArrangementDraft(
+          type: _type,
+          title: value,
+          dueAt: _dueAt,
+          dueHasTime: _hasTime,
+          durationMinutes: duration,
+          note: _note.text.trim(),
+          images: _images,
+        ),
+        // 已有安排、只剩图片没存上时，二次提交只补图，不重跑建安排。
+        retryOnlyImages: _lastOutcome != null,
+      );
+      if (!mounted) {
+        // 面板已被关掉：写入由回调负责完成，这里不再碰 UI。
+        return;
+      }
+      if (outcome.complete) {
+        // 全部图片都已入库，临时明文所有权已转移给附件服务。
+        _imageKey.currentState?.handOff();
+        Navigator.of(context).pop(outcome);
+        return;
+      }
+      final PickedImageImportReport report = outcome.imageReport;
+      final String which = report.failed.length == 1
+          ? '第 ${report.failed.single + 1} 张'
+          : '第 ${report.failed.map((int i) => i + 1).join('、')} 张';
+      // 成功的图已经入库、临时明文已删；只剩失败项留在待选列表里可重试。
+      // 已入库那几张的临时明文已由 importPickedImages 删除，别再删第二次；
+      // 失败那几张保留在待选列表里供重试。
+      _imageKey.currentState?.keepOnly(report.failed, discardDropped: false);
+      setState(() {
+        _submitting = false;
+        _lastOutcome = outcome;
+        _submitError = '${outcome.reusedExisting ? '这条消息已有安排，本次只补存未保存的图片（名称和时间不会改）；' : '安排已创建；'}'
+            '但$which图片没存上（共 ${report.imported.length + report.failed.length} 张）：'
+            '${report.firstError ?? '请重试'}。'
+            '可以点「重试保存图片」只补这几张，或点取消结束。';
+      });
+    } on ConvertSubmitFailure catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _submitting = false;
+        _submitError = error.message;
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _submitting = false;
+        _submitError = '创建失败，本机数据没有按预期保存，可以重试或取消。';
+      });
+    }
+  }
+
+  void _cancel() {
+    final ConvertSubmitOutcome? partial = _lastOutcome;
+    if (partial != null && !partial.complete) {
+      // 明确交代「安排已经有了，只是有几张图没存上」，不能让用户以为全没了。
+      final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
+      final int count = partial.imageReport.failed.length;
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(
+            '安排已保存，但 $count 张图片没存上；可在安排详情页重新添加。',
+          ),
+          duration: const Duration(seconds: 5),
+        ),
+      );
+    }
+    Navigator.of(context).pop();
   }
 
   /// 时间那一行的主文案。
@@ -357,7 +536,10 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
     // 只到日：原文（或 AI）只给了日期，没有具体几点。
     final bool dateOnly =
         !_edited && _date != null && (_preset != null ? !_preset!.dueHasTime : !_guess.hasTime);
-    return Column(
+    return PopScope<Object?>(
+      // 写入已经开始时拦住系统返回键；失败停在面板里，用户能重试或取消。
+      canPop: !_submitting,
+      child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -594,6 +776,18 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
           maxLines: 2,
           textInputAction: TextInputAction.newline,
         ),
+        if (_canAttach) ...<Widget>[
+          const SizedBox(height: AppSpacing.l),
+          Text('图片（可选）', style: AppTypography.overline(context)),
+          const SizedBox(height: AppSpacing.s),
+          PendingImageSection(
+            key: _imageKey,
+            picker: widget.picker,
+            discardTemp: widget.discardTemp,
+            keyPrefix: 'convert-image',
+            onChanged: _onImagesChanged,
+          ),
+        ],
         const SizedBox(height: AppSpacing.l),
         Wrap(
           spacing: AppSpacing.s,
@@ -604,6 +798,14 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
                 label: '保存到本机', tone: StatusTone.neutral),
           ],
         ),
+        if (_submitError != null) ...<Widget>[
+          const SizedBox(height: AppSpacing.m),
+          Text(
+            _submitError!,
+            style: AppTypography.caption(context)
+                .copyWith(color: palette.dangerInk),
+          ),
+        ],
         const SizedBox(height: AppSpacing.l),
         Row(
           children: <Widget>[
@@ -611,13 +813,17 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
               child: SecondaryButton(
                 label: '取消',
                 height: AppSpacing.smallButtonHeight + 4,
-                onPressed: () => Navigator.of(context).pop(),
+                onPressed: _submitting ? null : _cancel,
               ),
             ),
             const SizedBox(width: AppSpacing.m),
             Expanded(
               child: PrimaryButton(
-                label: '创建安排',
+                label: _submitting
+                    ? '正在创建…'
+                    : (_lastOutcome == null || _lastOutcome!.complete
+                        ? '创建安排'
+                        : '重试保存图片'),
                 height: AppSpacing.smallButtonHeight + 4,
                 icon: Icons.playlist_add_check_rounded,
                 onPressed: _canSubmit ? _submit : null,
@@ -629,10 +835,13 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
         Text(
           '确认后这条消息变成已处理，安排同时出现在清单和日历里；'
           '原消息与来源不变，随时能在已处理列表里回看。名称和时间由固定规则'
-          '预填，都可以改；不调用在线服务，也没有接入本地 AI。',
+          '预填，都可以改。选好的图片会在安排保存后加密入库；全部成功才关闭面板，'
+          '有图片没存上会明确告诉你是第几张，可以只重试那几张。'
+          '不调用在线服务，也没有接入本地 AI。',
           style: AppTypography.caption(context),
         ),
       ],
+      ),
     );
   }
 }

@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_strings.dart';
 import '../../../design_system/components/app_feedback.dart';
+import '../../../data/attachments/attachment_picker.dart';
+import '../../../data/attachments/attachment_service.dart';
 import '../../../design_system/components/confirm_dialog.dart';
+import '../../../features/quick_add/presentation/picked_image_persistence.dart';
 import '../../../navigation/navigation_config.dart';
 import '../../../shared/data/arrangement_store.dart';
 import '../../../shared/models/arrangement.dart';
@@ -124,7 +127,13 @@ class InboxMessageActions {
   ///
   /// 唯一合法入口是 [ArrangementStore.convert]，门禁也交给它再判一次
   /// （页面判断是为了给出人话提示，数据层的判断才是底线）。
-  static Future<void> convert(BuildContext context, Arrangement item) async {
+  static Future<void> convert(
+    BuildContext context,
+    Arrangement item, {
+    AttachmentGateway? attachments,
+    AttachmentPicker? imagePicker,
+    DiscardTempFile? discardTemp,
+  }) async {
     final Arrangement? current = latest(item);
     if (current == null) {
       AppFeedback.message(context, '这条消息已经不存在了');
@@ -140,55 +149,111 @@ class InboxMessageActions {
       AppFeedback.message(context, '这条记录不是消息，不能转为清单');
       return;
     }
+    final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
+    final AttachmentGateway? gateway = attachments ?? AttachmentService.maybeRuntime;
+    final DiscardTempFile discard = discardTemp ?? deletePickedTempFile;
+
     // AI 接管开着时，面板用草稿里的类型 / 名称 / 时间 / 耗时预填——
     // 用户要做的只是核对与修改，不是从头再填一遍。
     final AiDraft? draft = AiTakeoverStore.instance.draftOf(message.id);
-    final ArrangementDraft? draftValues = await ConvertToArrangementSheet.show(
+    final ConvertSubmitOutcome? outcome = await ConvertToArrangementSheet.show(
       context,
       message: message,
       preset: draft,
+      picker: imagePicker,
+      attachable: attachments == null ? null : true,
+      discardTemp: discardTemp,
+      submit: (ArrangementDraft values, {required bool retryOnlyImages}) async {
+        final Arrangement? fresh = latest(current);
+        if (fresh == null) {
+          throw const ConvertSubmitFailure('这条消息已经不存在了，请刷新后再试');
+        }
+        final String? messageId = fresh.messageId;
+        if (messageId == null) {
+          throw const ConvertSubmitFailure('这条记录不是消息，不能转为清单');
+        }
+        final Arrangement created;
+        if (retryOnlyImages) {
+          // 上一次已经把安排建好了：这次只补存失败的图片，绝不重跑转换。
+          if (!fresh.isActive) {
+            throw const ConvertSubmitFailure('这条安排已经不在了，暂时无法补存图片');
+          }
+          created = fresh;
+        } else {
+          final String? gate = convertBlocker(fresh);
+          if (gate != null) {
+            throw ConvertSubmitFailure(gate);
+          }
+          if (values.images.isNotEmpty && gateway == null) {
+            // 没有附件网关就没有稳定 ID 可挂，先别建安排，免得留下半成品。
+            throw const ConvertSubmitFailure('图片功能当前不可用，无法保存所选图片；请稍后重试');
+          }
+          // 先让卡片滑回原位，再落库——顺序反了会看到卡片凭空消失。
+          await Future<void>.delayed(leaveBeat);
+          try {
+            final Arrangement? saved = await _store.convert(
+              messageId,
+              type: values.type,
+              title: values.title,
+              dueAt: values.dueAt,
+              dueHasTime: values.dueHasTime,
+              durationMinutes: values.durationMinutes,
+              note: values.note,
+            );
+            if (saved == null) {
+              throw const ConvertSubmitFailure(
+                '创建失败：这条消息的状态已经变了，请刷新后再试',
+              );
+            }
+            created = saved;
+          } on LocalWriteException {
+            throw ConvertSubmitFailure(AppStrings.writeFailed);
+          }
+        }
+        // 只要安排真的建好了，AI 草稿就完成了——后面只是补存图片。
+        AiTakeoverStore.instance.clearDraft(messageId);
+        final PickedImageImportReport report = await importPickedImages(
+          gateway: gateway,
+          arrangementId: created.id,
+          images: values.images,
+          discardTemp: discard,
+          // 面板会保留失败项供重试，失败图的临时明文不能在这里删。
+          discardFailed: false,
+        );
+        return ConvertSubmitOutcome(
+          arrangement: created,
+          imageReport: report,
+          reusedExisting: retryOnlyImages,
+        );
+      },
     );
-    if (draftValues == null) {
+    if (outcome == null) {
+      // 用户取消。面板已在「安排已建、图片没全存上」时给出过明确交代。
       return;
     }
-    // 先让卡片滑回原位，再落库——顺序反了会看到卡片凭空消失。
-    await Future<void>.delayed(leaveBeat);
-    final String? messageId = current.messageId;
-    if (messageId == null) {
+    _feedback(
+      messenger,
+      describeImageImport(
+        '已加入清单：「${outcome.arrangement.displayTitle}」；日历里也能看到',
+        outcome.imageReport,
+      ),
+    );
+  }
+
+  /// 消息域的提示条出口：页面 pop 后 messenger 仍然可用。
+  static void _feedback(
+    ScaffoldMessengerState? messenger,
+    String message,
+  ) {
+    final ScaffoldMessengerState? m = messenger;
+    if (m == null || !m.mounted) {
       return;
     }
-    final Arrangement? created;
-    try {
-      created = await _store.convert(
-        messageId,
-        type: draftValues.type,
-        title: draftValues.title,
-        dueAt: draftValues.dueAt,
-        dueHasTime: draftValues.dueHasTime,
-        durationMinutes: draftValues.durationMinutes,
-        note: draftValues.note,
+    m
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(message), duration: const Duration(seconds: 4)),
       );
-    } on LocalWriteException {
-      if (context.mounted) {
-        AppFeedback.writeFailed(context);
-      }
-      return;
-    }
-    if (!context.mounted) {
-      return;
-    }
-    if (created == null) {
-      // 这 260ms 里状态被别处改掉了（理论上只可能来自测试或自动化脚本）：
-      // 一个字都没写，如实告诉用户，而不是假装成功。
-      AppFeedback.message(context, '创建失败：这条消息的状态已经变了，请刷新后再试');
-      return;
-    }
-    // 转换成功：草稿的任务已经完成，留着它会在详情里挂一块过期的「待确认」。
-    AiTakeoverStore.instance.clearDraft(messageId);
-    AppFeedback.message(
-      context,
-      '已加入清单：「${created.displayTitle}」；日历里也能看到',
-    );
   }
 
   /// 转化为已处理：`pending · none` → `processed · none`，**不创建安排**。

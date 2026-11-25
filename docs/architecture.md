@@ -340,3 +340,38 @@ features/tasks/
 `AttachmentService.reconcileOrphans` 只回收失去归属的记录与密文。
 它按 `attachments.id` 定位文件，不碰其他安排的附件；`importImage` 从不删
 `sourcePath`，因此相册原图不会被动到。
+
+---
+
+## 12. V2.12 消息转清单的图片数据流
+
+### 12.1 两个存储系统，不谎称原子
+
+`ArrangementStore.convert` 是一条数据库事务：成功才把消息写成
+`processed · active`，失败内存和库都不变；同一 `messageId` 已有安排时幂等返回原记录。
+图片则逐张走 `AttachmentService.importImage`：校验 → 加密 → 写密文 → 写附件元数据，
+单张失败由附件服务删掉自己的残文件。
+
+**安排记录和图片文件不是同一事务**，所以界面按 `docs/v2.12_message_convert_images.md`
+的阶段表分项汇报，不用一句「已保存」盖掉丢图。
+
+### 12.2 写入顺序
+
+1. 面板收集待选图片（只有临时明文路径），用户可在创建前预览 / 移除；
+2. `InboxMessageActions.convert` 把写入交给 `ConvertToArrangementSheet` 的 `submit` 回调；
+   面板在回调返回前保持打开并显示「正在创建…」，按钮与系统返回键都上锁；
+3. 回调重新过一遍门禁，先 `convert` 拿到安排稳定 ID，再逐张 `importImage`；
+4. 全成功 → 面板关闭，SnackBar 说清图片张数；
+   部分失败 → 面板不关，显示失败序号和原因，只保留失败图供重试；
+   用户取消 → 提示条明说「安排已保存，但 N 张图片没存上」。
+5. 重试走 `retryOnlyImages`：不再调用 `convert`，只补存失败项，因此不会生成第二条安排，
+   也不会重复导入已成功的图片。
+
+### 12.3 公共编排
+
+`features/quick_add/presentation/picked_image_persistence.dart` 提供
+`importPickedImages` / `discardPickedImages` / `purgeAttachments`，
+`widgets/pending_image_section.dart` 提供待选图片界面。
+快速添加与消息转清单都调这两处，不再各写一套选图和加密逻辑。
+消息转清单传 `discardFailed: false`，让失败图片的临时明文留到重试或取消，
+避免「提示失败却再也点不到那张图」。
