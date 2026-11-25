@@ -757,6 +757,40 @@ class ArrangementStore extends ChangeNotifier {
     );
   }
 
+  /// 撤销**编辑**：把编辑前的整条快照原样写回（项目二收口）。
+  ///
+  /// 与 [updateArrangement] 的区别：保存只改表单里那几个字段，撤销却必须把
+  /// 类型、时间、来源、完成态、旧备注一次性恢复。以前用「再改一次字段」
+  /// 的方式撤销，表单里没有的字段（消息来源、完成态等）会漏掉，而且
+  /// `dueAt == null` 时 `dueHasTime` 会被强行重置成 true。
+  ///
+  /// 只在该 id **仍然存在且仍有效**时生效：记录已被删掉就返回 false，
+  /// 不复活、不另建一条，避免撤销造成重复记录。失败会抛
+  /// [LocalWriteException]，调用方必须提示而不是静默吞掉。
+  Future<bool> restoreEditSnapshot(Arrangement snapshot) {
+    _ensureSeeded();
+    return _run<bool>(
+      id: snapshot.id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfIn(next, snapshot.id);
+        if (index < 0 || !next[index].isActive) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement restored = snapshot.copyWith(
+          arrangementState: ArrangementState.active,
+          clearDeletedAt: true,
+        );
+        next[index] = restored;
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitSave(restored, 'edit_undone'),
+        );
+      },
+    );
+  }
+
   // ---------------------------------------------------------------------------
   // 写：清单 / 日历（适配器入口）
   // ---------------------------------------------------------------------------

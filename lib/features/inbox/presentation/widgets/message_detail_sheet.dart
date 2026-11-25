@@ -307,13 +307,15 @@ class MessageDetailSheet extends StatelessWidget {
 
 /// AI 接管的待确认内容（B7，第七节）。
 ///
-/// 显示六样东西，缺一不可：AI 识别的类型、置信度或说明、时间依据、
+/// 显示六样东西，缺一不可：规则判断的类型、命中档位或说明、时间依据、
 /// 没识别到时间时的原因、原消息与来源（面板上方已有，这里不重复）。
 ///
-/// 两条自我约束：
+/// 三条自我约束（项目二收口后）：
 /// - 类型判断不了时写「无法判断」，**不写「任务（推测）」**——推测出来的
 ///   类型一旦被确认就会变成真的数据；
-/// - 这里只说「本地演示规则」，不写「AI 已识别」这种听起来像模型跑过的词。
+/// - 这里只说「本地规则」，不写「AI 已识别」这种听起来像模型跑过的词；
+/// - 规则分值按档位呈现，**不摆精确百分比**，避免被读成模型概率；
+///   类型、时间仍由用户在「确认并设置安排」里自己改，识别只是省事。
 class _AiDraftBlock extends StatelessWidget {
   const _AiDraftBlock({
     required this.draft,
@@ -348,18 +350,24 @@ class _AiDraftBlock extends StatelessWidget {
               const SizedBox(width: AppSpacing.xs),
               Expanded(
                 child: Text(
-                  'AI 判断 · 待确认',
+                  '本地规则判断 · 待确认',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: AppTypography.bodyStrong(context),
                 ),
               ),
               Text(
-                '置信度 ${draft.confidenceLabel}',
+                '规则匹配 · ${draft.ruleMatchLabel}',
                 style: AppTypography.caption(context)
                     .copyWith(color: palette.textSecondary),
               ),
             ],
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            '按预设关键词规则打分，不是本地 AI 模型推理；类型、时间由你确认。',
+            style: AppTypography.caption(context)
+                .copyWith(color: palette.textSecondary),
           ),
           const SizedBox(height: AppSpacing.s),
           Wrap(

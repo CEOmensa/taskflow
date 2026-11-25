@@ -71,8 +71,9 @@ class QuickAddResult {
   /// 用户自己写的备注（可空）。
   ///
   /// 以前这个面板没有备注入口，任务落库时备注被写死成「快速添加 · 演示数据」，
-  /// 用户想补一句「带计算器」只能去详情页——而详情页的「编辑」还是占位。
-  /// 现在这里是真字段，空着就是空着，不塞系统文案。
+  /// 用户想补一句「带计算器」也只能依赖详情页；当时那里还没有可用的编辑入口。
+  /// 现在这里是真字段（详情页的「编辑」自 V2.4 起已可用），空着就是空着，
+  /// 不塞系统文案。
   final String note;
 }
 
@@ -259,6 +260,13 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
 
   /// 是否展开了「小时 + 分钟」输入。
   bool _editingDuration = false;
+
+  /// 主按钮是否已经提交过一次（项目二收口）。
+  ///
+  /// 面板 pop 之后手势识别器通常已销毁，但快速双击仍可能在 pop 前排队到第二次
+  /// `_submit`。这里挡住第二次，保证一次点击最多生成一条记录；写入本身由
+  /// [openQuickAdd] / `openEditTask` / `openEditArrangement` 串行 await。
+  bool _submitting = false;
 
   /// 耗时输入的错误提示；同一时刻只显示一条，不把两个输入框各自撑高。
   String? _durationError;
@@ -538,6 +546,9 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
   }
 
   void _submit() {
+    if (_submitting) {
+      return;
+    }
     final String title = _text.text.trim();
     final QuickAddKind? kind = _kind;
     if (kind == null) {
@@ -560,6 +571,8 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
     if (_editingDuration && !_commitDuration()) {
       return;
     }
+    // 校验全部通过才上锁：校验失败时面板还在，用户可以改完再提交。
+    _submitting = true;
     Navigator.of(context).pop(
       QuickAddResult(
         title: title,

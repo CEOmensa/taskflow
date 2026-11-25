@@ -169,8 +169,13 @@ void main() {
       await openDetail(tester, homeworkSummary);
 
       expect(find.byKey(const Key('message-ai-draft')), findsOneWidget);
-      expect(inSheet(find.text('AI 判断 · 待确认')), findsOneWidget);
-      expect(inSheet(find.textContaining('置信度')), findsOneWidget);
+      // 项目二收口：识别是本地规则、不是模型推理；分值按档位呈现，
+      // 不再把规则分值显示成「置信度 92%」这种像模型概率的精确百分比。
+      expect(inSheet(find.text('本地规则判断 · 待确认')), findsOneWidget);
+      expect(inSheet(find.textContaining('规则匹配')), findsOneWidget);
+      expect(inSheet(find.textContaining('不是本地 AI 模型推理')), findsOneWidget);
+      expect(inSheet(find.textContaining('置信度')), findsNothing);
+      expect(inSheet(find.textContaining('%')), findsNothing);
       expect(inSheet(find.text('任务')), findsWidgets, reason: '识别出的类型要写出来');
       expect(inSheet(find.textContaining('命中')), findsWidgets, reason: '判定依据');
       // 名称、时间、耗时三行都在

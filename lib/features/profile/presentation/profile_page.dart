@@ -286,8 +286,9 @@ class _ProfilePageState extends State<ProfilePage> {
                 onTap: () => _placeholder(
                   context,
                   '附件空间',
-                  '项目一没有真实附件功能：消息里的「附件」是文案，不占空间。'
-                  '所以这里无法给出占用大小，也不编一个数字。',
+                  '图片附件已在本机加密保存（可添加 / 查看 / 删除），'
+                  '但当前版本不统计占用大小，不给估算数字。'
+                  '真实手机、断电与低内存等特殊条件尚未验证。',
                   Icons.attachment_outlined,
                 ),
               ),
@@ -330,7 +331,8 @@ class _ProfilePageState extends State<ProfilePage> {
             '日程共 ${examCount + personalCount} 项'
             '（考试 $examCount · 个人安排 $personalCount）。'
             '演示数据保存在本地加密数据库里，重启应用后不会消失；'
-            '标「暂不可用」的三项当前没有真实数据，不做估算。',
+            '标「暂不可用」的三项当前不提供统计数字，不做估算；'
+            '附件本身已加密保存在本机。',
             style: AppTypography.caption(context),
           ),
           const SizedBox(height: AppSpacing.sectionGap),
@@ -465,7 +467,9 @@ class _ProfilePageState extends State<ProfilePage> {
                   'TaskFlow 完全离线运行（安装包不含联网权限），不会上传任何数据。'
                   '本地数据库用 SQLCipher 整体加密，密钥由 Android Keystore 保管、'
                   '不以明文落盘；系统自动备份已关闭，数据只留在这台设备上。'
-                  '数据库打不开时只会报错，绝不删库重建。',
+                  '数据库打不开时只会报错，绝不删库重建。'
+                  '图片附件以密文存在应用私有目录。当前没有完整的用户自助'
+                  '备份恢复或换机迁移能力，卸载应用或清除应用数据会丢失本机数据。',
                   Icons.lock_outline_rounded,
                 ),
               ),
@@ -482,12 +486,17 @@ class _ProfilePageState extends State<ProfilePage> {
                 onTap: () => _placeholder(
                   context,
                   '帮助与已知限制',
-                  '真的能用：任务增删改查、日历三视图与拖动、快速添加、'
-                  '消息转安排、AI 接管（本地演示规则）、AI 助手建议转安排、'
-                  '主题切换、清理演示数据、本地加密数据库（重启后数据保留）。\n\n'
+                  '真的能用：三类安排增删改查、日历三视图与拖动、快速添加、'
+                  '消息转安排、AI 接管（本地规则，不是模型推理）、'
+                  'AI 助手建议转安排、主题切换、清理演示数据、'
+                  '本地加密数据库（重启后数据保留）、'
+                  '图片附件（本机加密保存，可添加 / 查看 / 删除）。\n\n'
                   '还没有的：通知监听、本地大模型推理、定时提醒、'
-                  '图片附件加密与清理。这些都在后续项目里，'
-                  '当前版本不会假装它们已经存在。',
+                  '完整的用户自助备份恢复与换机迁移。'
+                  '附件清理机制已实现，但删除失败时没有清除时间上界。'
+                  '图片附件已在自动化测试与模拟器验证；物理真机、断电、'
+                  '低内存、密钥异常等特殊条件尚未验证，'
+                  '请勿只用本内部测试包存放不可替代的照片。',
                   Icons.help_outline_rounded,
                 ),
               ),

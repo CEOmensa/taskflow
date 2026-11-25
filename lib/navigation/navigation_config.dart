@@ -117,12 +117,14 @@ class PlaceholderArgs {
   final IconData? icon;
 }
 
-/// 路由参数：任务详情页
+/// 路由参数：旧「任务详情」入口（**兼容用，V2.9.7 起不再单独渲染**）
 ///
-/// 只传任务 id 和一份"打开那一刻"的快照。快照仅用于首帧渲染与
-/// 任务被删除后的兜底展示，页面会自己回 [DemoTaskStore] 取最新值。
-/// **不再传 `now`**——那个时间在页面停留期间会过期，
-/// 详情页改用 `TodayAwareMixin` 自己维护当前时间。
+/// 项目二收口后 `AppRoutes.taskDetail` 会按 `task.id` 转发到
+/// `ArrangementDetailPage`，所以这份快照只用于取稳定 ID，不再用于画页面：
+/// 三类安排的类型、时间、来源与图片附件一律按 ID 回中央 Store 取最新值。
+/// 新入口请直接用 [ArrangementDetailArgs]，不要再构造这个参数类。
+/// 这里的 [task] 快照只用来取稳定 ID；时间与状态一律由
+/// [ArrangementDetailPage] 按当前时刻从 Store 重新计算。
 class TaskDetailArgs {
   const TaskDetailArgs({required this.task});
 

@@ -296,9 +296,13 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   int _indexOf(String id) => _messages.indexWhere((AiChatMessage m) => m.id == id);
 
   void _openTask(TaskItem task) {
+    // 项目二收口：AI 助手的「任务查询」卡和清单 / 概览 / 日历 / 消息
+    // 打开的是**同一条安排**，统一按稳定 ID 进 ArrangementDetailPage。
+    // 不能再用旧的 TaskDetailArgs + TaskItem 快照：那条路没有类型维度，
+    // 也看不到图片附件。卡片上的快照只用于展示，详情一律回 Store 取最新值。
     Navigator.of(context).pushNamed(
-      AppRoutes.taskDetail,
-      arguments: TaskDetailArgs(task: task),
+      AppRoutes.arrangementDetail,
+      arguments: ArrangementDetailArgs(id: task.id),
     );
   }
 

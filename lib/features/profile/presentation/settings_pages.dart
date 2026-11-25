@@ -155,8 +155,12 @@ class AboutPage extends StatelessWidget {
                 ),
                 const SizedBox(height: AppSpacing.m),
                 Text(
-                  '未实现：真实任务与考试数据、通知监听、系统分享接收、'
-                  '本地 AI 模型、后台提醒调度、图片附件加密。',
+                  '未实现：真实任务与考试数据源、通知监听与系统分享接收、'
+                  '本地 AI 模型推理、后台提醒调度、'
+                  '用户自助备份恢复与换机迁移。\n'
+                  '已有：图片附件在本机加密保存（可添加 / 查看 / 删除），'
+                  '数据落在本地加密数据库；物理真机、断电、低内存与密钥异常等'
+                  '特殊条件尚未验证，请勿只用本内部测试包存放不可替代的照片。',
                   style: AppTypography.body(context)
                       .copyWith(color: palette.textSecondary),
                 ),

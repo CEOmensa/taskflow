@@ -7,7 +7,6 @@ import '../features/inbox/presentation/processed_messages_page.dart';
 import '../features/profile/presentation/settings_pages.dart';
 import '../features/recycle/presentation/recycle_bin_page.dart';
 import '../features/tasks/presentation/arrangement_detail_page.dart';
-import '../features/tasks/presentation/task_detail_page.dart';
 import 'app_shell.dart';
 import 'navigation_config.dart';
 
@@ -37,11 +36,22 @@ class AppNavigation {
         );
 
       case AppRoutes.taskDetail:
-        final TaskDetailArgs? args = settings.arguments is TaskDetailArgs
-            ? settings.arguments! as TaskDetailArgs
-            : null;
+        // 项目二收口：旧「任务详情」路由统一改投安排详情页。
+        // 旧页只有 TaskItem 快照，没有类型维度、也没有图片附件区；
+        // 这里按稳定 ID 转发，保证 AI 助手等残留入口看到的是同一套详情。
+        // 同时兼容两种参数对象，避免以后有人传错类型就掉进空白页。
+        final String? id;
+        if (settings.arguments is TaskDetailArgs) {
+          id = (settings.arguments! as TaskDetailArgs).task.id;
+        } else if (settings.arguments is ArrangementDetailArgs) {
+          id = (settings.arguments! as ArrangementDetailArgs).id;
+        } else {
+          id = null;
+        }
         return _page<Object?>(
-          TaskDetailPage(args: args),
+          ArrangementDetailPage(
+            args: id == null ? null : ArrangementDetailArgs(id: id),
+          ),
           settings,
         );
 

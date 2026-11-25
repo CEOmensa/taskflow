@@ -11,6 +11,86 @@ import '../../calendar/data/demo_calendar_store.dart';
 import '../../tasks/data/demo_task_store.dart';
 import 'quick_add_sheet.dart';
 
+/// 统一的提示条出口（项目二收口）。
+///
+/// 只持有 [ScaffoldMessengerState]，不持有 [BuildContext]：提示条由
+/// MaterialApp 级的 messenger 管理，页面被 pop 掉之后它还在。反过来，
+/// 如果整个 UI 已经卸载（`mounted == false`），就**只跳过提示**，
+/// 数据操作一律照常做完，绝不因为「没地方显示」而回滚或跳过写入。
+void _feedback(
+  ScaffoldMessengerState? messenger,
+  String message, {
+  String? actionLabel,
+  VoidCallback? onAction,
+}) {
+  final ScaffoldMessengerState? m = messenger;
+  if (m == null || !m.mounted) {
+    return;
+  }
+  m
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 4),
+        // 带 action 的 SnackBar 默认 persist = true，不写这行会一直挂着。
+        persist: false,
+        action: actionLabel == null
+            ? null
+            : SnackBarAction(label: actionLabel, onPressed: onAction!),
+      ),
+    );
+}
+
+/// 一次「撤销」动作的执行器（项目二收口）。
+///
+/// 四条硬要求，新建撤销 / 任务编辑撤销 / 安排编辑撤销共用这一份实现：
+/// 1. `await` 写入完成后才给成功反馈，落库前不说「已保存」；
+/// 2. 写入失败明确提示，并给「重试撤销」入口，绝不静默失败；
+/// 3. 重复点击只执行一次，不重复删除、不重复创建；
+/// 4. 只用 messenger 反馈，页面关闭后数据操作仍正确完成。
+class _UndoRunner {
+  _UndoRunner({
+    required this.messenger,
+    required this.write,
+    required this.successText,
+    required this.missingText,
+  });
+
+  final ScaffoldMessengerState? messenger;
+  final Future<bool> Function() write;
+  final String successText;
+  final String missingText;
+
+  bool _running = false;
+
+  void call() {
+    if (_running) {
+      return;
+    }
+    _running = true;
+    _perform().whenComplete(() {
+      _running = false;
+    });
+  }
+
+  Future<void> _perform() async {
+    try {
+      final bool ok = await write();
+      _feedback(messenger, ok ? successText : missingText);
+    } catch (_) {
+      // 落库失败（LocalWriteException）以及仓储抛出的其它异常走同一条路：
+      // 明确告诉用户没生效、原记录仍在，并留一次重试入口。
+      _feedback(
+        messenger,
+        '${AppStrings.writeFailed}；撤销没有生效，记录仍在',
+        actionLabel: '重试撤销',
+        onAction: call,
+      );
+    }
+  }
+}
+
 /// 全局快速添加按钮（策划案 3.2 / 第七章）。
 ///
 /// 工作台与日历共用同一个：同一个动作在两个页面长得不一样，用户会以为是
@@ -84,6 +164,10 @@ class QuickAddFab extends StatelessWidget {
 ///
 /// 把两个适配器合并成一次 `createArrangement` 排到 B5 之后统一做：
 /// B4 已经动了清单页与详情页，再顺手改写入路径会把这次改动摊得太开。
+///
+/// **项目二收口**：写入必须 `await` 完成才给「已保存到本机」；门禁拒绝或
+/// 落库抛 [LocalWriteException] 都返回 false 并明确提示，不弹成功、不留撤销。
+/// 撤销用最终落库记录的 id，且同样等写入完成才反馈。
 Future<bool> openQuickAdd(
   BuildContext context, {
   QuickAddKind kind = QuickAddKind.task,
@@ -103,41 +187,46 @@ Future<bool> openQuickAdd(
   }
 
   final String id = 'quick-${AppClock.now().microsecondsSinceEpoch}';
-
-  switch (result.kind) {
-    case QuickAddKind.task:
-      _addTask(id, result);
-    case QuickAddKind.exam:
-    case QuickAddKind.personal:
-      _addCalendarEvent(id, result);
-  }
-
+  // 先拿住 MaterialApp 级的 messenger：面板/页面随后可能已经关掉，
+  // 数据操作仍要正确完成，提示只在 UI 还活着时显示。
   final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
-  if (messenger == null) {
-    return true;
+
+  final Future<bool> Function() removeSaved;
+  try {
+    if (result.kind == QuickAddKind.task) {
+      final TaskItem? saved = await _addTask(id, result);
+      if (saved == null) {
+        // 门禁拒绝：一条都没写进去，不能假装保存成功，也不能给撤销入口。
+        _feedback(messenger, '这条任务没能保存，本机数据没有改动');
+        return false;
+      }
+      final String savedId = saved.id;
+      removeSaved = () async =>
+          (await DemoTaskStore.instance.removeById(savedId)) >= 0;
+    } else {
+      final Arrangement saved = await _addCalendarEvent(id, result);
+      final String savedId = saved.id;
+      removeSaved = () => DemoCalendarStore.instance.removeOwnById(savedId);
+    }
+  } on LocalWriteException {
+    // 落库失败：store 不会发布内存变更，这里也绝不给成功反馈。
+    _feedback(messenger, AppStrings.writeFailed);
+    return false;
   }
-  messenger.hideCurrentSnackBar();
-  messenger.showSnackBar(
-    SnackBar(
-      content: Text(
-        result.kind == QuickAddKind.task
-            ? '已添加任务「${result.title}」· 已保存到本机'
-            : '已加入日历「${result.title}」（${result.kind.label}）',
-      ),
-      duration: const Duration(seconds: 4),
-      // 带 action 的 SnackBar 默认 persist = true，不写这行会一直挂着。
-      persist: false,
-      action: SnackBarAction(
-        label: '撤销',
-        onPressed: () {
-          if (result.kind == QuickAddKind.task) {
-            DemoTaskStore.instance.removeById(id);
-          } else {
-            DemoCalendarStore.instance.removeOwnById('quick-$id');
-          }
-        },
-      ),
-    ),
+
+  final _UndoRunner undo = _UndoRunner(
+    messenger: messenger,
+    write: removeSaved,
+    successText: '已撤销，这次添加没有保留',
+    missingText: '这条安排已经不在了，无需撤销',
+  );
+  _feedback(
+    messenger,
+    result.kind == QuickAddKind.task
+        ? '已添加任务「${result.title}」· 已保存到本机'
+        : '已加入日历「${result.title}」（${result.kind.label}）',
+    actionLabel: '撤销',
+    onAction: undo.call,
   );
   return true;
 }
@@ -154,6 +243,8 @@ Future<bool> openQuickAdd(
 Future<bool> openEditTask(BuildContext context, TaskItem task) async {
   // 回数据源取最新值：调用方手里的可能是详情页打开那一刻的副本。
   final TaskItem current = DemoTaskStore.instance.byId(task.id) ?? task;
+  // 撤销要恢复整条记录：来源、完成态、优先级这些表单里没有的字段也在内。
+  final Arrangement? snapshot = ArrangementStore.instance.byId(current.id);
 
   final QuickAddResult? result = await QuickAddSheet.show(
     context,
@@ -194,45 +285,38 @@ Future<bool> openEditTask(BuildContext context, TaskItem task) async {
     savedTask = await DemoTaskStore.instance.update(updated);
   } on LocalWriteException {
     if (context.mounted) {
-      ScaffoldMessenger.maybeOf(context)
-        ?..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text(AppStrings.writeFailed),
-            duration: Duration(seconds: 4),
-          ),
-        );
+      _feedback(ScaffoldMessenger.maybeOf(context), AppStrings.writeFailed);
     }
     return false;
   }
   if (!savedTask) {
     // 面板停留期间这条任务被别处删掉了：不静默失败，也不假装保存成功。
-    if (context.mounted) {
-      ScaffoldMessenger.maybeOf(context)
-        ?..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(content: Text('这条任务已经不在列表里了，改动没有保存')),
-        );
-    }
+    _feedback(
+      context.mounted ? ScaffoldMessenger.maybeOf(context) : null,
+      '这条任务已经不在列表里了，改动没有保存',
+    );
     return false;
   }
 
-  final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
-  if (messenger == null) {
-    return true;
-  }
-  messenger.hideCurrentSnackBar();
-  messenger.showSnackBar(
-    SnackBar(
-      content: Text('已保存「${updated.title}」到本机'),
-      duration: const Duration(seconds: 4),
-      persist: false,
-      action: SnackBarAction(
-        label: '撤销',
-        // 撤销就是把整条旧任务放回去：比逐字段回滚更不容易漏。
-        onPressed: () => DemoTaskStore.instance.update(current),
-      ),
-    ),
+  // 面板关闭与落库是并发的：await 之后 context 可能已经失效。
+  // 数据写入已经完成，绝不回滚；这里只决定是否还有地方显示提示。
+  final ScaffoldMessengerState? messenger =
+      context.mounted ? ScaffoldMessenger.maybeOf(context) : null;
+  final _UndoRunner undo = _UndoRunner(
+    messenger: messenger,
+    // 整条快照写回，类型 / 时间 / 来源 / 完成态一次还原；记录已不在时返回 false，
+    // 不会复活或另建一条。
+    write: () async => snapshot == null
+        ? false
+        : ArrangementStore.instance.restoreEditSnapshot(snapshot),
+    successText: '已撤销，改动已恢复',
+    missingText: '这条任务已经不在了，撤销没有生效',
+  );
+  _feedback(
+    messenger,
+    '已保存「${updated.title}」到本机',
+    actionLabel: '撤销',
+    onAction: undo.call,
   );
   return true;
 }
@@ -240,7 +324,7 @@ Future<bool> openEditTask(BuildContext context, TaskItem task) async {
 /// 打开「编辑安排」面板，把结果写回中央 [ArrangementStore]（B4，三类通用）。
 ///
 /// 与 [openEditTask] 的分工：
-/// - [openEditTask] 是任务详情页（`TaskDetailPage`）的旧入口，仍然吃 `TaskItem`；
+/// - [openEditTask] 吃 `TaskItem`，供旧的兼容入口使用；
 /// - 这个入口直接吃 [Arrangement]，**允许改类型**——清单里三类平权之后，
 ///   把一场考试改成个人安排是正常操作，不该逼用户「删掉重建」。
 ///
@@ -252,13 +336,10 @@ Future<bool> openEditArrangement(
   // 回数据源取最新值：调用方手里的可能是页面打开那一刻的副本。
   final Arrangement? current = ArrangementStore.instance.byId(arrangement.id);
   if (current == null || !current.isActive) {
-    if (context.mounted) {
-      ScaffoldMessenger.maybeOf(context)
-        ?..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(content: Text('这条安排已经不在清单里了，改动没有保存')),
-        );
-    }
+    _feedback(
+      context.mounted ? ScaffoldMessenger.maybeOf(context) : null,
+      '这条安排已经不在清单里了，改动没有保存',
+    );
     return false;
   }
 
@@ -284,56 +365,34 @@ Future<bool> openEditArrangement(
     );
   } on LocalWriteException {
     if (context.mounted) {
-      ScaffoldMessenger.maybeOf(context)
-        ?..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text(AppStrings.writeFailed),
-            duration: Duration(seconds: 4),
-          ),
-        );
+      _feedback(ScaffoldMessenger.maybeOf(context), AppStrings.writeFailed);
     }
     return false;
   }
   if (!saved) {
-    if (context.mounted) {
-      ScaffoldMessenger.maybeOf(context)
-        ?..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(content: Text('这条安排已经不在清单里了，改动没有保存')),
-        );
-    }
+    _feedback(
+      context.mounted ? ScaffoldMessenger.maybeOf(context) : null,
+      '这条安排已经不在清单里了，改动没有保存',
+    );
     return false;
   }
 
-  // 旧值是撤销的依据：类型也算在内，否则「把考试改成任务」撤销不回来。
-  final ArrangementType previousType =
-      current.arrangementType ?? _typeOf(result.kind);
-
-  final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
-  if (messenger == null) {
-    return true;
-  }
-  messenger.hideCurrentSnackBar();
-  messenger.showSnackBar(
-    SnackBar(
-      content: Text('已保存「${result.title}」到本机'),
-      duration: const Duration(seconds: 4),
-      // 带 action 的 SnackBar 默认 persist = true，不写这行会一直挂着。
-      persist: false,
-      action: SnackBarAction(
-        label: '撤销',
-        onPressed: () => ArrangementStore.instance.updateArrangement(
-          current.id,
-          type: previousType,
-          title: current.arrangementTitle ?? '',
-          dueAt: current.dueAt,
-          dueHasTime: current.dueHasTime,
-          durationMinutes: current.durationMinutes,
-          note: current.note,
-        ),
-      ),
-    ),
+  // 同上：写入已完成，页面关了也照常保存，只跳过提示。
+  final ScaffoldMessengerState? messenger =
+      context.mounted ? ScaffoldMessenger.maybeOf(context) : null;
+  final _UndoRunner undo = _UndoRunner(
+    messenger: messenger,
+    // 用编辑前整条快照撤销，而不是「再改一次字段」：类型、时间、来源、
+    // 完成态、旧备注一次回到原样，也不会重复创建记录。
+    write: () => ArrangementStore.instance.restoreEditSnapshot(current),
+    successText: '已撤销，改动已恢复',
+    missingText: '这条安排已经不在了，撤销没有生效',
+  );
+  _feedback(
+    messenger,
+    '已保存「${result.title}」到本机',
+    actionLabel: '撤销',
+    onAction: undo.call,
   );
   return true;
 }
@@ -349,8 +408,9 @@ ArrangementType _typeOf(QuickAddKind kind) {
   }
 }
 
-void _addTask(String id, QuickAddResult result) {
-  DemoTaskStore.instance.add(
+/// 返回最终落库的那条任务（可能为 null = 被门禁拒绝、一个字都没写）。
+Future<TaskItem?> _addTask(String id, QuickAddResult result) {
+  return DemoTaskStore.instance.add(
     TaskItem(
       id: id,
       title: result.title,
@@ -374,11 +434,11 @@ void _addTask(String id, QuickAddResult result) {
 /// 为什么不再造一个 `CalendarEvent` 再转存：中间那一层会把「几点开始」
 /// 拆成字符串再拼回来，拼错一个分号块就整体平移。三类走同一条写入路径，
 /// 谁也不会漏掉某个字段。
-void _addCalendarEvent(String id, QuickAddResult result) {
+Future<Arrangement> _addCalendarEvent(String id, QuickAddResult result) {
   final DateTime day = result.dueAt ?? AppClock.now();
   final bool hasTime = result.dueAt != null && result.dueHasTime;
 
-  ArrangementStore.instance.createArrangement(
+  return ArrangementStore.instance.createArrangement(
     id: 'quick-$id',
     type: result.kind == QuickAddKind.exam
         ? ArrangementType.exam

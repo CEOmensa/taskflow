@@ -80,8 +80,21 @@ class AiDraft {
   bool get isHighConfidence =>
       type != null && confidence >= ArrangementClassifier.highConfidence;
 
-  /// 「置信度 92%」这种给用户看的百分比。
-  String get confidenceLabel => '${(confidence * 100).round()}%';
+  /// 给用户看的**规则命中档位**（项目二收口）。
+  ///
+  /// [confidence] 只是本地关键词规则的分值（`arrangement_classifier.dart`
+  /// 按命中条数算出来的），**不是模型概率**。以前把 `92%` 直接摆成「置信度」，
+  /// 会被读成「模型有 92% 把握」，属于误导；现在改成档位，不显示精确百分比。
+  /// 自动 / 先确认的门槛判断仍用原始 [confidence]，识别结果与用户人工选择权不变。
+  String get ruleMatchLabel {
+    if (confidence >= ArrangementClassifier.highConfidence) {
+      return '命中较多';
+    }
+    if (confidence >= 0.5) {
+      return '命中较少';
+    }
+    return '几乎没命中';
+  }
 
   /// 是否识别出了类型（false = 低置信度，要用户自己选）。
   bool get hasType => type != null;
