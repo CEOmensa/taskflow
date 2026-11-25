@@ -20,6 +20,14 @@ export 'write_failure.dart';
 /// - [missing]：记录已删除或不存在，不复活、不新建。
 enum UndoResult { done, conflict, missing }
 
+/// 编辑保存的结果（V2.9.9）。
+///
+/// - [saved]：面板打开时的基线与写入前的最新状态一致，已经落库；
+/// - [conflict]：编辑期间有别的入口改过这条记录，**一个字节都没写**，
+///   用户的面板内容也不会被当成新值覆盖进去；
+/// - [missing]：记录已删除或不是 active，不新建、不复活。
+enum EditSaveResult { saved, conflict, missing }
+
 /// **全应用唯一的可写数据源**（V2.7，决策 56 / 用户 B1 指令第 2 条）。
 ///
 /// ## 为什么要有它
@@ -665,20 +673,85 @@ class ArrangementStore extends ChangeNotifier {
     bool dueHasTime = true,
     int? durationMinutes,
     String? note,
+  }) async {
+    // 没有基线的旧入口保持原语义：只改表单字段，不做冲突判断。
+    final EditSaveResult result = await _updateArrangementFields(
+      id,
+      type: type,
+      title: title,
+      dueAt: dueAt,
+      dueHasTime: dueHasTime,
+      durationMinutes: durationMinutes,
+      note: note,
+    );
+    return result == EditSaveResult.saved;
+  }
+
+  /// 带「打开编辑面板那一刻快照」的保存（V2.9.9）。
+  ///
+  /// 冲突判断和写在同一个 [_run] stage 里：读到的永远是队列里最新已提交
+  /// 的记录。只要面板打开期间有别的操作改过这条记录（完成态、消息状态、
+  /// 时间、名称……任意一个字段），就拒绝保存并返回 [EditSaveResult.conflict]，
+  /// 不允许拿旧表单把较新的业务状态静默覆盖回去。
+  ///
+  /// 保存成功时，[before] 与写前状态逐字段一致，因此撤销可以继续用
+  /// `before / saved` 这对基线，在 [undoEdit] 里安全地整条恢复。
+  Future<EditSaveResult> saveArrangementEdit(
+    String id, {
+    required Arrangement expected,
+    required ArrangementType type,
+    required String title,
+    DateTime? dueAt,
+    bool dueHasTime = true,
+    int? durationMinutes,
+    String? note,
+  }) {
+    return _updateArrangementFields(
+      id,
+      expected: expected,
+      type: type,
+      title: title,
+      dueAt: dueAt,
+      dueHasTime: dueHasTime,
+      durationMinutes: durationMinutes,
+      note: note,
+    );
+  }
+
+  Future<EditSaveResult> _updateArrangementFields(
+    String id, {
+    Arrangement? expected,
+    required ArrangementType type,
+    required String title,
+    DateTime? dueAt,
+    bool dueHasTime = true,
+    int? durationMinutes,
+    String? note,
   }) {
     _ensureSeeded();
     final int found = _indexOf(id);
     if (found < 0 || !_items![found].isActive) {
-      return Future<bool>.value(false);
+      return Future<EditSaveResult>.value(EditSaveResult.missing);
     }
-    return _run<bool>(
+    return _run<EditSaveResult>(
       id: id,
       stage: () {
         final List<Arrangement> next = _copyItems();
         final int index = _indexOfIn(next, id);
         if (index < 0 || !next[index].isActive) {
-          return _Staged<bool>(next: next, result: false);
+          return _Staged<EditSaveResult>(
+            next: next,
+            result: EditSaveResult.missing,
+          );
         }
+        if (expected != null && !_sameStateForUndo(next[index], expected)) {
+          return _Staged<EditSaveResult>(
+            next: next,
+            result: EditSaveResult.conflict,
+          );
+        }
+        // 从最新记录出发改字段，而不是从面板带来的旧副本出发：
+        // 表单没有的字段（完成态 / 消息状态 / 来源等）永远用写前的最新值。
         final Arrangement updated = next[index].copyWith(
           arrangementType: type,
           arrangementTitle: title,
@@ -690,9 +763,9 @@ class ArrangementStore extends ChangeNotifier {
           note: note ?? '',
         );
         next[index] = updated;
-        return _Staged<bool>(
+        return _Staged<EditSaveResult>(
           next: next,
-          result: true,
+          result: EditSaveResult.saved,
           commit: _commitSave(updated, 'updated'),
         );
       },
@@ -957,20 +1030,54 @@ class ArrangementStore extends ChangeNotifier {
   }
 
   /// 编辑一条安排（清单详情页保存）。
-  Future<bool> updateTask(TaskItem task) {
+  Future<bool> updateTask(TaskItem task) async {
+    final EditSaveResult result = await _updateTaskFields(task);
+    return result == EditSaveResult.saved;
+  }
+
+  /// 带「打开编辑面板那一刻快照」的任务保存（V2.9.9）。
+  ///
+  /// 与 [saveArrangementEdit] 同一套语义：在串行写入边界比对基线，
+  /// 面板打开期间的其它改动一律让保存返回 [EditSaveResult.conflict]，
+  /// 不写库、不提示成功、也不给撤销。
+  Future<EditSaveResult> saveTaskEdit({
+    required TaskItem task,
+    required Arrangement expected,
+  }) {
+    return _updateTaskFields(task, expected: expected);
+  }
+
+  Future<EditSaveResult> _updateTaskFields(
+    TaskItem task, {
+    Arrangement? expected,
+  }) {
     _ensureSeeded();
     if (_indexOf(task.id) < 0) {
-      return Future<bool>.value(false);
+      return Future<EditSaveResult>.value(EditSaveResult.missing);
     }
-    return _run<bool>(
+    return _run<EditSaveResult>(
       id: task.id,
       stage: () {
         final List<Arrangement> next = _copyItems();
         final int index = _indexOfIn(next, task.id);
-        if (index < 0) {
-          return _Staged<bool>(next: next, result: false);
+        if (index < 0 || !next[index].isActive) {
+          return _Staged<EditSaveResult>(
+            next: next,
+            result: EditSaveResult.missing,
+          );
         }
-        final Arrangement updated = next[index].copyWith(
+        if (expected != null && !_sameStateForUndo(next[index], expected)) {
+          return _Staged<EditSaveResult>(
+            next: next,
+            result: EditSaveResult.conflict,
+          );
+        }
+        final Arrangement base = next[index];
+        // 带基线的编辑入口：面板没有的字段一律取写前最新值，不从打开面板
+        // 时的 TaskItem 抄——这是冲突检查之外的第二道保险。没有基线的旧
+        // 入口保持原语义，仍按调用方传入的 TaskItem 写（兼容既有调用）。
+        final bool checkedEdit = expected != null;
+        final Arrangement updated = base.copyWith(
           arrangementTitle: task.title,
           dueAt: task.dueAt,
           clearDueAt: task.dueAt == null,
@@ -979,16 +1086,18 @@ class ArrangementStore extends ChangeNotifier {
           clearStartAt: task.startAt == null,
           durationMinutes: task.durationMinutes,
           clearDuration: task.durationMinutes == null,
-          isCompleted: task.isCompleted,
+          isCompleted: checkedEdit ? base.isCompleted : task.isCompleted,
           note: task.note,
-          origin: task.origin,
-          legacyPriority: task.priority,
-          legacyCategory: task.category,
+          origin: checkedEdit ? base.origin : task.origin,
+          legacyPriority:
+              checkedEdit ? base.legacyPriority : task.priority,
+          legacyCategory:
+              checkedEdit ? base.legacyCategory : task.category,
         );
         next[index] = updated;
-        return _Staged<bool>(
+        return _Staged<EditSaveResult>(
           next: next,
-          result: true,
+          result: EditSaveResult.saved,
           commit: _commitSave(updated, 'updated'),
         );
       },

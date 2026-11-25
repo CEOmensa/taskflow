@@ -263,8 +263,18 @@ Future<bool> openQuickAdd(
 Future<bool> openEditTask(BuildContext context, TaskItem task) async {
   // 回数据源取最新值：调用方手里的可能是详情页打开那一刻的副本。
   final TaskItem current = DemoTaskStore.instance.byId(task.id) ?? task;
-  // 撤销要恢复整条记录：来源、完成态、优先级这些表单里没有的字段也在内。
-  final Arrangement? snapshot = ArrangementStore.instance.byId(current.id);
+  // V2.9.9：**基线必须在打开面板时取到**。面板开着时别的入口可能完成、
+  // 回收消息、改时间；没有这条基线，保存和撤销都无从判断冲突。
+  // 它不是「撤销时无条件写回的旧状态」，而是"编辑开始时记录是什么样"的
+  // 比对依据，撤销能否写回还要看保存后的乐观锁。
+  final Arrangement? baseline = ArrangementStore.instance.byId(current.id);
+  if (baseline == null || !baseline.isActive) {
+    _feedback(
+      context.mounted ? ScaffoldMessenger.maybeOf(context) : null,
+      AppStrings.arrangementGone,
+    );
+    return false;
+  }
 
   final QuickAddResult? result = await QuickAddSheet.show(
     context,
@@ -300,20 +310,26 @@ Future<bool> openEditTask(BuildContext context, TaskItem task) async {
     origin: current.origin,
   );
 
-  final bool savedTask;
+  final EditSaveResult outcome;
   try {
-    savedTask = await DemoTaskStore.instance.update(updated);
+    outcome = await ArrangementStore.instance.saveTaskEdit(
+      task: updated,
+      expected: baseline,
+    );
   } on LocalWriteException {
     if (context.mounted) {
       _feedback(ScaffoldMessenger.maybeOf(context), AppStrings.writeFailed);
     }
     return false;
   }
-  if (!savedTask) {
-    // 面板停留期间这条任务被别处删掉了：不静默失败，也不假装保存成功。
+  if (outcome != EditSaveResult.saved) {
+    // 冲突：面板打开期间已有别的写入，本次一个字节都没落库，也不给撤销；
+    // missing：记录被删掉了。两种都不能说「已保存」。
     _feedback(
       context.mounted ? ScaffoldMessenger.maybeOf(context) : null,
-      '这条任务已经不在列表里了，改动没有保存',
+      outcome == EditSaveResult.conflict
+          ? AppStrings.editDuringConflict
+          : AppStrings.arrangementGone,
     );
     return false;
   }
@@ -329,14 +345,14 @@ Future<bool> openEditTask(BuildContext context, TaskItem task) async {
       context.mounted ? ScaffoldMessenger.maybeOf(context) : null;
   final _UndoRunner undo = _UndoRunner(
     messenger: messenger,
-    // 有编辑前快照 + 保存后基线才允许撤销；基线缺失说明记录已不在，
-    // 交给 store 判 missing，不复活不新建。
+    // 只有保存成功才给撤销。before 是打开面板时的基线，saved 是刚落库的
+    // 状态；期间的任何其它写入都会让保存阶段直接冲突，走不到这里。
     write: () async {
-      if (snapshot == null || saved == null) {
+      if (saved == null) {
         return UndoResult.missing;
       }
       return ArrangementStore.instance.undoEdit(
-        before: snapshot,
+        before: baseline,
         saved: saved,
       );
     },
@@ -370,7 +386,7 @@ Future<bool> openEditArrangement(
   if (current == null || !current.isActive) {
     _feedback(
       context.mounted ? ScaffoldMessenger.maybeOf(context) : null,
-      '这条安排已经不在清单里了，改动没有保存',
+      AppStrings.arrangementGone,
     );
     return false;
   }
@@ -384,10 +400,13 @@ Future<bool> openEditArrangement(
     return false;
   }
 
-  final bool saved;
+  final EditSaveResult outcome;
   try {
-    saved = await ArrangementStore.instance.updateArrangement(
+    // current 是打开面板那一刻的快照，作为保存的比对基线；
+    // 不是撤销时可以无条件写回的旧状态。
+    outcome = await ArrangementStore.instance.saveArrangementEdit(
       current.id,
+      expected: current,
       type: _typeOf(result.kind),
       title: result.title,
       dueAt: result.dueAt,
@@ -401,10 +420,13 @@ Future<bool> openEditArrangement(
     }
     return false;
   }
-  if (!saved) {
+  if (outcome != EditSaveResult.saved) {
+    // 面板打开期间的其它写入让这次保存被拒绝：明确提示，不落库、不给撤销。
     _feedback(
       context.mounted ? ScaffoldMessenger.maybeOf(context) : null,
-      '这条安排已经不在清单里了，改动没有保存',
+      outcome == EditSaveResult.conflict
+          ? AppStrings.editDuringConflict
+          : AppStrings.arrangementGone,
     );
     return false;
   }
@@ -417,8 +439,8 @@ Future<bool> openEditArrangement(
       context.mounted ? ScaffoldMessenger.maybeOf(context) : null;
   final _UndoRunner undo = _UndoRunner(
     messenger: messenger,
-    // 编辑前快照 + 保存后基线一起交给 store：它在同一事务边界内比对
-    // 当前状态，有任何后续改动就拒绝撤销，绝不覆盖用户之后做的事。
+    // 打开面板时的快照 + 保存后的基线一起交给 store：它在同一事务边界内
+    // 比对当前状态，有任何后续改动就拒绝撤销，绝不覆盖用户之后做的事。
     write: () async {
       if (savedSnapshot == null) {
         return UndoResult.missing;

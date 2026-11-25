@@ -43,4 +43,13 @@ class AppStrings {
       '本地保存失败，这次改动没有生效。请重试；若反复失败，请到「我的 → 数据管理」检查数据库状态';
 
   static const String formRequired = '请先填写必填内容';
+
+  /// 编辑面板打开期间，记录被别的入口改过（V2.9.9）。
+  ///
+  /// 必须说清两件事：**保存没生效**、**现有内容是最新的**。
+  /// 这样用户不会以为自己刚才输入的标题丢了，也不会再点一次撤销去碰它。
+  static const String editDuringConflict =
+      '这条安排在编辑期间已被其他入口修改，本次保存没有生效，内容保持最新';
+
+  static const String arrangementGone = '这条安排已经不在清单里了，改动没有保存';
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:taskflow/data/models/persistence_models.dart';
 import 'package:taskflow/data/repositories/repositories.dart';
 import 'package:taskflow/shared/models/arrangement.dart';
@@ -101,6 +103,26 @@ class FailingArrangementRepository implements ArrangementRepository {
 
   @override
   Future<void> dispose() async {}
+}
+
+/// 可把事务卡在闸门上的仓储，用来确定性地排布并发写入顺序。
+///
+/// 测试里先设 `gate = Completer()`，启动一笔写入但不 await；此时写入停在
+/// 事务入口、内存还没变。再启动另一笔写入，最后 `complete()` 放行——
+/// 两笔写按照入队顺序提交，不依赖 sleep 猜时序。
+class GatedArrangementRepository extends FailingArrangementRepository {
+  Completer<void>? gate;
+
+  @override
+  Future<T> runInTransaction<T>(
+    Future<T> Function(DataTransaction txn) action,
+  ) async {
+    final Completer<void>? pending = gate;
+    if (pending != null) {
+      await pending.future;
+    }
+    return super.runInTransaction<T>(action);
+  }
 }
 
 class _StagedTransaction implements DataTransaction {
