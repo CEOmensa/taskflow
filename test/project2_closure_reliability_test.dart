@@ -365,6 +365,65 @@ void main() {
           reason: '撤销不能复活或另建第二条');
     });
 
+    testWidgets('编辑后又标记完成再撤销：提示无法安全撤销，完成态与内容都不变',
+        (WidgetTester tester) async {
+      final GatedArrangementRepository repository =
+          GatedArrangementRepository();
+      await pumpApp(tester, repository);
+
+      final Arrangement created = await store.createArrangement(
+        type: ArrangementType.task,
+        title: '冲突前标题',
+        dueAt: DateTime(2026, 11, 26, 9),
+      );
+      final Arrangement before = store.byId(created.id)!;
+
+      await tester.pumpWidget(MaterialApp(
+        theme: AppTheme.light,
+        home: Scaffold(
+          body: Builder(
+            builder: (BuildContext context) => TextButton(
+              onPressed: () => openEditArrangement(context, before),
+              child: const Text('open-edit'),
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('open-edit'));
+      await tester.pumpAndSettle();
+
+      final Finder nameField = find
+          .descendant(
+            of: find.byType(QuickAddSheet),
+            matching: find.byType(TextField),
+          )
+          .first;
+      await tester.enterText(nameField, '编辑后标题');
+      await tester.pump();
+      final Finder saveButton = find.text('保存修改');
+      await tester.ensureVisible(saveButton);
+      await tester.pumpAndSettle();
+      await tester.tap(saveButton);
+      await settle(tester);
+      expect(store.byId(before.id)!.displayTitle, '编辑后标题');
+
+      // 提示条还在时，另一个业务操作改了完成态。
+      expect(await store.toggle(before.id), isTrue);
+      final Arrangement afterToggle = store.byId(before.id)!;
+
+      await tester.tap(undoAction());
+      await settle(tester);
+
+      expect(find.text('内容已发生变化，本次编辑无法安全撤销'), findsOneWidget);
+      expect(find.textContaining('已撤销'), findsNothing,
+          reason: '冲突绝不能提示撤销成功');
+      final Arrangement current = store.byId(before.id)!;
+      expect(current.isCompleted, isTrue, reason: '完成态不能被覆盖');
+      expect(current.displayTitle, afterToggle.displayTitle);
+      expect(current.dueAt, afterToggle.dueAt);
+    });
+
     testWidgets('编辑撤销写库失败：明确提示并留重试，改动保持可恢复',
         (WidgetTester tester) async {
       final GatedArrangementRepository repository =
@@ -618,8 +677,12 @@ void main() {
         note: '改过的备注',
       );
       expect(store.byId(before.id)!.arrangementType, ArrangementType.personal);
+      final Arrangement saved = store.byId(before.id)!;
 
-      expect(await store.restoreEditSnapshot(before), isTrue);
+      expect(
+        await store.undoEdit(before: before, saved: saved),
+        UndoResult.done,
+      );
       final Arrangement after = store.byId(before.id)!;
       expect(after.arrangementType, before.arrangementType);
       expect(after.displayTitle, before.displayTitle);
@@ -640,7 +703,7 @@ void main() {
       await store.removeArrangement(item.id);
       final int count = store.all.length;
 
-      expect(await store.restoreEditSnapshot(item), isFalse);
+      expect(await store.undoEdit(before: item, saved: item), UndoResult.missing);
       expect(store.all.length, count);
       expect(store.byId(item.id), isNull);
     });

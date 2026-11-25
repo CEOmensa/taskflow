@@ -42,25 +42,30 @@ void _feedback(
     );
 }
 
-/// 一次「撤销」动作的执行器（项目二收口）。
+/// 一次「撤销」动作的执行器（项目二收口，V2.9.8 加冲突分流）。
 ///
-/// 四条硬要求，新建撤销 / 任务编辑撤销 / 安排编辑撤销共用这一份实现：
+/// 五条硬要求，新建撤销 / 任务编辑撤销 / 安排编辑撤销共用这一份实现：
 /// 1. `await` 写入完成后才给成功反馈，落库前不说「已保存」；
 /// 2. 写入失败明确提示，并给「重试撤销」入口，绝不静默失败；
 /// 3. 重复点击只执行一次，不重复删除、不重复创建；
-/// 4. 只用 messenger 反馈，页面关闭后数据操作仍正确完成。
+/// 4. 只用 messenger 反馈，页面关闭后数据操作仍正确完成；
+/// 5. **冲突（后续改动已发生）只提示无法安全撤销，绝不说「已撤销」**。
 class _UndoRunner {
   _UndoRunner({
     required this.messenger,
     required this.write,
     required this.successText,
     required this.missingText,
+    required this.conflictText,
   });
 
   final ScaffoldMessengerState? messenger;
-  final Future<bool> Function() write;
+
+  /// 返回 [UndoResult]：新建撤销只会给 done / missing；编辑撤销另给 conflict。
+  final Future<UndoResult> Function() write;
   final String successText;
   final String missingText;
+  final String conflictText;
 
   bool _running = false;
 
@@ -76,8 +81,16 @@ class _UndoRunner {
 
   Future<void> _perform() async {
     try {
-      final bool ok = await write();
-      _feedback(messenger, ok ? successText : missingText);
+      final UndoResult result = await write();
+      switch (result) {
+        case UndoResult.done:
+          _feedback(messenger, successText);
+        case UndoResult.conflict:
+          // 一个字节都没写，不能说「已撤销」，也不给重试（重试仍会冲突）。
+          _feedback(messenger, conflictText);
+        case UndoResult.missing:
+          _feedback(messenger, missingText);
+      }
     } catch (_) {
       // 落库失败（LocalWriteException）以及仓储抛出的其它异常走同一条路：
       // 明确告诉用户没生效、原记录仍在，并留一次重试入口。
@@ -191,7 +204,7 @@ Future<bool> openQuickAdd(
   // 数据操作仍要正确完成，提示只在 UI 还活着时显示。
   final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
 
-  final Future<bool> Function() removeSaved;
+  final Future<UndoResult> Function() removeSaved;
   try {
     if (result.kind == QuickAddKind.task) {
       final TaskItem? saved = await _addTask(id, result);
@@ -202,11 +215,16 @@ Future<bool> openQuickAdd(
       }
       final String savedId = saved.id;
       removeSaved = () async =>
-          (await DemoTaskStore.instance.removeById(savedId)) >= 0;
+          (await DemoTaskStore.instance.removeById(savedId)) >= 0
+              ? UndoResult.done
+              : UndoResult.missing;
     } else {
       final Arrangement saved = await _addCalendarEvent(id, result);
       final String savedId = saved.id;
-      removeSaved = () => DemoCalendarStore.instance.removeOwnById(savedId);
+      removeSaved = () async =>
+          await DemoCalendarStore.instance.removeOwnById(savedId)
+              ? UndoResult.done
+              : UndoResult.missing;
     }
   } on LocalWriteException {
     // 落库失败：store 不会发布内存变更，这里也绝不给成功反馈。
@@ -219,6 +237,8 @@ Future<bool> openQuickAdd(
     write: removeSaved,
     successText: '已撤销，这次添加没有保留',
     missingText: '这条安排已经不在了，无需撤销',
+    // 新建撤销不会产生 conflict；统一传入，文案集中在这里。
+    conflictText: '内容已发生变化，本次撤销没有生效',
   );
   _feedback(
     messenger,
@@ -298,19 +318,31 @@ Future<bool> openEditTask(BuildContext context, TaskItem task) async {
     return false;
   }
 
+  // 乐观锁基线：这次编辑刚落库时的完整快照。同步读取，中间没有 await，
+  // 不会有其它写入插进来；之后用户再做完成 / 改时间 / 再编辑 / 消息回收，
+  // 当前记录就会与它不一致，撤销会被 store 在同一事务边界里拒绝。
+  final Arrangement? saved = ArrangementStore.instance.byId(current.id);
+
   // 面板关闭与落库是并发的：await 之后 context 可能已经失效。
   // 数据写入已经完成，绝不回滚；这里只决定是否还有地方显示提示。
   final ScaffoldMessengerState? messenger =
       context.mounted ? ScaffoldMessenger.maybeOf(context) : null;
   final _UndoRunner undo = _UndoRunner(
     messenger: messenger,
-    // 整条快照写回，类型 / 时间 / 来源 / 完成态一次还原；记录已不在时返回 false，
-    // 不会复活或另建一条。
-    write: () async => snapshot == null
-        ? false
-        : ArrangementStore.instance.restoreEditSnapshot(snapshot),
+    // 有编辑前快照 + 保存后基线才允许撤销；基线缺失说明记录已不在，
+    // 交给 store 判 missing，不复活不新建。
+    write: () async {
+      if (snapshot == null || saved == null) {
+        return UndoResult.missing;
+      }
+      return ArrangementStore.instance.undoEdit(
+        before: snapshot,
+        saved: saved,
+      );
+    },
     successText: '已撤销，改动已恢复',
     missingText: '这条任务已经不在了，撤销没有生效',
+    conflictText: '内容已发生变化，本次编辑无法安全撤销',
   );
   _feedback(
     messenger,
@@ -377,16 +409,28 @@ Future<bool> openEditArrangement(
     return false;
   }
 
+  // 乐观锁基线：保存刚落库时的记录（同步读，无 await 插入）。
+  final Arrangement? savedSnapshot = ArrangementStore.instance.byId(current.id);
+
   // 同上：写入已完成，页面关了也照常保存，只跳过提示。
   final ScaffoldMessengerState? messenger =
       context.mounted ? ScaffoldMessenger.maybeOf(context) : null;
   final _UndoRunner undo = _UndoRunner(
     messenger: messenger,
-    // 用编辑前整条快照撤销，而不是「再改一次字段」：类型、时间、来源、
-    // 完成态、旧备注一次回到原样，也不会重复创建记录。
-    write: () => ArrangementStore.instance.restoreEditSnapshot(current),
+    // 编辑前快照 + 保存后基线一起交给 store：它在同一事务边界内比对
+    // 当前状态，有任何后续改动就拒绝撤销，绝不覆盖用户之后做的事。
+    write: () async {
+      if (savedSnapshot == null) {
+        return UndoResult.missing;
+      }
+      return ArrangementStore.instance.undoEdit(
+        before: current,
+        saved: savedSnapshot,
+      );
+    },
     successText: '已撤销，改动已恢复',
     missingText: '这条安排已经不在了，撤销没有生效',
+    conflictText: '内容已发生变化，本次编辑无法安全撤销',
   );
   _feedback(
     messenger,

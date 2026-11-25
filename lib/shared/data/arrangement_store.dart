@@ -13,6 +13,13 @@ import 'write_failure.dart';
 
 export 'write_failure.dart';
 
+/// 撤销编辑的结果（V2.9.8）。
+///
+/// - [done]：基线未被后续改动覆盖，已安全恢复；
+/// - [conflict]：编辑保存之后又有别的改动，**没有写任何东西**，不能提示成功；
+/// - [missing]：记录已删除或不存在，不复活、不新建。
+enum UndoResult { done, conflict, missing }
+
 /// **全应用唯一的可写数据源**（V2.7，决策 56 / 用户 B1 指令第 2 条）。
 ///
 /// ## 为什么要有它
@@ -757,39 +764,88 @@ class ArrangementStore extends ChangeNotifier {
     );
   }
 
-  /// 撤销**编辑**：把编辑前的整条快照原样写回（项目二收口）。
+  /// 撤销一次**编辑**：只在该次编辑保存后的状态没有被后续操作改动时才恢复。
   ///
-  /// 与 [updateArrangement] 的区别：保存只改表单里那几个字段，撤销却必须把
-  /// 类型、时间、来源、完成态、旧备注一次性恢复。以前用「再改一次字段」
-  /// 的方式撤销，表单里没有的字段（消息来源、完成态等）会漏掉，而且
-  /// `dueAt == null` 时 `dueHasTime` 会被强行重置成 true。
+  /// ## 为什么要带 [saved] 基线（V2.9.8 验收修复）
   ///
-  /// 只在该 id **仍然存在且仍有效**时生效：记录已被删掉就返回 false，
-  /// 不复活、不另建一条，避免撤销造成重复记录。失败会抛
-  /// [LocalWriteException]，调用方必须提示而不是静默吞掉。
-  Future<bool> restoreEditSnapshot(Arrangement snapshot) {
+  /// 早期实现只拿「编辑前快照」整条写回。若用户在提示条还在时又标记完成、
+  /// 在日历改了时间、再次编辑、让关联消息进了回收站、或删掉了安排，
+  /// 点撤销就会把这些**后续改动一起覆盖**：完成态被悄悄改回、时间倒退、
+  /// 已删消息被重新挂回、已删安排被复活。这是数据丢失，不是界面小问题。
+  ///
+  /// 现在调用方必须传入 [saved]——「这次编辑刚保存成功时」的记录快照，
+  /// 作为乐观锁基线。判断与写入在同一个 [_run] stage 内完成（与所有其它
+  /// 写操作串行，读的是已提交的最新值），不先在页面判断再无保护地写：
+  ///
+  /// - 记录已不存在 / 不是 active → [UndoResult.missing]，不复活不新建；
+  /// - 当前记录与 [saved] **逐字段不一致** → [UndoResult.conflict]，
+  ///   一个字节都不写，调用方提示「内容已发生变化，本次编辑无法安全撤销」；
+  /// - 完全一致 → 把 [before] 整条写回，类型 / 时间 / 来源 / 完成态 / 备注
+  ///   一次还原，返回 [UndoResult.done]。
+  ///
+  /// 写库失败抛 [LocalWriteException]，内存与库都不出现半成功。
+  Future<UndoResult> undoEdit({
+    required Arrangement before,
+    required Arrangement saved,
+  }) {
     _ensureSeeded();
-    return _run<bool>(
-      id: snapshot.id,
+    return _run<UndoResult>(
+      id: before.id,
       stage: () {
         final List<Arrangement> next = _copyItems();
-        final int index = _indexOfIn(next, snapshot.id);
+        final int index = _indexOfIn(next, before.id);
         if (index < 0 || !next[index].isActive) {
-          return _Staged<bool>(next: next, result: false);
+          return _Staged<UndoResult>(next: next, result: UndoResult.missing);
         }
-        final Arrangement restored = snapshot.copyWith(
+        // 冲突检测与恢复写在同一 stage：读的是 _items 的最新已提交值，
+        // 排在队列前面的完成/改时间/再编辑/消息回收站/删除都已生效。
+        if (!_sameStateForUndo(next[index], saved)) {
+          return _Staged<UndoResult>(next: next, result: UndoResult.conflict);
+        }
+        final Arrangement restored = before.copyWith(
           arrangementState: ArrangementState.active,
           clearDeletedAt: true,
         );
         next[index] = restored;
-        return _Staged<bool>(
+        return _Staged<UndoResult>(
           next: next,
-          result: true,
+          result: UndoResult.done,
           commit: _commitSave(restored, 'edit_undone'),
         );
       },
     );
   }
+
+  /// 撤销基线的逐字段比对（V2.9.8）。
+  ///
+  /// 覆盖所有会表达「后续业务操作」的字段：完成态、截止时间 / 开始时刻 /
+  /// 时长、名称 / 类型 / 备注 / 地点、消息状态 / 原文 / 来源 / 回收时间、
+  /// 安排状态。任何一项被改过都算冲突——宁可拒绝一次撤销，也不能覆盖
+  /// 用户之后做的事。[id] 是主键，不参与比对（两边必然相等）。
+  static bool _sameStateForUndo(Arrangement a, Arrangement b) =>
+      a.id == b.id &&
+      a.messageId == b.messageId &&
+      a.originalText == b.originalText &&
+      a.messageSummary == b.messageSummary &&
+      a.origin == b.origin &&
+      a.receivedAt == b.receivedAt &&
+      a.messageState == b.messageState &&
+      a.arrangementType == b.arrangementType &&
+      a.arrangementTitle == b.arrangementTitle &&
+      a.dueAt == b.dueAt &&
+      a.dueHasTime == b.dueHasTime &&
+      a.startAt == b.startAt &&
+      a.durationMinutes == b.durationMinutes &&
+      a.isCompleted == b.isCompleted &&
+      a.arrangementState == b.arrangementState &&
+      a.deletedAt == b.deletedAt &&
+      a.note == b.note &&
+      a.location == b.location &&
+      a.isAiSuggested == b.isAiSuggested &&
+      a.legacyMessageStatus == b.legacyMessageStatus &&
+      a.legacyConvertedToTask == b.legacyConvertedToTask &&
+      a.legacyPriority == b.legacyPriority &&
+      a.legacyCategory == b.legacyCategory;
 
   // ---------------------------------------------------------------------------
   // 写：清单 / 日历（适配器入口）
