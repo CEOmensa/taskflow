@@ -269,6 +269,98 @@ void main() {
       isNotNull,
     );
   });
+
+  // ---------------------------------------------------------------------------
+  // 真实的 v2 → v3：老用户的回收站记录不能被猜成 7 天或 30 天
+  // ---------------------------------------------------------------------------
+  test('真实 v2 → v3：补 recycle_source，旧回收行标 legacy 且数据一条不少', () async {
+    final Directory dir = await Directory.systemTemp
+        .createTemp('taskflow_migrate_v3');
+    addTearDown(() async {
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    });
+    final String path = '${dir.path}/taskflow.db';
+
+    // 用当前代码建库、写两条数据，再退回 v2 的形状（与 v1→v2 用例同法，
+    // 不手抄 DDL）：一条正常安排、一条已经在回收站的历史消息。
+    final AppDatabase created = await AppDatabase.open(
+      password: '',
+      path: path,
+      factory: databaseFactoryFfi,
+    );
+    final SqliteDatabaseContext ctx = SqliteDatabaseContext(created.db);
+    final SqliteArrangementRepository repo = SqliteArrangementRepository(ctx);
+    await repo.save(Arrangement(
+      id: 'arr-active',
+      messageState: MessageState.processed,
+      arrangementState: ArrangementState.active,
+      arrangementType: ArrangementType.task,
+      arrangementTitle: '升级前就存在的安排',
+    ));
+    await repo.save(Arrangement(
+      id: 'msg-old-recycled',
+      messageId: 'msg-old-recycled',
+      messageState: MessageState.recycle,
+      arrangementState: ArrangementState.deleted,
+      arrangementType: ArrangementType.task,
+      arrangementTitle: '升级前就在回收站',
+      deletedAt: DateTime(2026, 11, 1, 9),
+    ));
+    await created.db.execute(
+      'DROP INDEX IF EXISTS ix_arrangements_recycle_source',
+    );
+    await created.db.execute(
+      'ALTER TABLE ${Tables.arrangements} DROP COLUMN recycle_source',
+    );
+    await created.db.execute('PRAGMA user_version = 2');
+    await created.close();
+    await File('$path.schema').writeAsString('2', flush: true);
+
+    // 自证：确实是 v2 库，且两行都还在。
+    final Database raw = await databaseFactoryFfi.openDatabase(path);
+    final int version =
+        (await raw.rawQuery('PRAGMA user_version')).first.values.first! as int;
+    final List<String> columns = (await raw
+            .rawQuery('PRAGMA table_info(${Tables.arrangements})'))
+        .map((Map<String, Object?> r) => r['name']! as String)
+        .toList();
+    await raw.close();
+    expect(version, 2);
+    expect(columns, isNot(contains('recycle_source')));
+
+    // 升级。
+    final AppDatabase upgraded = await AppDatabase.open(
+      password: '',
+      path: path,
+      factory: databaseFactoryFfi,
+    );
+    addTearDown(() => upgraded.close());
+    final SqliteArrangementRepository after = SqliteArrangementRepository(
+      SqliteDatabaseContext(upgraded.db),
+    );
+    final Arrangement? active = await after.findById('arr-active');
+    final Arrangement? recycled = await after.findById('msg-old-recycled');
+
+    expect(active, isNotNull, reason: '旧数据一条不少');
+    expect(active!.arrangementTitle, '升级前就存在的安排');
+    expect(active.recycleSource, isNull, reason: '不在回收站的记录不该被标来源');
+
+    expect(recycled, isNotNull);
+    expect(recycled!.arrangementTitle, '升级前就在回收站');
+    expect(recycled.deletedAt, DateTime(2026, 11, 1, 9));
+    expect(
+      recycled.recycleSource,
+      RecycleSource.legacy,
+      reason: '来源无从判断的历史项显式标 legacy，不猜 7 天也不猜 30 天',
+    );
+    expect(
+      recycled.autoPurgeEligible,
+      isFalse,
+      reason: '历史项不能进自动清理名单',
+    );
+  });
 }
 
 /// 一条"已经存在"的附件记录，用来验证升级不丢数据。

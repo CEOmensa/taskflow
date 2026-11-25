@@ -200,7 +200,7 @@ void main() {
     await tester.tap(find.widgetWithText(PrimaryButton, '删除'));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('已删除「高等数学第 3 章习题」'), findsOneWidget);
+    expect(find.textContaining('「高等数学第 3 章习题」已移入回收站'), findsOneWidget);
     expect(find.text('高等数学第 3 章习题'), findsNothing);
     expect(find.text(totalLabel()), findsOneWidget);
 

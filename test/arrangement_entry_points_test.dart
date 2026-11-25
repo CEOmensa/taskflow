@@ -149,7 +149,7 @@ void main() {
     }
   });
 
-  testWidgets('已删除安排的考试消息：不给「查看关联安排」，只说安排已删除',
+  testWidgets('清单删除消息派生的考试：原消息一起进回收站，已处理列表不再显示',
       (WidgetTester tester) async {
     final Arrangement? exam = await store.convert(
       'msg-006',
@@ -158,19 +158,31 @@ void main() {
       dueAt: DateTime(2026, 11, 16, 9),
     );
     expect(exam, isNotNull);
-    // 消息派生的安排是软删除：原消息还在已处理里，但不再给入口。
     await store.removeArrangementSnapshot(exam!.id);
 
+    // V2.11：安排与原消息成对进站，不再是「原消息留在已处理里标已删除」。
+    expect(store.byId('msg-006')!.messageState, MessageState.recycle);
+    expect(store.recycled.map((a) => a.messageId), contains('msg-006'));
+    expect(store.processedMessages.map((a) => a.messageId),
+        isNot(contains('msg-006')));
+
     await openProcessed(tester);
-    final Finder entry = find.text('会被删掉的考试安排');
+    expect(find.text('会被删掉的考试安排'), findsNothing);
+  });
+
+  testWidgets('历史「关联安排已删除」的消息：仍不给「查看关联安排」入口',
+      (WidgetTester tester) async {
+    // msg-003 是种子里 processed + deleted 的历史形态，V2.11 没有改写它。
+    await openProcessed(tester);
+    final Finder entry = find.textContaining('实验小组');
     if (entry.evaluate().isEmpty) {
       await tester.scrollUntilVisible(
-        entry,
+        entry.first,
         300,
         scrollable: pageScrollableOf(ProcessedMessagesPage),
       );
     }
-    await tester.tap(entry);
+    await tester.tap(entry.first);
     await settle(tester);
 
     expect(find.text('关联安排已删除'), findsWidgets);

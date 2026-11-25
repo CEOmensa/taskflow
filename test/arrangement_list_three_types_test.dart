@@ -395,11 +395,12 @@ void main() {
     await tester.tap(find.widgetWithText(PrimaryButton, '删除'));
     await tester.pumpAndSettle();
 
-    // 手动安排是真删（不进回收站），详情页随之退回清单。
-    expect(store.byId(exam.id), isNull);
+    // V2.11：手动安排也进回收站，详情页随之退回清单。
+    expect(store.byId(exam.id)!.isRecycled, isTrue);
+    expect(store.byId(exam.id)!.recycleSource, RecycleSource.checklist);
     expect(find.text('安排详情'), findsNothing);
     expect(find.text('待删的考试安排'), findsNothing);
-    expect(find.textContaining('已删除「待删的考试安排」'), findsOneWidget);
+    expect(find.textContaining('已移入回收站'), findsOneWidget);
 
     await tester.tap(find.text('撤销'));
     await settle(tester);
@@ -431,7 +432,7 @@ void main() {
 
     expect(find.text('删除这条安排？'), findsOneWidget);
     expect(
-      find.textContaining('将从清单移除'),
+      find.textContaining('移入回收站'),
       findsOneWidget,
       reason: '三类都在清单里，文案不能再说「任务列表」',
     );

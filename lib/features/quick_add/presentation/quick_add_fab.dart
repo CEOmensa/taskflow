@@ -244,8 +244,9 @@ Future<bool> openQuickAdd(
     } else {
       final Arrangement saved = await _addCalendarEvent(id, result);
       savedId = saved.id;
+      // 撤销「刚新建」= 当作从来没加过，不能留下一条回收站记录。
       removeSaved = () async =>
-          await DemoCalendarStore.instance.removeOwnById(savedId)
+          await DemoCalendarStore.instance.removeOwnById(savedId, toRecycle: false)
               ? UndoResult.done
               : UndoResult.missing;
     }

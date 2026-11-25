@@ -35,7 +35,9 @@ library;
 /// - v2：`attachments.orphaned_at`。见下面 [Tables.attachments] 的说明：
 ///   `ON DELETE SET NULL` 会把"安排被永久删除"变成"没有关联安排"，
 ///   与"传上来了还没挂上去"从数据上无法区分，必须再加一列留下痕迹。
-const int kSchemaVersion = 2;
+/// - v3：`arrangements.recycle_source`。清单侧删除保留 30 天、消息侧 7 天，
+///   必须记住这次是从哪一侧删的；旧数据标 `legacy` 且**不自动清理**。
+const int kSchemaVersion = 3;
 
 /// 表名常量。
 class Tables {
@@ -93,6 +95,9 @@ const List<String> kCreateTableStatements = <String>[
     is_completed INTEGER NOT NULL DEFAULT 0,
     arrangement_state TEXT NOT NULL,
     deleted_at TEXT,
+    -- V2.11：回收来源（checklist / message / legacy）。为 NULL 表示不在回收站，
+    -- 或更老的数据尚未标记；迁移脚本会把旧的回收行显式写成 legacy。
+    recycle_source TEXT,
     note TEXT NOT NULL DEFAULT '',
     location TEXT NOT NULL DEFAULT '',
     is_ai_suggested INTEGER NOT NULL DEFAULT 0,

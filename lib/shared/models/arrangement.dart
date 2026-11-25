@@ -40,6 +40,26 @@ enum ArrangementState {
   final String label;
 }
 
+/// 回收站里这条记录**是从哪一侧删掉的**（V2.11）。
+///
+/// 保留期限不同，所以必须记下来，不能靠 `messageId` 或 `arrangementState`
+/// 反推——那会把「消息页删了一条已有安排的消息」误判成「从清单删的安排」，
+/// 于是 7 天的东西留 30 天，或者反过来把清单项提前清掉。
+///
+/// - [checklist]：清单 / 详情 / 日历主动删除安排，安排与关联消息成对进站，30 天；
+/// - [message]：消息页单独删消息，安排继续有效，沿用原来的 7 天；
+/// - [legacy]：v2 库里已有的回收记录，来源无从判断。
+///   **既不猜 7 天也不猜 30 天，不参与自动清理**，只允许用户手动恢复 / 永久删除。
+enum RecycleSource {
+  checklist('清单删除'),
+  message('消息删除'),
+  legacy('历史记录');
+
+  const RecycleSource(this.label);
+
+  final String label;
+}
+
 /// **全应用唯一的安排实体**（V2.7，决策 56）。
 ///
 /// ## 为什么它看起来"字段很多"
@@ -89,6 +109,7 @@ class Arrangement {
     this.isCompleted = false,
     required this.arrangementState,
     this.deletedAt,
+    this.recycleSource,
     this.note = '',
     this.location = '',
     this.isAiSuggested = false,
@@ -159,6 +180,9 @@ class Arrangement {
   /// 进回收站的时间。不在回收站时为 null。
   final DateTime? deletedAt;
 
+  /// 回收来源。不在回收站时为 null；历史数据可能非空但值为 [RecycleSource.legacy]。
+  final RecycleSource? recycleSource;
+
   final String note;
   final String location;
   final bool isAiSuggested;
@@ -198,13 +222,26 @@ class Arrangement {
 
   bool get hasArrangement => arrangementState != ArrangementState.none;
 
+  /// 这条回收项 adopt 的保留天数。清单侧 30 天，消息侧沿用 7 天。
+  ///
+  /// 历史项（来源未知）给 7 天只是为了让调用方有个显示值，**它永远不会被
+  /// 自动清理**（见 [autoPurgeEligible]），界面也不该拿这个数字倒计时。
+  int get recycleRetentionDays =>
+      recycleSource == RecycleSource.checklist ? 30 : 7;
+
+  /// 是否允许自动过期清理。历史项一律 false：没有来源就不能推断期限。
+  bool get autoPurgeEligible =>
+      recycleSource == RecycleSource.checklist ||
+      recycleSource == RecycleSource.message;
+
   /// 回收站里还剩几天自动删除（不足 1 天按 1 天算，负数按 0）。
-  int remainingDays(DateTime now, {int retentionDays = 7}) {
+  int remainingDays(DateTime now, {int? retentionDays}) {
+    final int days = retentionDays ?? recycleRetentionDays;
     final DateTime? deleted = deletedAt;
     if (deleted == null) {
-      return retentionDays;
+      return days;
     }
-    final int left = retentionDays - now.difference(deleted).inDays;
+    final int left = days - now.difference(deleted).inDays;
     return left < 0 ? 0 : left;
   }
 
@@ -245,12 +282,19 @@ class Arrangement {
   }
 
   /// 是否已超过保留期（回收站自动清理用）。
-  bool isExpired(DateTime now, {int retentionDays = 7}) {
+  ///
+  /// 默认按这条记录自己的来源取期限；显式传 [retentionDays] 时仍先过
+  /// [autoPurgeEligible]——来源未知的历史项不接受任何自动清理。
+  bool isExpired(DateTime now, {int? retentionDays}) {
+    if (!autoPurgeEligible) {
+      return false;
+    }
     final DateTime? deleted = deletedAt;
     if (deleted == null) {
       return false;
     }
-    return now.difference(deleted).inDays >= retentionDays;
+    return now.difference(deleted).inDays >=
+        (retentionDays ?? recycleRetentionDays);
   }
 
   // ---------- 投影（只读） ----------
@@ -412,6 +456,7 @@ class Arrangement {
     bool? isCompleted,
     ArrangementState? arrangementState,
     DateTime? deletedAt,
+    RecycleSource? recycleSource,
     String? note,
     String? location,
     bool? isAiSuggested,
@@ -425,6 +470,7 @@ class Arrangement {
     bool clearStartAt = false,
     bool clearDuration = false,
     bool clearDeletedAt = false,
+    bool clearRecycleSource = false,
   }) {
     return Arrangement(
       id: id ?? this.id,
@@ -445,6 +491,8 @@ class Arrangement {
       arrangementState:
           clearArrangement ? ArrangementState.none : (arrangementState ?? this.arrangementState),
       deletedAt: (clearArrangement || clearDeletedAt) ? null : (deletedAt ?? this.deletedAt),
+      recycleSource:
+          (clearArrangement || clearRecycleSource) ? null : (recycleSource ?? this.recycleSource),
       note: note ?? this.note,
       location: location ?? this.location,
       isAiSuggested: isAiSuggested ?? this.isAiSuggested,

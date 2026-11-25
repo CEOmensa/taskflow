@@ -321,15 +321,21 @@ void main() {
         isFalse);
   });
 
-  test('手动创建的安排不能进回收站', () async {
+  test('消息页删除入口只收消息；手动安排走清单删除入口进回收站', () async {
     final TaskItem created = (await DemoTaskStore.instance.add(
       const TaskItem(id: 'task-b2-manual', title: '手动安排'),
     ))!;
 
+    // 消息页的「删除消息」与「从清单删安排」是两件事，不能混用。
     expect(await store.moveToRecycle(created.id), isFalse,
-        reason: '没有消息来源的安排进回收站没有意义');
+        reason: '手动安排没有消息来源，不能从消息页删');
     expect(store.recycled, isEmpty);
     expect(store.byId(created.id), isNotNull);
+
+    // V2.11：从清单删除时三类安排一视同仁。
+    expect(await store.recycleArrangementSnapshot(created.id), isNotNull);
+    expect(store.recycled, hasLength(1));
+    expect(store.recycled.single.recycleSource, RecycleSource.checklist);
   });
 
   test('「我的」页显示回收站真实条数', () async {

@@ -88,8 +88,15 @@ class DemoCalendarStore implements Listenable {
 
   /// 删除一条安排。
   ///
-  /// 日历事件没有自己的记录：删的就是中央 Store 里那条。返回是否真的删掉。
-  Future<bool> removeOwnById(String id) => _store.removeArrangement(id);
+  /// 日历事件没有自己的记录：删的就是中央 Store 里那条。
+  /// V2.11 起主动删除一律进回收站（与清单、详情同一套规则）；
+  /// 「撤销刚新建」这种等于「从来没加过」的路径显式传 `toRecycle: false`。
+  Future<bool> removeOwnById(String id, {bool toRecycle = true}) async {
+    if (toRecycle) {
+      return await _store.recycleArrangementSnapshot(id) != null;
+    }
+    return _store.removeArrangement(id);
+  }
 
   /// 把一条安排挪到当天第 [newStartMinutes] 分钟。
   ///

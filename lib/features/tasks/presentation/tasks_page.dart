@@ -399,12 +399,12 @@ class _TasksPageState extends State<TasksPage>
       context,
       title: '删除这条安排？',
       message: fromMessage
-          // 从消息转来的安排删掉后，原消息还在——这一点必须提前说，
-          // 否则用户会以为消息也没了，或者反过来以为安排还在。
-          ? '「${arrangement.displayTitle}」将从清单移除，原消息会保留并标注'
-              '「关联安排已删除」。'
-          : '「${arrangement.displayTitle}」将从清单移除。',
-      footnote: '删除后可在提示条上撤销；改动会写入本机加密数据库。',
+          // V2.11：关联消息不再「留在已处理里标注已删除」，而是成对进回收站。
+          // 这一点必须提前说清，否则用户会以为消息还在、或者以为会删掉别的东西。
+          ? '「${arrangement.displayTitle}」和它对应的原消息会一起移入回收站，'
+              '清单和消息列表都不再显示。'
+          : '「${arrangement.displayTitle}」会移入回收站，从清单消失。',
+      footnote: '回收站里保留 30 天，期间可原样恢复；也可在提示条上撤销。',
       confirmLabel: '删除',
       cancelLabel: '取消',
       dangerous: true,
@@ -413,11 +413,11 @@ class _TasksPageState extends State<TasksPage>
     return confirmed ?? false;
   }
 
-  /// 确认之后的真正删除：可撤销。
+  /// 确认之后的真正删除：进回收站，提示条上可撤销。
   ///
-  /// 用 [ArrangementStore.removeArrangementSnapshot] 而不是「先记 TaskItem
-  /// 再恢复」：考试与个人安排没有 `TaskItem` 形态，走那条路撤销回来会退化成
-  /// 任务型。快照里带着原样的类型、时间、来源和原文。
+  /// 用 [ArrangementStore.removeArrangementSnapshot]（内部统一走
+  /// `recycleArrangementSnapshot`）而不是「先记 TaskItem 再恢复」：
+  /// 快照里带着原样的类型、时间、来源、完成态和原文，撤销不会退化成任务型。
   Future<void> _dismiss(Arrangement arrangement) async {
     final ({Arrangement snapshot, int index})? removed;
     try {
@@ -443,7 +443,11 @@ class _TasksPageState extends State<TasksPage>
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
-        content: Text('已删除「${arrangement.displayTitle}」'),
+        content: Text(
+          arrangement.hasMessage
+              ? '「${arrangement.displayTitle}」与原消息已一起移入回收站'
+              : '「${arrangement.displayTitle}」已移入回收站',
+        ),
         // 3 秒：够看清、够点上「撤销」，又不至于挡着列表太久。
         duration: const Duration(seconds: 3),
         // ⚠️ 必须显式写 false：这个 Flutter 版本里 `SnackBar.persist`

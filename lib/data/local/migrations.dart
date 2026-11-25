@@ -33,6 +33,7 @@ typedef MigrationScript = Future<void> Function(DatabaseExecutor db);
 /// 以后每次改表，在这里补一条，并把 [kSchemaVersion] +1。
 const Map<int, MigrationScript> kMigrations = <int, MigrationScript>{
   2: _migrateToV2,
+  3: _migrateToV3,
 };
 
 /// v1 → v2：给附件表补 `orphaned_at`，让清理器能区分两种"没有关联安排"。
@@ -67,6 +68,38 @@ Future<void> _migrateToV2(DatabaseExecutor db) async {
   await db.execute(
     'CREATE INDEX IF NOT EXISTS ix_attachments_orphaned '
     'ON ${Tables.attachments} (orphaned_at)',
+  );
+}
+
+/// v2 → v3：给安排表补 `recycle_source`，让 30 天 / 7 天两套期限有据可依。
+///
+/// ## 旧数据怎么办
+///
+/// v2 里已经进回收站的行**没有来源信息**。这里明确写成 `legacy`，而不是
+/// 看 `messageId` / `arrangementState` 去猜：猜错方向要么把清单项提前清掉
+/// （连带附件一起没了），要么把该 7 天清的留成 30 天。历史项不参与自动
+/// 清理，用户仍可在回收站里手动恢复或永久删除。
+///
+/// 可重复执行：先查列是否存在；回填只影响空值，重跑不会覆盖已写入的来源。
+Future<void> _migrateToV3(DatabaseExecutor db) async {
+  final List<Map<String, Object?>> columns = await db.rawQuery(
+    'PRAGMA table_info(${Tables.arrangements})',
+  );
+  final bool hasColumn = columns.any(
+    (Map<String, Object?> row) => row['name'] == 'recycle_source',
+  );
+  if (!hasColumn) {
+    await db.execute(
+      'ALTER TABLE ${Tables.arrangements} ADD COLUMN recycle_source TEXT',
+    );
+  }
+  await db.execute(
+    "UPDATE ${Tables.arrangements} SET recycle_source = 'legacy' "
+    "WHERE message_state = 'recycle' AND recycle_source IS NULL",
+  );
+  await db.execute(
+    'CREATE INDEX IF NOT EXISTS ix_arrangements_recycle_source '
+    'ON ${Tables.arrangements} (recycle_source)',
   );
 }
 

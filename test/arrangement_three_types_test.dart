@@ -150,8 +150,11 @@ void main() {
       final ({Arrangement snapshot, int index})? removed =
           await store.removeArrangementSnapshot(created.id);
       expect(removed, isNotNull, reason: '${type.label} 必须能删');
-      expect(store.byId(created.id), isNull,
-          reason: '手动安排是真删，不是软删除');
+      final Arrangement recycled = store.byId(created.id)!;
+      expect(recycled.isActive, isFalse, reason: '从清单消失');
+      expect(recycled.isRecycled, isTrue,
+          reason: 'V2.11 起手动安排也进回收站，不再物理删除');
+      expect(recycled.recycleSource, RecycleSource.checklist);
 
       expect(
         await store.restoreRemoved(removed!.snapshot, index: removed.index),
@@ -167,7 +170,7 @@ void main() {
     }
   });
 
-  test('消息派生的安排删除后：原消息留着「关联安排已删除」，撤销后复活', () async {
+  test('消息派生的安排删除后：原消息一起进回收站，撤销后成对复活', () async {
     final Arrangement message = store.pendingMessages.first;
     final Arrangement? converted = await store.convert(
       message.messageId!,
@@ -183,11 +186,13 @@ void main() {
 
     final Arrangement afterRemove = store.byId(converted.id)!;
     expect(afterRemove.arrangementState, ArrangementState.deleted,
-        reason: '有消息来源的安排只能软删除，原消息还要显示它');
+        reason: '安排失效，从清单消失');
+    expect(afterRemove.messageState, MessageState.recycle,
+        reason: 'V2.11 原消息与安排一起进回收站');
     expect(
-      store.processedMessages.map((a) => a.messageId),
+      store.recycled.map((a) => a.messageId),
       contains(message.messageId),
-      reason: '原消息仍留在已处理列表',
+      reason: '回收站只有一条关联记录',
     );
 
     expect(await store.restoreRemoved(removed!.snapshot, index: removed.index),

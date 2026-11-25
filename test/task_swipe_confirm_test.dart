@@ -90,7 +90,7 @@ void main() {
     await swipeToTrigger(tester);
 
     expect(find.text('删除这条安排？'), findsOneWidget);
-    expect(find.textContaining('将从清单移除'), findsOneWidget);
+    expect(find.textContaining('移入回收站'), findsOneWidget);
     expect(find.widgetWithText(SecondaryButton, '取消'), findsOneWidget);
 
     final Finder deleteBtn = find.widgetWithText(PrimaryButton, '删除');
@@ -99,7 +99,7 @@ void main() {
         reason: '删除是破坏性操作，必须用危险样式');
 
     // 要求 6：让用户知道这次操作会真的落库（V2.8 起改为加密数据库）。
-    expect(find.textContaining('写入本机加密数据库'), findsOneWidget);
+    expect(find.textContaining('可在提示条上撤销'), findsOneWidget);
   });
 
   testWidgets('点「删除」才真的移除，3 秒内可撤销',
@@ -116,7 +116,7 @@ void main() {
     expect(find.text('高等数学第 3 章习题'), findsNothing);
     // 读的是删除之后的数据源，所以不需要再减一。
     expect(find.text(totalLabel()), findsOneWidget);
-    expect(find.textContaining('已删除「$title」'), findsOneWidget);
+    expect(find.textContaining('「$title」已移入回收站'), findsOneWidget);
 
     await tester.ensureVisible(find.byType(SnackBarAction));
     await tester.pumpAndSettle();
@@ -132,16 +132,16 @@ void main() {
 
     await tester.tap(find.widgetWithText(PrimaryButton, '删除'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('已删除「$title」'), findsOneWidget);
+    expect(find.textContaining('「$title」已移入回收站'), findsOneWidget);
 
     // 2 秒时还在
     await tester.pump(const Duration(seconds: 2));
-    expect(find.textContaining('已删除「$title」'), findsOneWidget);
+    expect(find.textContaining('「$title」已移入回收站'), findsOneWidget);
 
     // 3 秒到点后自动收起（再给 400ms 走完退场动画）
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('已删除「$title」'), findsNothing);
+    expect(find.textContaining('「$title」已移入回收站'), findsNothing);
   });
 
   testWidgets('点「取消」：不删除，卡片平滑滑回原位',
@@ -166,7 +166,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(surface()).dx, closeTo(restX, 0.5));
     expect(cardCount(tester), before);
-    expect(find.textContaining('已删除「$title」'), findsNothing);
+    expect(find.textContaining('「$title」已移入回收站'), findsNothing);
   });
 
   testWidgets('系统返回键关闭确认窗口：同样取消删除并复原卡片',

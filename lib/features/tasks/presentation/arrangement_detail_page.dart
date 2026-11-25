@@ -88,7 +88,11 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
     final bool? confirmed = await AppFeedback.confirmDelete(
       context,
       title: '安排',
-      message: '「${arrangement.displayTitle}」将从清单移除，可在提示条上撤销。',
+      message: arrangement.hasMessage
+          ? '「${arrangement.displayTitle}」和它对应的原消息会一起移入回收站，'
+              '保留 30 天，期间可原样恢复。'
+          : '「${arrangement.displayTitle}」会移入回收站，保留 30 天，'
+              '期间可原样恢复。',
     );
     if (confirmed != true || !mounted) {
       return;
@@ -116,7 +120,9 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: Text('已删除「${arrangement.displayTitle}」'),
+          content: Text(arrangement.hasMessage
+              ? '「${arrangement.displayTitle}」与原消息已一起移入回收站'
+              : '「${arrangement.displayTitle}」已移入回收站'),
           duration: const Duration(seconds: 4),
           // 带 action 的 SnackBar 默认 persist = true，不写这行会一直挂着。
           persist: false,

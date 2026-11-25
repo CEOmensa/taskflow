@@ -295,3 +295,48 @@ features/tasks/
 | 主题用 `ThemeExtension` | 让深色模式与主题设置成为真功能 | 组件必须统一用 `context.palette`，不能硬编码颜色 |
 | 只装 commandline-tools + emulator | 无需 Android Studio 即可构建与模拟器验证 | 真机验证仍需手工完成，已如实记录 |
 | Release 用 debug 签名 | 保证"能直接安装" | 上架前必须换正式签名 |
+
+---
+
+## 十一、V2.11 删除与回收站的数据流
+
+### 11.1 一条记录同时承载两侧状态
+
+`Arrangement` 一张表同时是「消息」和「安排」，靠 `messageId` 是否为空区分消息侧。
+消息转来的安排与它的原消息**共用同一行**（主键就是 `messageId`），所以：
+
+- 从清单删除时一次写入同时改 `arrangementState = deleted` 与
+  `messageState = recycle`，两侧必然一起成功或一起失败；
+- 回收站按 `deletedAt` 排序天然只有一条，不会出现「安排一条 + 消息一条」；
+- 恢复时整条复用、永久删除时整行删除，都不会新建第二条。
+
+手动安排（`messageId == null`）也走同一套删除入口；它不会出现在任何消息查询里
+（消息域一律按 `messageId != null` 过滤），但会进回收站。
+
+### 11.2 四个入口的边界
+
+| 入口 | 调用 | 结果 |
+|---|---|---|
+| 清单卡片左滑 / 详情删除 / 日历主动删除 | `recycleArrangementSnapshot` | 整行进回收站，30 天 |
+| 提示条「撤销」 | `undoRecycledArrangement` | 用删除前快照整条回库 |
+| 回收站「恢复」 | `restoreRecycledArrangement` | 从当前记录原样恢复，不开表单 |
+| 消息页「删除消息」 | `moveToRecycle` | 只改消息侧，安排继续 active，7 天；两条轴不混 |
+
+新建后立刻撤销（`quick_add_fab`）显式传 `toRecycle: false`：那等于「从来没加过」，
+不能在回收站里留下一条。
+
+### 11.3 期限与迁移
+
+`recycle_source` 列（schema v3）记这次从哪一侧删的：`checklist` 30 天、
+`message` 7 天。v2 库里已经进回收站的行在迁移时显式标 `legacy`：
+**不猜期限、不进自动清理名单**，只由用户在回收站里手动处理。
+`ArrangementStore.purgeExpired` 按每条记录自己的来源分流：清单项整行删除，
+消息项沿用「删消息、保留安排」的旧规则。
+
+### 11.4 附件
+
+回收期间不调用任何附件删除 API——记录还在，图片必须能读。
+永久删除走 `deleteArrangement` 的事务痕迹 `orphaned_at`，启动时
+`AttachmentService.reconcileOrphans` 只回收失去归属的记录与密文。
+它按 `attachments.id` 定位文件，不碰其他安排的附件；`importImage` 从不删
+`sourcePath`，因此相册原图不会被动到。

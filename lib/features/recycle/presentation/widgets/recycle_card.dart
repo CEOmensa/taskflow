@@ -43,11 +43,20 @@ class RecycleCard extends StatelessWidget {
     final ArrangementType? type = arrangement.arrangementType;
     final DateTime? deletedAt = arrangement.deletedAt;
     // 已经过期但还没被清理掉的那一瞬间，显示「还剩 0 天」比显示负数好。
+    final bool fromChecklist =
+        arrangement.recycleSource == RecycleSource.checklist;
+    final bool legacy = arrangement.recycleSource == RecycleSource.legacy ||
+        arrangement.recycleSource == null;
     final int days = arrangement.remainingDays(now);
-    final String source = arrangement.origin?.compactLabel ?? '来源未知';
+    // 手动安排没有消息来源，不写「来源未知」——那会让人以为数据丢了。
+    final String source = arrangement.hasMessage
+        ? (arrangement.origin?.compactLabel ?? '来源未知')
+        : '手动创建';
     // 辅助行里类型是可选项，所以用列表拼，别留下「 · 删除」这种残句。
     final String meta = <String>[
       if (type != null) _typeLabel(type),
+      if (fromChecklist) '清单删除',
+      if (legacy) '历史记录',
       deletedAt == null
           ? '删除时间未知'
           : '${AppDateUtils.shortDayLabel(deletedAt)} 删除',
@@ -110,13 +119,17 @@ class RecycleCard extends StatelessWidget {
                         const SizedBox(width: AppSpacing.xs + 2),
                         // 右侧不参与省略：剩余天数是这张卡片上最该看清的信息。
                         Text(
-                          '还剩 $days 天',
+                          legacy ? '不自动清理' : '还剩 $days 天',
                           maxLines: 1,
                           style: AppTypography.caption(context).copyWith(
                             fontSize: 11,
                             height: 1.2,
                             fontWeight: FontWeight.w600,
-                            color: days <= 1 ? palette.dangerInk : palette.textSecondary,
+                            color: legacy
+                                ? palette.textHint
+                                : (days <= 1
+                                    ? palette.dangerInk
+                                    : palette.textSecondary),
                           ),
                         ),
                       ],

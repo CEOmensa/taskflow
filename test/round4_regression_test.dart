@@ -145,7 +145,7 @@ void main() {
     expect(find.text('安排详情'), findsNothing);
     expect(find.text('高等数学第 3 章习题'), findsNothing);
     expect(find.text(totalLabel()), findsOneWidget);
-    expect(find.textContaining('已删除「高等数学第 3 章习题」'), findsOneWidget);
+    expect(find.textContaining('「高等数学第 3 章习题」已移入回收站'), findsOneWidget);
 
     // 撤销路径与左滑删除完全一致
     await tester.tap(find.byType(SnackBarAction));

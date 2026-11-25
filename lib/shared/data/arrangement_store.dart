@@ -772,66 +772,165 @@ class ArrangementStore extends ChangeNotifier {
     );
   }
 
-  /// 删除一条安排，并把「删除前的快照 + 它在清单里的下标」交给调用方。
+  /// 从清单（含详情、日历）删除一条安排：**成组移入回收站**。
   ///
-  /// 撤销删除必须能原样回来：考试与个人安排没有 `TaskItem` 这个中间形态，
-  /// 走 [restoreArrangement] 会被重建为任务型。这里直接留整条快照，
-  /// 类型、来源、原文、完成态一个都不丢。
+  /// V2.11 的核心入口。清单、详情、日历三条删除路径都走它，规则只有一套：
   ///
-  /// 返回 null 表示找不到，或它本来就不是 active（没有可删的东西）。
-  /// 删除**已经落库**之后才返回快照；删除失败会抛异常。
-  Future<({Arrangement snapshot, int index})?> removeArrangementSnapshot(
-    String id,
-  ) async {
+  /// - 三类安排（含手动创建的）一律软删除进回收站，30 天后由 [purgeExpired]
+  ///   清理；不再出现「手动安排物理删除、撤销时要重建」的两套语义。
+  /// - 消息派生的安排与消息是**同一行记录**，这里一次写入同时把
+  ///   `arrangementState` 改成 deleted、`messageState` 改成 recycle，
+  ///   因此两侧必然一起成功或一起失败，回收站里也只有一条。
+  /// - 完成状态、类型、时间、原文、来源、附件全部原样留在这一行，
+  ///   恢复时整条复用，不新建第二条。
+  ///
+  /// 返回快照与清单下标，供提示条上的「撤销」使用；找不到 / 不是 active
+  /// 返回 null。写入失败抛 [LocalWriteException]，内存与库都不变。
+  Future<({Arrangement snapshot, int index})?> recycleArrangementSnapshot(
+    String id, {
+    DateTime? now,
+  }) {
     _ensureSeeded();
-    final int found = _indexOf(id);
-    if (found < 0) {
-      return null;
-    }
-    final Arrangement before = _items![found];
-    if (!before.isActive) {
-      return null;
-    }
-    final int listIndex =
-        arrangements.indexWhere((Arrangement a) => a.id == id);
-    final bool removed = await removeArrangement(id);
-    if (!removed) {
-      return null;
-    }
-    return (snapshot: before, index: listIndex < 0 ? 0 : listIndex);
+    return _run<({Arrangement snapshot, int index})?>(
+      id: id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfIn(next, id);
+        if (index < 0 || !next[index].isActive) {
+          return _Staged(next: next, result: null);
+        }
+        final Arrangement before = next[index];
+        final int listIndex =
+            next.where((Arrangement a) => a.isActive).toList().indexWhere(
+                  (Arrangement a) => a.id == id,
+                );
+        final Arrangement recycled = before.copyWith(
+          // 清单侧删除：安排失效；有消息来源时同一行也把消息挪进回收站。
+          arrangementState: ArrangementState.deleted,
+          messageState: MessageState.recycle,
+          deletedAt: now ?? AppClock.now(),
+          recycleSource: RecycleSource.checklist,
+        );
+        next[index] = recycled;
+        return _Staged(
+          next: next,
+          result: (
+            snapshot: before,
+            index: listIndex < 0 ? 0 : listIndex,
+          ),
+          commit: _commitSave(
+            recycled,
+            'recycled_from_checklist',
+            detail: before.hasMessage
+                ? 'arrangement + message -> recycle（关联记录）'
+                : 'arrangement -> recycle（手动安排）',
+            reorderTo: next,
+          ),
+        );
+      },
+    );
   }
 
-  /// 撤销删除：按快照原样放回。
+  /// 旧入口：清单页 / 详情页调用它，内部统一走 [recycleArrangementSnapshot]。
+  Future<({Arrangement snapshot, int index})?> removeArrangementSnapshot(
+    String id,
+  ) =>
+      recycleArrangementSnapshot(id);
+
+  /// 撤销一次清单删除：整条快照原样放回。
   ///
-  /// 有消息来源的安排在 [removeArrangement] 里只是软删除（`deleted`），
-  /// 这里原地复活；手动安排是真删掉了，按 [index] 插回清单原位。
-  Future<bool> restoreRemoved(Arrangement snapshot, {int? index}) {
+  /// 快照里带着删除前的类型、时间、来源、原文、完成态和消息状态，
+  /// 所以关联安排与原消息一起恢复，也不会把考试 / 个人安排重建为任务。
+  /// 记录已经不存在（被永久删除）时返回 false，不复活、不新建。
+  Future<bool> undoRecycledArrangement(
+    Arrangement snapshot, {
+    int? index,
+  }) {
     _ensureSeeded();
     return _run<bool>(
       id: snapshot.id,
       stage: () {
         final List<Arrangement> next = _copyItems();
+        final int existing = _indexOfIn(next, snapshot.id);
+        if (existing < 0) {
+          return _Staged<bool>(next: next, result: false);
+        }
         final Arrangement restored = snapshot.copyWith(
           arrangementState: ArrangementState.active,
           clearDeletedAt: true,
+          clearRecycleSource: true,
         );
-        final int existing = _indexOfIn(next, snapshot.id);
-        if (existing >= 0) {
-          next[existing] = restored;
-          return _Staged<bool>(
-            next: next,
-            result: true,
-            commit: _commitSave(restored, 'restored'),
-          );
-        }
-        final int activeCount =
-            next.where((Arrangement a) => a.isActive).length;
-        final int at = (index ?? 0).clamp(0, activeCount);
-        next.insert(_centralIndexOfActiveSlotIn(next, at), restored);
+        next[existing] = restored;
         return _Staged<bool>(
           next: next,
           result: true,
-          commit: _commitSave(restored, 'restored', reorderTo: next),
+          commit: _commitSave(restored, 'recycle_undone'),
+        );
+      },
+    );
+  }
+
+  /// 旧入口：清单页 / 详情页的提示条撤销，内部走 [undoRecycledArrangement]。
+  Future<bool> restoreRemoved(Arrangement snapshot, {int? index}) =>
+      undoRecycledArrangement(snapshot, index: index);
+
+  /// 从回收站恢复一条记录（保留原样，不打开表单、不新建）。
+  ///
+  /// - 清单侧删除的关联项 / 手动安排：`deleted + recycle` 一起回到
+  ///   `active + processed`，类型、时间、完成态、原文、来源、附件全留着；
+  /// - 消息页单独删除、仍挂着有效安排的项：只把消息撤回已处理，安排不动；
+  /// - 不在回收站的记录返回 false，绝不改字段。
+  Future<bool> restoreRecycledArrangement(String id) {
+    _ensureSeeded();
+    return _run<bool>(
+      id: id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfIn(next, id);
+        if (index < 0 || !next[index].isRecycled) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement restored = next[index].copyWith(
+          arrangementState: ArrangementState.active,
+          messageState: MessageState.processed,
+          clearDeletedAt: true,
+          clearRecycleSource: true,
+        );
+        next[index] = restored;
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitSave(
+            restored,
+            'restored_from_recycle',
+            detail: 'recycle -> active（整条复用）',
+          ),
+        );
+      },
+    );
+  }
+
+  /// 永久删除回收站里的**一条完整记录**。
+  ///
+  /// 清单侧的关联项在库里只有一行，所以「安排 + 原消息」必然一起消失；
+  /// 手动安排同样可删（按主键查，不再要求 `messageId != null`）。
+  /// 附件由 `deleteArrangement` 在同一个事务里写 `orphaned_at` 痕迹，
+  /// 启动对账据此回收该文件，不碰其他安排的附件，也不碰手机相册原图。
+  Future<bool> purgeRecycledArrangement(String id) {
+    _ensureSeeded();
+    return _run<bool>(
+      id: id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final int index = _indexOfIn(next, id);
+        if (index < 0 || !next[index].isRecycled) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        next.removeAt(index);
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitDelete(id, 'purged', reorderTo: next),
         );
       },
     );
@@ -912,6 +1011,7 @@ class ArrangementStore extends ChangeNotifier {
       a.isCompleted == b.isCompleted &&
       a.arrangementState == b.arrangementState &&
       a.deletedAt == b.deletedAt &&
+      a.recycleSource == b.recycleSource &&
       a.note == b.note &&
       a.location == b.location &&
       a.isAiSuggested == b.isAiSuggested &&
@@ -1465,6 +1565,8 @@ class ArrangementStore extends ChangeNotifier {
         final Arrangement recycled = current.copyWith(
           messageState: MessageState.recycle,
           deletedAt: now ?? AppClock.now(),
+          // 消息页单独删：安排不动，7 天期限。
+          recycleSource: RecycleSource.message,
         );
         next[index] = recycled;
         return _Staged<bool>(
@@ -1515,6 +1617,7 @@ class ArrangementStore extends ChangeNotifier {
               ? MessageState.pending
               : MessageState.processed,
           clearDeletedAt: true,
+          clearRecycleSource: true,
         );
         next[index] = restored;
         return _Staged<bool>(
@@ -1656,20 +1759,32 @@ class ArrangementStore extends ChangeNotifier {
     );
   }
 
-  /// 清理回收站里超过 [retentionDays] 天的记录，返回清理条数。
+  /// 清理回收站里超过保留期的记录，返回清理条数。
   ///
-  /// 应用启动时和进入回收站时各调一次（V2.7 用户指令第三节第 3 条）。
-  /// 每一条都是独立事务（一条失败不连累其他条）。
-  Future<int> purgeExpired({DateTime? now, int retentionDays = 7}) async {
+  /// 期限**按每条记录自己的来源**算：清单侧 30 天，消息页侧 7 天，
+  /// 历史项（来源未知）不进清理名单——宁可留着让用户自己决定，也不猜。
+  ///
+  /// 两种删除路径不能混：
+  /// - 清单侧项整行删除（安排与原消息一起消失，附件留痕迹给对账回收）；
+  /// - 消息页侧项沿用原规则：消息没了，若还挂着有效安排则解绑后保留。
+  ///
+  /// 应用启动时和进入回收站时各调一次；每条独立事务，一条失败不连累其他条。
+  Future<int> purgeExpired({DateTime? now, int? retentionDays}) async {
     _ensureSeeded();
     final DateTime at = now ?? AppClock.now();
     final List<String> expired = _items!
         .where((Arrangement a) =>
             a.isRecycled && a.isExpired(at, retentionDays: retentionDays))
-        .map((Arrangement a) => a.messageId ?? a.id)
+        .map((Arrangement a) => a.id)
         .toList();
     for (final String id in expired) {
-      await purgeMessage(id);
+      final Arrangement? a = byId(id);
+      if (a != null && a.recycleSource == RecycleSource.checklist) {
+        await purgeRecycledArrangement(id);
+      } else {
+        // 消息页删除的记录 id == messageId，保持既有「删消息不删安排」语义。
+        await purgeMessage(id);
+      }
     }
     return expired.length;
   }
@@ -1936,27 +2051,6 @@ class ArrangementStore extends ChangeNotifier {
       suffix++;
     }
     return '$base-$suffix';
-  }
-
-  /// 清单视图里的第 [activeIndex] 个位置，对应中央列表的哪个下标。
-  ///
-  /// 手动删除的安排是物理移除，撤销时要把 id 与顺序都还原；
-  /// 只记下标不够——中间只要少了一条就偏，所以这里每次按当时的
-  /// active 序列重算。
-  static int _centralIndexOfActiveSlotIn(
-    List<Arrangement> items,
-    int activeIndex,
-  ) {
-    final List<int> indices = <int>[];
-    for (int i = 0; i < items.length; i++) {
-      if (items[i].isActive) {
-        indices.add(i);
-      }
-    }
-    if (activeIndex < indices.length) {
-      return indices[activeIndex];
-    }
-    return indices.isEmpty ? items.length : indices.last + 1;
   }
 
   /// 任务投影里的第 [taskIndex] 个位置，对应中央列表的哪个下标。

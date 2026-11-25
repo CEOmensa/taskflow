@@ -19,15 +19,18 @@ import '../../../shared/models/task_item.dart';
 import '../../quick_add/presentation/quick_add_sheet.dart';
 import 'widgets/recycle_card.dart';
 
-/// 回收站（V2.7 B2）。
+/// 回收站（V2.7 B2，V2.11 扩成两类来源）。
 ///
-/// 三条硬口径：
-/// 1. **7 天**。不是「永久保留」也不是「3 天」：`ArrangementStore` 里
-///    `retentionDays` 的默认值就是 7，这里不再另存一份数字。
-/// 2. **两个最终去路**：永久删除（二次确认）或恢复到清单。没有「恢复到消息」
-///    ——消息进了回收站就不再是待处理队列里的东西。
-/// 3. **永久删除不连坐**。消息若还挂着有效安排，删的只是消息这一半，
-///    安排会变成一条没有来源的普通安排继续留在清单里（用户 B2 第 10 条）。
+/// 口径按来源分，界面必须说清是哪一类：
+/// 1. **清单删除**（[RecycleSource.checklist]）：三类安排都能进，有消息来源的
+///    与安排是同一条关联记录，**30 天**；恢复原样回清单，永久删除两者一起没。
+/// 2. **消息页删除**（[RecycleSource.message]）：**维持原来的 7 天**；若还挂着
+///    有效安排，永久删除只删消息这一半、安排继续留在清单（用户 B2 第 10 条）。
+/// 3. **历史记录**（[RecycleSource.legacy]）：来源无从判断，**不自动清理**，
+///    只能由用户在这里手动恢复 / 永久删除。
+///
+/// 每个最终去路都在二次确认里写明后果，不给「看起来删了一条、其实还剩一半」。
+/// 两个数字只从 `Arrangement.recycleRetentionDays` 来，这里不另存一份。
 ///
 /// 清理在两个时机跑：应用启动（`main.dart`）和进入本页（[initState] 之后）。
 /// 应用可能开着好几天，只在启动时清一次会留下「明明超过 7 天却还在」的记录。
@@ -82,69 +85,81 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     }
     setState(() {});
     if (removed > 0) {
-      AppFeedback.message(context, '已自动清理 $removed 条超过 7 天的消息');
+      AppFeedback.message(context, '已自动清理 $removed 条超过保留期的记录');
     }
   }
 
-  /// 打开一条回收站消息的详情。
+  /// 打开一条回收站记录的详情。
   ///
-  /// 卡片上不放大段正文，完整原文只在这里出现——和消息详情同一套做法：
-  /// 详情里放原文，不放摘要，避免同一句话说两次。
+  /// 卡片上不放大段正文，完整原文只在这里出现——和消息详情同一套做法。
+  /// 按钮不变（恢复 / 永久删除），但说明必须按来源写：用户得知道点下去
+  /// 会动到安排、消息还是两者。
   Future<void> _openDetail(Arrangement item) async {
     final AppPalette palette = context.palette;
     final DateTime now = AppClock.now();
+    final bool fromChecklist = item.recycleSource == RecycleSource.checklist;
+    final bool linked = fromChecklist && item.hasMessage;
+    final bool legacy = item.recycleSource == RecycleSource.legacy ||
+        item.recycleSource == null;
     final _DetailAction? action = await AppBottomSheet.show<_DetailAction>(
       context,
       title: item.displayTitle,
-      subtitle: item.origin?.compactLabel ?? '来源未知',
+      subtitle: item.hasMessage
+          ? (item.origin?.compactLabel ?? '来源未知')
+          : '手动创建 · 无消息来源',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text(
-            '原消息',
-            style: AppTypography.overline(context).copyWith(letterSpacing: 0),
-          ),
-          const SizedBox(height: AppSpacing.s),
-          if (item.originalText.trim().isNotEmpty)
-            SelectableText(
-              item.originalText.trim(),
-              style: AppTypography.body(context),
-            )
-          else
+          if (item.hasMessage) ...<Widget>[
             Text(
-              '暂无原文',
-              style: AppTypography.body(context)
-                  .copyWith(color: palette.textHint),
+              '原消息',
+              style: AppTypography.overline(context).copyWith(letterSpacing: 0),
             ),
-          const SizedBox(height: AppSpacing.l),
-          Text(
-            '来源信息',
-            style: AppTypography.overline(context).copyWith(letterSpacing: 0),
-          ),
-          const SizedBox(height: AppSpacing.s),
-          MessageOriginBlock(origin: item.origin ?? MessageOrigin.unknown),
-          const SizedBox(height: AppSpacing.l),
+            const SizedBox(height: AppSpacing.s),
+            if (item.originalText.trim().isNotEmpty)
+              SelectableText(
+                item.originalText.trim(),
+                style: AppTypography.body(context),
+              )
+            else
+              Text(
+                '暂无原文',
+                style: AppTypography.body(context)
+                    .copyWith(color: palette.textHint),
+              ),
+            const SizedBox(height: AppSpacing.l),
+            Text(
+              '来源信息',
+              style: AppTypography.overline(context).copyWith(letterSpacing: 0),
+            ),
+            const SizedBox(height: AppSpacing.s),
+            MessageOriginBlock(origin: item.origin ?? MessageOrigin.unknown),
+            const SizedBox(height: AppSpacing.l),
+          ],
           _InfoLine(
             icon: Icons.schedule_rounded,
             text: item.deletedAt == null
                 ? '删除时间未知'
                 : '删除于 ${AppDateUtils.relativeLabel(item.deletedAt!, now)}'
-                    '（还剩 ${item.remainingDays(now)} 天自动删除）',
+                    '${legacy ? '（历史记录，不自动删除）' : '（还剩 ${item.remainingDays(now)} 天自动删除）'}',
           ),
           const SizedBox(height: AppSpacing.s),
           _InfoLine(
-            icon: item.isActive
+            icon: linked
                 ? Icons.link_rounded
-                : (item.isArrangementDeleted
-                    ? Icons.link_off_rounded
-                    : Icons.remove_circle_outline_rounded),
-            // 三种情况必须说清楚，用户才知道点「恢复到清单」会发生什么。
-            text: item.isActive
-                ? '有关联安排：${item.displayTitle}'
-                    '——恢复只会把它撤回清单，不会新建第二条'
-                : (item.isArrangementDeleted
-                    ? '关联安排已被删除——恢复时可以重新设置后建成一条新安排'
-                    : '这条消息从未生成过安排——恢复时可以设置类型、时间等'),
+                : (fromChecklist ? Icons.edit_calendar_rounded : Icons.info_outline_rounded),
+            text: linked
+                ? '关联记录：安排与原消息一起恢复、一起永久删除，不会只处理一半'
+                : fromChecklist
+                    ? '这条手动安排恢复后原样回到清单，不新建第二条'
+                    : legacy
+                        ? '历史记录：来源无从判断，不会自动清理，请自行恢复或永久删除'
+                        : item.isActive
+                            ? '有关联安排：${item.displayTitle}'
+                                '——恢复只会把它撤回清单，不会新建第二条'
+                            : (item.isArrangementDeleted
+                                ? '关联安排已被删除——恢复时可以重新设置后建成一条新安排'
+                                : '这条消息从未生成过安排——恢复时可以设置类型、时间等'),
           ),
           const SizedBox(height: AppSpacing.l),
           Row(
@@ -173,8 +188,16 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
           ),
           const SizedBox(height: AppSpacing.m),
           Text(
-            '永久删除会连消息带回收站记录一起移除，无法恢复；'
-            '如果它还挂着清单安排，安排本身会保留，只是不再关联这条消息。',
+            linked
+                ? '永久删除会同时删除这条安排及其关联原消息，图片附件一并清除，无法恢复。'
+                : fromChecklist
+                    ? '永久删除会删除这条安排及其图片附件，无法恢复。'
+                    : legacy
+                        ? '历史记录不会自动清理；永久删除会移除这条记录及其附件，无法恢复。'
+                        : item.isActive
+                            ? '永久删除会连消息带回收站记录一起移除，无法恢复；'
+                                '如果它还挂着清单安排，安排本身会保留，只是不再与这条消息关联。'
+                            : '永久删除会连消息带回收站记录一起移除，无法恢复。',
             style: AppTypography.caption(context),
           ),
         ],
@@ -193,42 +216,39 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
 
   /// 恢复到清单。
   ///
-  /// 分两种情况，界面完全不同：
-  /// - **原来就挂着有效安排**：不打开表单。打开也改不了任何东西
-  ///   （数据层会拒绝覆盖已有安排），让用户填一遍再丢掉是最糟的交互。
-  ///   直接撤回清单，并说明「沿用原安排」。
-  /// - **没安排 / 安排已删除**：打开统一的安排设置面板，三类标签、名称、
-  ///   日期、时间、耗时、备注都能重设。这里复用快速添加面板而不是另做一套，
-  ///   否则同一个「新建一条安排」的表单会有两份，迟早在一处改了另一处忘。
+  /// - 清单侧删的（含关联项与手动安排）：整条原样恢复，**不开表单**——
+  ///   类型、时间、完成态、原文、来源、附件都在原记录里，让用户重填一遍
+  ///   既改不了什么，又会让他以为恢复失败了；
+  /// - 消息页删的、还挂着有效安排：同样整条撤回，沿用原安排；
+  /// - 消息页删的、没有安排 / 安排已删除：打开统一的安排设置面板。
   Future<void> _restore(Arrangement item) async {
-    final String? messageId = item.messageId;
-    if (messageId == null) {
-      return;
-    }
-    if (item.isActive) {
-      // 已有安排：store 这条分支不读类型和名称，所以这里**不传**，
-      // 也就不需要为它编一个「个人安排」当默认值。
-      final Arrangement? restored;
+    final bool wholeRecord =
+        item.recycleSource == RecycleSource.checklist || item.isActive;
+    if (wholeRecord) {
       try {
-        restored = await _store.restoreFromRecycle(messageId);
+        final bool restored =
+            await _store.restoreRecycledArrangement(item.id);
+        if (!mounted) {
+          return;
+        }
+        AppFeedback.message(
+          context,
+          restored
+              ? '已恢复到清单：沿用原来的安排，没有新建第二条'
+              : '恢复失败，记录仍在回收站',
+        );
       } on LocalWriteException {
         if (mounted) {
           AppFeedback.writeFailed(context);
         }
-        return;
       }
-      if (!mounted) {
-        return;
-      }
-      AppFeedback.message(
-        context,
-        restored == null
-            ? '恢复失败，消息仍在回收站'
-            : '已恢复到清单：沿用原来的安排，没有新建第二条',
-      );
       return;
     }
 
+    final String? messageId = item.messageId;
+    if (messageId == null) {
+      return;
+    }
     final QuickAddResult? draft = await QuickAddSheet.show(
       context,
       title: '恢复到清单',
@@ -238,7 +258,6 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
       submitLabel: '恢复',
       // 预填用 suggestedTitle（不含「（无名称）」占位符）：占位符是给人看的，
       // 抄进输入框就会变成一条真叫「（无名称）」的安排。
-      // 它是候选、不是结论——用户能在表单里整句改掉。
       editingTask: TaskItem(
         id: item.id,
         title: item.suggestedTitle,
@@ -279,20 +298,25 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     );
   }
 
-  /// 永久删除：**必须先二次确认**，且要说清「无法恢复」。
+  /// 永久删除：**必须先二次确认**，且要说清到底会删掉哪些东西。
   Future<void> _purge(Arrangement item) async {
-    final String? messageId = item.messageId;
-    if (messageId == null) {
-      return;
-    }
+    final bool fromChecklist = item.recycleSource == RecycleSource.checklist;
+    final bool linked = fromChecklist && item.hasMessage;
     final bool confirmed = await ConfirmDialog.show(
           context,
-          title: '永久删除这条消息？',
-          message: item.isActive
-              ? '消息会从回收站彻底移除，无法恢复。它关联的安排「'
-                  '${item.displayTitle}」会保留在清单里，'
-                  '但不再与这条消息关联。'
-              : '消息会从回收站彻底移除，无法恢复。',
+          title: linked
+              ? '永久删除这条关联记录？'
+              : (fromChecklist ? '永久删除这条安排？' : '永久删除这条消息？'),
+          message: linked
+              ? '会同时删除安排「${item.displayTitle}」及其关联原消息，'
+                  '图片附件一并清除，无法恢复。'
+              : fromChecklist
+                  ? '「${item.displayTitle}」及其图片附件会被彻底移除，无法恢复。'
+                  : item.isActive
+                      ? '消息会从回收站彻底移除，无法恢复。它关联的安排「'
+                          '${item.displayTitle}」会保留在清单里，'
+                          '但不再与这条消息关联。'
+                      : '消息会从回收站彻底移除，无法恢复。',
           footnote: '此操作会写入本机加密数据库，无法撤销。',
           confirmLabel: '永久删除',
           cancelLabel: '取消',
@@ -303,11 +327,13 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     if (!confirmed || !mounted) {
       return;
     }
-    final bool hadArrangement = item.isActive;
-    final String arrangementTitle = item.displayTitle;
     final bool purged;
     try {
-      purged = await _store.purgeMessage(messageId);
+      // 清单侧项（含手动安排）整条删除；消息页项若还挂着有效安排，
+      // 沿用既有「只删消息、安排保留」的语义。
+      purged = fromChecklist || !item.isActive
+          ? await _store.purgeRecycledArrangement(item.id)
+          : await _store.purgeMessage(item.messageId!);
     } on LocalWriteException {
       if (mounted) {
         AppFeedback.writeFailed(context);
@@ -318,14 +344,12 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
       return;
     }
     if (!purged) {
-      AppFeedback.message(context, '删除失败，消息仍在回收站');
+      AppFeedback.message(context, '删除失败，记录仍在回收站');
       return;
     }
     AppFeedback.message(
       context,
-      hadArrangement
-          ? '消息已永久删除；安排「$arrangementTitle」保留在清单里，不再关联这条消息'
-          : '已永久删除',
+      linked ? '安排与原消息已一起永久删除' : '已永久删除',
     );
   }
 
@@ -382,8 +406,8 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
             const SizedBox(height: 2),
             Text(
               items.isEmpty
-                  ? '删除的消息会在这里留 7 天'
-                  : '${items.length} 条 · 保留 7 天',
+                  ? '清单删除留 30 天 · 消息删除留 7 天'
+                  : '${items.length} 条 · 清单 30 天 / 消息 7 天',
               style: AppTypography.caption(context)
                   .copyWith(fontSize: 11, color: palette.textHint),
             ),
@@ -420,14 +444,15 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     );
   }
 
-  /// 顶部说明：回收站不是空的，得先讲清「7 天」和「这是本地演示数据」。
+  /// 顶部说明：两套期限必须同时讲清，否则用户会按 7 天去等一条 30 天的清单项。
   Widget _note(BuildContext context) {
     final AppPalette palette = context.palette;
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.xs),
       child: Text(
-        '按删除时间从新到旧排列；超过 7 天会在打开应用或进入本页时自动永久删除。'
-        '回收站与删除时间都存在本机加密数据库里，重启应用后仍然保留。',
+        '按删除时间从新到旧排列；清单删除的安排（含关联消息）留 30 天，'
+        '消息页单独删除的消息留 7 天。历史删除记录不自动清理，需手动处理。'
+        '回收站与删除时间都存在本机加密数据库里，重启后仍保留。',
         style: AppTypography.caption(context).copyWith(color: palette.textHint),
       ),
     );
@@ -450,7 +475,8 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
             Text('回收站是空的', style: AppTypography.bodyStrong(context)),
             const SizedBox(height: AppSpacing.xs),
             Text(
-              '在消息页删除的消息会在这里保留 7 天，期间可以恢复到清单。',
+              '从清单删除的安排（含关联消息）留 30 天，从消息页删除的消息留 7 天；'
+              '期间都可以原样恢复到清单。',
               textAlign: TextAlign.center,
               style: AppTypography.caption(context),
             ),

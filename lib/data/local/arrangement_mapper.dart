@@ -154,6 +154,7 @@ Map<String, Object?> arrangementToRow(
     'is_completed': arrangement.isCompleted ? 1 : 0,
     'arrangement_state': arrangement.arrangementState.name,
     'deleted_at': _isoOrNull(arrangement.deletedAt),
+    'recycle_source': arrangement.recycleSource?.name,
     'note': arrangement.note,
     'location': arrangement.location,
     'is_ai_suggested': arrangement.isAiSuggested ? 1 : 0,
@@ -210,6 +211,13 @@ Arrangement arrangementFromRow(Map<String, Object?> row) {
       strict: true,
     ),
     deletedAt: _dateOrNull(row['deleted_at'], 'deleted_at'),
+    // 非核心字段：读不出来就当「没有来源」，迁移脚本会补 legacy；
+    // 这里不抛错，避免一个外部写入的坏值挡住整个应用启动。
+    recycleSource: _optionalEnumByName(
+      RecycleSource.values,
+      row['recycle_source'] as String?,
+      field: 'recycle_source',
+    ),
     note: (row['note'] as String?) ?? '',
     location: (row['location'] as String?) ?? '',
     isAiSuggested: _intToBool(row['is_ai_suggested'], defaultValue: false),
