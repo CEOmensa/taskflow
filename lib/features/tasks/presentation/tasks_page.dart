@@ -28,6 +28,13 @@ import 'widgets/arrangement_card.dart';
 import 'widgets/arrangement_completion_motion.dart';
 import 'widgets/today_progress_summary.dart';
 
+/// 批量选择模式是否开启（项目三）。
+///
+/// 工作台的全局 FAB 在清单页上层，批量模式下必须与批量操作条让位——
+/// 用一个轻量 ValueNotifier 让 FAB 感知，而不把批量状态塞进 Store
+/// （批量是纯 UI 状态，不是业务数据，不该污染唯一数据源）。
+final ValueNotifier<bool> checklistBatchMode = ValueNotifier<bool>(false);
+
 /// 清单筛选维度。
 ///
 /// 这五个筛选项对三类安排**都成立**：考试也能「已完成」（考过了），
@@ -183,6 +190,10 @@ class _TasksPageState extends State<TasksPage>
     _searchController.dispose();
     _quickAddController.dispose();
     _quickAddFocus.dispose();
+    // 页面销毁时若还在批量模式，必须把 FAB 恢复，否则工作台会永久没了添加入口。
+    if (checklistBatchMode.value) {
+      checklistBatchMode.value = false;
+    }
     super.dispose();
   }
 
@@ -508,6 +519,7 @@ class _TasksPageState extends State<TasksPage>
       _selecting = true;
       _selectedIds.clear();
     });
+    checklistBatchMode.value = true;
   }
 
   /// 退出批量选择模式。清空选中态，**不写任何数据**（指令第三节 3.2）。
@@ -519,6 +531,7 @@ class _TasksPageState extends State<TasksPage>
       _selecting = false;
       _selectedIds.clear();
     });
+    checklistBatchMode.value = false;
   }
 
   /// 逐项切换选中。
@@ -650,6 +663,7 @@ class _TasksPageState extends State<TasksPage>
       _selecting = false;
       _selectedIds.clear();
     });
+    checklistBatchMode.value = false;
   }
 
   @override

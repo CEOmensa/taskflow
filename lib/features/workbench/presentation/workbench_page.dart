@@ -7,7 +7,8 @@ import '../../../navigation/navigation_config.dart';
 import '../../../shared/models/inbox_filter.dart';
 import '../../inbox/presentation/inbox_page.dart';
 import '../../quick_add/presentation/quick_add_fab.dart';
-import '../../tasks/presentation/tasks_page.dart';
+import '../../tasks/presentation/tasks_page.dart'
+    show TasksPage, checklistBatchMode;
 import 'widgets/keep_alive_page.dart';
 
 /// 工作台：两个功能的容器（V2.10 起）。
@@ -64,7 +65,19 @@ class WorkbenchPageState extends State<WorkbenchPage> {
   WorkbenchTab get currentTab => WorkbenchTab.values[_index];
 
   @override
+  void initState() {
+    super.initState();
+    // 清单批量模式切换时重建 FAB（批量态在 TasksPage，FAB 在本页上层）。
+    checklistBatchMode.addListener(_onBatchModeChanged);
+  }
+
+  void _onBatchModeChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   void dispose() {
+    checklistBatchMode.removeListener(_onBatchModeChanged);
     _pageController.dispose();
     super.dispose();
   }
@@ -177,11 +190,14 @@ class WorkbenchPageState extends State<WorkbenchPage> {
                     ],
                   ),
                   // 快速添加：两个 Tab 都在同一个位置，符合「全局动作」的定位。
-                  const Positioned(
-                    right: AppSpacing.page,
-                    bottom: AppSpacing.xl,
-                    child: QuickAddFab(),
-                  ),
+                  // 项目三：清单进入批量模式时隐藏，给底部批量操作条让位
+                  // （指令第六节 7：不遮挡 FAB / 批量条 / 末卡）。
+                  if (!(_index == 0 && checklistBatchMode.value))
+                    const Positioned(
+                      right: AppSpacing.page,
+                      bottom: AppSpacing.xl,
+                      child: QuickAddFab(),
+                    ),
                 ],
               ),
             ),
