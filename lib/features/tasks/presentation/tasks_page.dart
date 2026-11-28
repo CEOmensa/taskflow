@@ -126,6 +126,28 @@ class _TasksPageState extends State<TasksPage>
   TaskFilter _filter = TaskFilter.all;
   bool _searching = false;
 
+  // ---- 批量选择模式（项目三 P3-2）----
+
+  /// 是否处于批量选择模式。进入/退出都不改任何数据。
+  bool _selecting = false;
+
+  /// 当前选中的安排 id。用 Set 保证不会重复；退出模式时清空。
+  final Set<String> _selectedIds = <String>{};
+
+  /// 批量操作进行中：锁住所有按钮，禁止重复点击（指令第四节 7）。
+  bool _batchBusy = false;
+
+  /// 当前搜索 + 筛选后的结果（全选范围只作用在这里，指令第三节 3.2）。
+  ///
+  /// 与 build 里的 `visible` 同源：所有"可见"判断都走 [_matches]，
+  /// 全选不会偷偷选到被搜索/筛选隐藏的记录。
+  List<Arrangement> get _visibleItems =>
+      _items.where(_matches).toList(growable: false);
+
+  /// 当前结果里选中的数量（用于判断"全选"还是"取消全选"）。
+  int get _selectedInVisibleCount =>
+      _visibleItems.where((Arrangement a) => _selectedIds.contains(a.id)).length;
+
   /// 完成动效（B5 起抽成共享组件，与概览页同一套时序）。
   ///
   /// 原来这段逻辑（停留 / 收起 / 展开 / 反悔）整个长在本页里，概览页要复用得
@@ -404,7 +426,7 @@ class _TasksPageState extends State<TasksPage>
           ? '「${arrangement.displayTitle}」和它对应的原消息会一起移入回收站，'
               '清单和消息列表都不再显示。'
           : '「${arrangement.displayTitle}」会移入回收站，从清单消失。',
-      footnote: '回收站里保留 30 天，期间可原样恢复；也可在提示条上撤销。',
+      footnote: '回收站里保留 7 天，期间可原样恢复；也可在提示条上撤销。',
       confirmLabel: '删除',
       cancelLabel: '取消',
       dangerous: true,
@@ -472,6 +494,164 @@ class _TasksPageState extends State<TasksPage>
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // 批量选择（项目三 P3-2）
+  // ---------------------------------------------------------------------------
+
+  /// 进入批量选择模式。不改数据；从当前可见结果开始，默认一个都不选。
+  void _enterSelection() {
+    if (_visibleItems.isEmpty) {
+      AppFeedback.message(context, '当前没有可选择的安排');
+      return;
+    }
+    setState(() {
+      _selecting = true;
+      _selectedIds.clear();
+    });
+  }
+
+  /// 退出批量选择模式。清空选中态，**不写任何数据**（指令第三节 3.2）。
+  void _exitSelection() {
+    if (_batchBusy) {
+      return;
+    }
+    setState(() {
+      _selecting = false;
+      _selectedIds.clear();
+    });
+  }
+
+  /// 逐项切换选中。
+  void _toggleSelected(String id) {
+    if (_batchBusy) {
+      return;
+    }
+    setState(() {
+      if (!_selectedIds.add(id)) {
+        _selectedIds.remove(id);
+      }
+    });
+  }
+
+  /// 全选 / 取消全选**当前搜索/筛选结果**（指令第三节 3.2）。
+  ///
+  /// 只作用于 [_visibleItems]——搜索或筛选后，看不到的数据绝不会被暗中选中。
+  /// 顶部文案明确写"全选当前结果"，与行为一致。
+  void _toggleSelectAll() {
+    if (_batchBusy) {
+      return;
+    }
+    final List<Arrangement> visible = _visibleItems;
+    setState(() {
+      if (_selectedInVisibleCount == visible.length && visible.isNotEmpty) {
+        // 当前结果已全选 → 只取消当前结果，不动范围外的选中项。
+        for (final Arrangement a in visible) {
+          _selectedIds.remove(a.id);
+        }
+      } else {
+        for (final Arrangement a in visible) {
+          _selectedIds.add(a.id);
+        }
+      }
+    });
+  }
+
+  /// 批量完成：一次提交，不逐条弹提示。
+  ///
+  /// 复用 Store 的 [ArrangementStore.completeAll]（幂等、单事务）。
+  /// 成功后退出批量模式；失败显示写失败提示，**不**退出并保留选中，
+  /// 让用户可以重试（指令第四节 6）。
+  Future<void> _batchComplete() async {
+    if (_batchBusy || _selectedIds.isEmpty) {
+      return;
+    }
+    setState(() => _batchBusy = true);
+    try {
+      final BatchResult result =
+          await _store.completeAll(_selectedIds.toList(growable: false));
+      if (!mounted) {
+        return;
+      }
+      _exitAfterBatch();
+      // 一条提示覆盖整批，绝不逐条弹（指令第六节 3）。
+      final String suffix = result.skipped > 0
+          ? '，${result.skipped} 项已是完成态，未重复写入'
+          : '';
+      AppFeedback.message(
+        context,
+        '已完成 ${result.succeeded} 项$suffix · 已保存到本机',
+      );
+    } on LocalWriteException {
+      if (mounted) {
+        AppFeedback.writeFailed(context);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _batchBusy = false);
+      }
+    }
+  }
+
+  /// 批量删除：二次确认 → 单事务进回收站。
+  ///
+  /// 确认文案显示选中数量、说明进回收站保留 7 天（项目三 D1）。
+  /// 取消确认时任何数据不变；确认后复用 Store 的 [recycleAll]，
+  /// 不重新设计删除语义（消息关联、附件、回收站状态全部沿用既有规则）。
+  Future<void> _batchRecycle() async {
+    if (_batchBusy || _selectedIds.isEmpty) {
+      return;
+    }
+    final int count = _selectedIds.length;
+    final bool? confirmed = await ConfirmDialog.show(
+      context,
+      title: '删除选中的 $count 项安排？',
+      message: '这 $count 项安排会移入回收站，'
+          '从清单和日历中消失；其中有消息来源的，原消息会一起进回收站。',
+      footnote: '回收站里保留 7 天，期间可原样恢复；取消则不会改动任何数据。',
+      confirmLabel: '删除 $count 项',
+      cancelLabel: '取消',
+      dangerous: true,
+      icon: Icons.delete_outline_rounded,
+    );
+    if (confirmed != true || !mounted) {
+      // 取消：什么都不做，保持批量模式与选中态。
+      return;
+    }
+
+    setState(() => _batchBusy = true);
+    try {
+      final BatchResult result =
+          await _store.recycleAll(_selectedIds.toList(growable: false));
+      if (!mounted) {
+        return;
+      }
+      _exitAfterBatch();
+      final String suffix = result.skipped > 0
+          ? '，${result.skipped} 项已不在清单中，已跳过'
+          : '';
+      AppFeedback.message(
+        context,
+        '已将 ${result.succeeded} 项移入回收站$suffix',
+      );
+    } on LocalWriteException {
+      if (mounted) {
+        AppFeedback.writeFailed(context);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _batchBusy = false);
+      }
+    }
+  }
+
+  /// 批量操作成功后退出批量模式（指令第六节 4）。
+  void _exitAfterBatch() {
+    setState(() {
+      _selecting = false;
+      _selectedIds.clear();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
@@ -487,8 +667,9 @@ class _TasksPageState extends State<TasksPage>
     final bool showEmpty = visible.isEmpty && _motion.isEmpty;
 
     final Widget list = ListView(
-      // 底部 96：给右下角快速添加按钮让位。
-      padding: const EdgeInsets.only(bottom: 96),
+      // 普通模式底部 96 给 FAB 让位；批量模式底部 200 给批量操作条让位，
+      // 保证最后一张卡片不被遮挡（指令第六节 7）。
+      padding: EdgeInsets.only(bottom: _selecting ? 200 : 96),
       children: <Widget>[
           // 概览并进来后，今日进度放在列表最上面：一眼看到「今天还剩几件」，
           // 再往下才是可操作的安排。统计用全部正式安排，不看当前筛选。
@@ -587,34 +768,135 @@ class _TasksPageState extends State<TasksPage>
         ],
       );
 
+    // 顶层工具条：批量模式 vs 普通浏览。两者视觉明确区分（指令第六节 1）。
+    final Widget toolbar = _selecting
+        ? _batchToolbar(context, palette, visible.length)
+        : (widget.embedded
+            ? Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      '共 ${all.length} 项 · ${AppStrings.demoBadge}',
+                      style: AppTypography.caption(context),
+                    ),
+                  ),
+                  // 显式"选择"入口 + 长按卡片，两种方式都能进批量（指令 3.1）。
+                  IconButton(
+                    tooltip: '批量选择',
+                    onPressed: all.isEmpty ? null : _enterSelection,
+                    icon: const Icon(Icons.checklist_rounded),
+                    color: palette.textSecondary,
+                  ),
+                  _searchButton(context, palette),
+                ],
+              )
+            : const SizedBox.shrink());
+
+    // 批量操作条固定在列表下方，不遮挡 FAB / 底部导航 / 末卡。
+    final Widget body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        toolbar,
+        if (toolbar is Row || _selecting) const SizedBox(height: AppSpacing.m),
+        Expanded(child: list),
+        if (_selecting) _batchActionBar(context, palette),
+      ],
+    );
+
     return AppScaffold(
       showHeader: !widget.embedded,
       useSafeArea: !widget.embedded,
       title: AppStrings.checklist,
       subtitle: '共 ${all.length} 项 · ${AppStrings.demoBadge}',
-      trailing: _searchButton(context, palette),
-      body: widget.embedded
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      // 非嵌入模式（独立整页）时，右上角放选择 + 搜索；
+      // 批量模式改由页内工具条承担；嵌入模式的工具条已在 body 顶部。
+      trailing: widget.embedded || _selecting
+          ? null
+          : Row(
+              mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                // 计数与搜索入口固定在列表上方：滚到很下面时，
-                // 用户仍然知道总共多少条、也还能直接搜。
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        '共 ${all.length} 项 · ${AppStrings.demoBadge}',
-                        style: AppTypography.caption(context),
-                      ),
-                    ),
-                    _searchButton(context, palette),
-                  ],
+                IconButton(
+                  tooltip: '批量选择',
+                  onPressed: all.isEmpty ? null : _enterSelection,
+                  icon: const Icon(Icons.checklist_rounded),
+                  color: palette.textSecondary,
                 ),
-                const SizedBox(height: AppSpacing.m),
-                Expanded(child: list),
+                _searchButton(context, palette),
               ],
-            )
-          : list,
+            ),
+      body: body,
+    );
+  }
+
+  /// 批量模式顶部工具条：显示"已选择 N 项"、全选/取消全选、退出。
+  Widget _batchToolbar(
+    BuildContext context,
+    AppPalette palette,
+    int visibleCount,
+  ) {
+    final int inVisible = _selectedInVisibleCount;
+    final bool allVisibleSelected =
+        visibleCount > 0 && inVisible == visibleCount;
+    return Row(
+      children: <Widget>[
+        IconButton(
+          tooltip: '退出批量模式',
+          onPressed: _batchBusy ? null : _exitSelection,
+          icon: const Icon(Icons.close_rounded),
+          color: palette.textPrimary,
+        ),
+        const SizedBox(width: 2),
+        Expanded(
+          child: Text(
+            '已选择 ${_selectedIds.length} 项',
+            style: AppTypography.bodyStrong(context),
+          ),
+        ),
+        TextButton(
+          onPressed: _batchBusy || visibleCount == 0 ? null : _toggleSelectAll,
+          child: Text(allVisibleSelected ? '取消全选' : '全选当前结果'),
+        ),
+      ],
+    );
+  }
+
+  /// 批量操作条：批量完成 + 批量删除；未选中任何项时全部禁用。
+  Widget _batchActionBar(BuildContext context, AppPalette palette) {
+    final bool hasSelection = _selectedIds.isNotEmpty;
+    return Container(
+      decoration: BoxDecoration(
+        color: palette.surface,
+        border: Border(top: BorderSide(color: palette.divider, width: 1)),
+      ),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.page,
+        AppSpacing.s,
+        AppSpacing.page,
+        AppSpacing.m,
+      ),
+      child: SafeArea(
+        top: false,
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: PrimaryButton(
+                label: '批量完成',
+                icon: Icons.check_circle_outline_rounded,
+                onPressed: hasSelection && !_batchBusy ? _batchComplete : null,
+              ),
+            ),
+            const SizedBox(width: AppSpacing.m),
+            Expanded(
+              child: PrimaryButton(
+                label: '批量删除',
+                icon: Icons.delete_outline_rounded,
+                dangerous: true,
+                onPressed: hasSelection && !_batchBusy ? _batchRecycle : null,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -800,12 +1082,19 @@ class _TasksPageState extends State<TasksPage>
       pending: _store.isWriting(arrangement.id),
       onConfirmDelete: () => _confirmDelete(arrangement),
       onDismissed: () => _dismiss(arrangement),
+      // 批量选择：长按进入；选择态下点击/滑动/详情全部由卡片内部屏蔽。
+      onLongPress: _enterSelection,
+      selectionMode: _selecting,
+      selected: _selectedIds.contains(arrangement.id),
+      onSelect: () => _toggleSelected(arrangement.id),
     );
 
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.itemGap),
-      // 收起 / 展开的包装与概览页是同一份实现（共享动效组件）。
-      child: _motion.wrap(card, arrangement.id),
+      // 批量模式不套完成动效：选中态切换走的是选择逻辑，不是单条完成动画。
+      child: _selecting
+          ? card
+          : _motion.wrap(card, arrangement.id),
     );
   }
 

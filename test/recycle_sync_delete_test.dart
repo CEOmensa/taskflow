@@ -248,42 +248,43 @@ void main() {
   // ⑤ 期限与历史数据
   // ---------------------------------------------------------------------------
 
-  test('清单删除保留 30 天，消息页删除保留 7 天', () async {
-    await manual(id: 'manual-30');
+  test('项目三 D1：清单删除与消息页删除统一保留 7 天', () async {
+    await manual(id: 'manual-7');
     await fromMessage('msg-004', ArrangementType.task);
     await store.recycleArrangementSnapshot(
-      'manual-30',
-      now: fixedNow.subtract(const Duration(days: 20)),
+      'manual-7',
+      now: fixedNow.subtract(const Duration(days: 6)),
     );
     await store.moveToRecycle(
       'msg-004',
       now: fixedNow.subtract(const Duration(days: 8)),
     );
 
+    expect(store.byId('manual-7')!.recycleRetentionDays, 7);
     expect(
-      store.byId('manual-30')!.isExpired(fixedNow),
+      store.byId('manual-7')!.isExpired(fixedNow),
       isFalse,
-      reason: '20 天不能按消息那套 7 天清掉',
+      reason: '清单侧 6 天未满 7 天，不能清掉',
     );
     expect(
       store.byId('msg-004')!.isExpired(fixedNow),
       isTrue,
-      reason: '消息页删除仍是 7 天',
+      reason: '消息页删除 8 天已过 7 天',
     );
 
     final int removed = await store.purgeExpired(now: fixedNow);
     expect(removed, 1);
-    expect(store.byId('manual-30'), isNotNull, reason: '清单回收项还在');
+    expect(store.byId('manual-7'), isNotNull, reason: '清单回收项还在');
     // msg-004 是消息页删除、安排仍 active：过期后只解绑消息，安排保留。
     expect(store.byId('msg-004'), isNotNull);
     expect(store.byId('msg-004')!.hasMessage, isFalse);
   });
 
-  test('清单删除满 30 天：整条连同关联消息一起清掉', () async {
+  test('清单删除满 7 天：整条连同关联消息一起清掉', () async {
     await fromMessage('msg-002', ArrangementType.task);
     await store.recycleArrangementSnapshot(
       'msg-002',
-      now: fixedNow.subtract(const Duration(days: 30)),
+      now: fixedNow.subtract(const Duration(days: 7)),
     );
     expect(await store.purgeExpired(now: fixedNow), 1);
     expect(store.byId('msg-002'), isNull);

@@ -23,14 +23,15 @@ import 'widgets/recycle_card.dart';
 ///
 /// 口径按来源分，界面必须说清是哪一类：
 /// 1. **清单删除**（[RecycleSource.checklist]）：三类安排都能进，有消息来源的
-///    与安排是同一条关联记录，**30 天**；恢复原样回清单，永久删除两者一起没。
-/// 2. **消息页删除**（[RecycleSource.message]）：**维持原来的 7 天**；若还挂着
-///    有效安排，永久删除只删消息这一半、安排继续留在清单（用户 B2 第 10 条）。
+///    与安排是同一条关联记录；恢复原样回清单，永久删除两者一起没。
+/// 2. **消息页删除**（[RecycleSource.message]）：若还挂着有效安排，永久删除
+///    只删消息这一半、安排继续留在清单（用户 B2 第 10 条）。
 /// 3. **历史记录**（[RecycleSource.legacy]）：来源无从判断，**不自动清理**，
 ///    只能由用户在这里手动恢复 / 永久删除。
 ///
+/// **项目三 D1：清单侧与消息侧保留期统一 7 天**（原清单 30 天已作废），
+/// 数字只从 `Arrangement.recycleRetentionDays` 来，这里不另存一份。
 /// 每个最终去路都在二次确认里写明后果，不给「看起来删了一条、其实还剩一半」。
-/// 两个数字只从 `Arrangement.recycleRetentionDays` 来，这里不另存一份。
 ///
 /// 清理在两个时机跑：应用启动（`main.dart`）和进入本页（[initState] 之后）。
 /// 应用可能开着好几天，只在启动时清一次会留下「明明超过 7 天却还在」的记录。
@@ -406,8 +407,8 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
             const SizedBox(height: 2),
             Text(
               items.isEmpty
-                  ? '清单删除留 30 天 · 消息删除留 7 天'
-                  : '${items.length} 条 · 清单 30 天 / 消息 7 天',
+                  ? '删除后保留 7 天'
+                  : '${items.length} 条 · 保留 7 天',
               style: AppTypography.caption(context)
                   .copyWith(fontSize: 11, color: palette.textHint),
             ),
@@ -444,14 +445,14 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     );
   }
 
-  /// 顶部说明：两套期限必须同时讲清，否则用户会按 7 天去等一条 30 天的清单项。
+  /// 顶部说明：统一 7 天口径（项目三 D1），历史记录仍不自动清理。
   Widget _note(BuildContext context) {
     final AppPalette palette = context.palette;
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.xs),
       child: Text(
-        '按删除时间从新到旧排列；清单删除的安排（含关联消息）留 30 天，'
-        '消息页单独删除的消息留 7 天。历史删除记录不自动清理，需手动处理。'
+        '按删除时间从新到旧排列；删除的安排与消息都保留 7 天，期间可原样恢复。'
+        '历史删除记录不自动清理，需手动处理。'
         '回收站与删除时间都存在本机加密数据库里，重启后仍保留。',
         style: AppTypography.caption(context).copyWith(color: palette.textHint),
       ),
@@ -475,8 +476,7 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
             Text('回收站是空的', style: AppTypography.bodyStrong(context)),
             const SizedBox(height: AppSpacing.xs),
             Text(
-              '从清单删除的安排（含关联消息）留 30 天，从消息页删除的消息留 7 天；'
-              '期间都可以原样恢复到清单。',
+              '删除的安排与消息都保留 7 天，期间都可以原样恢复到清单。',
               textAlign: TextAlign.center,
               style: AppTypography.caption(context),
             ),

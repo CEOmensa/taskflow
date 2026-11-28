@@ -35,8 +35,9 @@ library;
 /// - v2：`attachments.orphaned_at`。见下面 [Tables.attachments] 的说明：
 ///   `ON DELETE SET NULL` 会把"安排被永久删除"变成"没有关联安排"，
 ///   与"传上来了还没挂上去"从数据上无法区分，必须再加一列留下痕迹。
-/// - v3：`arrangements.recycle_source`。清单侧删除保留 30 天、消息侧 7 天，
-///   必须记住这次是从哪一侧删的；旧数据标 `legacy` 且**不自动清理**。
+/// - v3：`arrangements.recycle_source`。记下这次从哪一侧删的（清单 / 消息 /
+///   历史）；旧数据标 `legacy` 且**不自动清理**。项目三 D1 起两侧保留期
+///   统一 7 天，但来源列仍保留——它决定删除时是"成对进站"还是"只归档消息"。
 const int kSchemaVersion = 3;
 
 /// 表名常量。

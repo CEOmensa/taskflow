@@ -42,14 +42,15 @@ enum ArrangementState {
 
 /// 回收站里这条记录**是从哪一侧删掉的**（V2.11）。
 ///
-/// 保留期限不同，所以必须记下来，不能靠 `messageId` 或 `arrangementState`
-/// 反推——那会把「消息页删了一条已有安排的消息」误判成「从清单删的安排」，
-/// 于是 7 天的东西留 30 天，或者反过来把清单项提前清掉。
+/// 记录来源，所以必须记下来，不能靠 `messageId` 或 `arrangementState`
+/// 反推——那会把「消息页删了一条已有安排的消息」误判成「从清单删的安排」。
+/// 项目三 D1 起两侧保留期**统一 7 天**，但来源仍要区分：[checklist] 删除时
+/// 安排与原消息成对进站并一起清理，[message] 删除只归档消息、安排继续有效。
 ///
-/// - [checklist]：清单 / 详情 / 日历主动删除安排，安排与关联消息成对进站，30 天；
-/// - [message]：消息页单独删消息，安排继续有效，沿用原来的 7 天；
+/// - [checklist]：清单 / 详情 / 日历主动删除安排，安排与关联消息成对进站，7 天；
+/// - [message]：消息页单独删消息，安排继续有效，7 天；
 /// - [legacy]：v2 库里已有的回收记录，来源无从判断。
-///   **既不猜 7 天也不猜 30 天，不参与自动清理**，只允许用户手动恢复 / 永久删除。
+///   **不参与自动清理**，只允许用户手动恢复 / 永久删除。
 enum RecycleSource {
   checklist('清单删除'),
   message('消息删除'),
@@ -222,12 +223,14 @@ class Arrangement {
 
   bool get hasArrangement => arrangementState != ArrangementState.none;
 
-  /// 这条回收项 adopt 的保留天数。清单侧 30 天，消息侧沿用 7 天。
+  /// 这条回收项的保留天数（项目三 D1：**统一 7 天**）。
   ///
-  /// 历史项（来源未知）给 7 天只是为了让调用方有个显示值，**它永远不会被
-  /// 自动清理**（见 [autoPurgeEligible]），界面也不该拿这个数字倒计时。
-  int get recycleRetentionDays =>
-      recycleSource == RecycleSource.checklist ? 30 : 7;
+  /// 清单侧与消息侧现在都是 7 天——项目三批量删除与单条删除共用这套口径，
+  /// 不再存在"清单 30 天、消息 7 天"两套期限。旧数据（来源未知的 legacy 项）
+  /// 仍不参与自动清理（见 [autoPurgeEligible]），不会被突然清掉。
+  static const int recycleRetentionDaysValue = 7;
+
+  int get recycleRetentionDays => recycleRetentionDaysValue;
 
   /// 是否允许自动过期清理。历史项一律 false：没有来源就不能推断期限。
   bool get autoPurgeEligible =>

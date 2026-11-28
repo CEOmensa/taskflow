@@ -28,6 +28,34 @@ enum UndoResult { done, conflict, missing }
 /// - [missing]：记录已删除或不是 active，不新建、不复活。
 enum EditSaveResult { saved, conflict, missing }
 
+/// 批量操作的结果（项目三）。
+///
+/// 批量操作在**一个事务**里完成，不会出现"列表说成功、库里只写了一半"：
+/// 提交成功才有 [succeeded] 条真正生效；提交失败整体回滚，[succeeded]=0。
+///
+/// - [requested]：本次请求处理的 id 数量（含跳过项）；
+/// - [succeeded]：实际写入的条数（完成的记录数，或移入回收站的记录数）；
+/// - [skipped]：因为"已经是目标状态 / 记录不存在 / 不在有效态"而跳过的条数。
+///   跳过不是失败——例如批量完成时某条已经是已完成，保持原样、不重复写入。
+///
+/// 这个类型只描述**成功提交**的结果。写库失败走 [LocalWriteException]，
+/// 不返回一个"部分成功"的对象——那是指令明令禁止的假成功。
+class BatchResult {
+  const BatchResult({
+    required this.succeeded,
+    required this.skipped,
+    required this.requested,
+  });
+
+  final int succeeded;
+  final int skipped;
+  final int requested;
+
+  @override
+  String toString() =>
+      'BatchResult(requested: $requested, succeeded: $succeeded, skipped: $skipped)';
+}
+
 /// **全应用唯一的可写数据源**（V2.7，决策 56 / 用户 B1 指令第 2 条）。
 ///
 /// ## 为什么要有它
@@ -614,6 +642,170 @@ class ArrangementStore extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
+  // 写：批量（项目三，P3-2）
+  // ---------------------------------------------------------------------------
+
+  /// 批量完成：把 [ids] 中**有效且未完成**的安排标记为已完成（三类通用）。
+  ///
+  /// ## 为什么不循环调 `toggle`
+  ///
+  /// `toggle` 是"翻转"语义（已完成 → 未完成），且每次调用各自开一个事务、
+  /// 各自 `notifyListeners`。批量完成要的是**幂等写入到"已完成"**并且
+  /// "要么全成、要么全不成"：
+  /// - 已完成的保持已完成，**不重复写入**（指令第三节 3.A）；
+  /// - 不存在的 / 不在 active 的记录跳过，不新建、不复活；
+  /// - 全部改动在**同一个** [DataTransaction] 里写 N 条 + N 条日志，
+  ///   提交成功才发布；失败整体回滚、`_items` 一个字节不动。
+  ///
+  /// 写入走 [DataTransaction.saveArrangement] 而非仓储的 `saveAll`，因为
+  /// 日志必须和记录在**同一个事务**里——`saveAll` 自己不开日志事务。
+  ///
+  /// 写库失败抛 [LocalWriteException]，调用方据此提示"保存失败"，
+  /// 不能提示"已完成 N 项"。
+  Future<BatchResult> completeAll(List<String> ids) {
+    _ensureSeeded();
+    // 去重：同一 id 被选两次只算一次，避免重复写日志。保持首次出现顺序。
+    final List<String> targets = <String>[];
+    final Set<String> seen = <String>{};
+    for (final String id in ids) {
+      if (seen.add(id)) {
+        targets.add(id);
+      }
+    }
+
+    return _run<BatchResult>(
+      id: '*',
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        int succeeded = 0;
+        int skipped = 0;
+        final List<Arrangement> changed = <Arrangement>[];
+        for (final String id in targets) {
+          final int index = _indexOfIn(next, id);
+          if (index < 0 || !next[index].isActive || next[index].isCompleted) {
+            skipped++;
+            continue;
+          }
+          final Arrangement updated =
+              next[index].copyWith(isCompleted: true);
+          next[index] = updated;
+          changed.add(updated);
+          succeeded++;
+        }
+        return _Staged<BatchResult>(
+          next: next,
+          result: BatchResult(
+            requested: targets.length,
+            succeeded: succeeded,
+            skipped: skipped,
+          ),
+          // 没有实际改动就不写库（选中项全是已完成时）。
+          commit: changed.isEmpty
+              ? null
+              : repositoryBatchSave(changed, 'completed'),
+        );
+      },
+    );
+  }
+
+  /// 批量删除：把 [ids] 中**有效**的安排成组移入回收站（三类通用）。
+  ///
+  /// 复用 [recycleArrangementSnapshot] 的**同一套删除语义**，不新造规则：
+  /// - 软删除进回收站；消息派生安排与消息**同一行一起进站**；
+  /// - 完成态 / 类型 / 时间 / 原文 / 来源 / 附件原样保留，可原样恢复；
+  /// - 不在 active 的记录跳过（幂等，不刷新保留期、不产生第二条）。
+  ///
+  /// 全部改动在**同一个**事务里写 N 条 + N 条日志 + 一次重排，
+  /// 提交成功才发布；失败整体回滚。写库失败抛 [LocalWriteException]。
+  ///
+  /// 保留期按现有产品口径（项目三确认：清单侧也统一 7 天）——
+  /// 由记录自身的 [Arrangement.recycleRetentionDays] 决定，这里不改字段。
+  Future<BatchResult> recycleAll(List<String> ids, {DateTime? now}) {
+    _ensureSeeded();
+    final List<String> targets = <String>[];
+    final Set<String> seen = <String>{};
+    for (final String id in ids) {
+      if (seen.add(id)) {
+        targets.add(id);
+      }
+    }
+
+    return _run<BatchResult>(
+      id: '*',
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        final DateTime at = now ?? AppClock.now();
+        int succeeded = 0;
+        int skipped = 0;
+        final List<Arrangement> changed = <Arrangement>[];
+        for (final String id in targets) {
+          final int index = _indexOfIn(next, id);
+          if (index < 0 || !next[index].isActive) {
+            skipped++;
+            continue;
+          }
+          final Arrangement before = next[index];
+          final Arrangement recycled = before.copyWith(
+            arrangementState: ArrangementState.deleted,
+            messageState: MessageState.recycle,
+            deletedAt: at,
+            recycleSource: RecycleSource.checklist,
+          );
+          next[index] = recycled;
+          changed.add(recycled);
+          succeeded++;
+        }
+        return _Staged<BatchResult>(
+          next: next,
+          result: BatchResult(
+            requested: targets.length,
+            succeeded: succeeded,
+            skipped: skipped,
+          ),
+          commit: changed.isEmpty
+              ? null
+              : repositoryBatchSave(
+                    changed,
+                    'recycled_from_checklist',
+                    reorderTo: next,
+                    detailBuilder: (Arrangement a) => a.hasMessage
+                        ? 'arrangement + message -> recycle（关联记录）'
+                        : 'arrangement -> recycle（手动安排）',
+                  ),
+        );
+      },
+    );
+  }
+
+  /// 批量写的核心提交动作：N 条记录 + N 条日志（+ 可选重排），**一个事务**。
+  ///
+  /// 只在 [completeAll] / [recycleAll] 的 stage 闭包里调用；不必是 public API。
+  Future<void> Function() repositoryBatchSave(
+    List<Arrangement> items,
+    String action, {
+    List<Arrangement>? reorderTo,
+    String Function(Arrangement)? detailBuilder,
+  }) {
+    final ArrangementRepository? repository = _repository;
+    if (repository == null) {
+      return () async {}; // 纯内存模式：没有库可写。
+    }
+    final List<OperationLogEntry> logs = <OperationLogEntry>[
+      for (final Arrangement a in items)
+        _log(a.id, action, detailBuilder?.call(a) ?? ''),
+    ];
+    return () => repository.runInTransaction((DataTransaction txn) async {
+          for (int i = 0; i < items.length; i++) {
+            await txn.saveArrangement(items[i]);
+            await txn.appendLog(logs[i]);
+          }
+          if (reorderTo != null) {
+            await txn.reorder(_idsOf(reorderTo));
+          }
+        });
+  }
+
+  // ---------------------------------------------------------------------------
   // 写：安排（B4 清单页直连，三类通用）
   // ---------------------------------------------------------------------------
 
@@ -776,8 +968,9 @@ class ArrangementStore extends ChangeNotifier {
   ///
   /// V2.11 的核心入口。清单、详情、日历三条删除路径都走它，规则只有一套：
   ///
-  /// - 三类安排（含手动创建的）一律软删除进回收站，30 天后由 [purgeExpired]
-  ///   清理；不再出现「手动安排物理删除、撤销时要重建」的两套语义。
+  /// - 三类安排（含手动创建的）一律软删除进回收站，7 天后由 [purgeExpired]
+  ///   清理（项目三 D1：清单侧从 30 天统一为 7 天）；不再出现「手动安排
+  ///   物理删除、撤销时要重建」的两套语义。
   /// - 消息派生的安排与消息是**同一行记录**，这里一次写入同时把
   ///   `arrangementState` 改成 deleted、`messageState` 改成 recycle，
   ///   因此两侧必然一起成功或一起失败，回收站里也只有一条。
@@ -1761,7 +1954,7 @@ class ArrangementStore extends ChangeNotifier {
 
   /// 清理回收站里超过保留期的记录，返回清理条数。
   ///
-  /// 期限**按每条记录自己的来源**算：清单侧 30 天，消息页侧 7 天，
+  /// 期限项目三 D1 起统一 7 天（两侧一致，取 [Arrangement.recycleRetentionDays]）；
   /// 历史项（来源未知）不进清理名单——宁可留着让用户自己决定，也不猜。
   ///
   /// 两种删除路径不能混：

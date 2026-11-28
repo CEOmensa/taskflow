@@ -54,12 +54,29 @@ class ArrangementCard extends StatelessWidget {
     this.onConfirmDelete,
     this.onDismissed,
     this.showDateBlock = true,
+    this.selectionMode = false,
+    this.selected = false,
+    this.onSelect,
+    this.onLongPress,
   });
 
   final Arrangement arrangement;
   final DateTime now;
   final VoidCallback? onTap;
   final VoidCallback? onToggle;
+
+  /// 批量选择模式（项目三）：
+  /// - 为 true 时整张卡片的手势改为"切换选中"（[onSelect]），
+  ///   点正文不再进详情、勾选圈不再单条完成、左右滑删除被禁用；
+  /// - [selected] 决定复选框/选中高亮；
+  /// - 这三个参数都有默认值，日历 / 详情 / 日历某一天的面板完全不受影响。
+  final bool selectionMode;
+  final bool selected;
+  final VoidCallback? onSelect;
+
+  /// 长按进入批量选择模式（项目三）。仅清单页传入；选择模式下不再触发，
+  /// 避免已经在批量里时长按又触发一次进入动作。
+  final VoidCallback? onLongPress;
 
   /// 是否显示左侧日期块。
   ///
@@ -127,7 +144,36 @@ class ArrangementCard extends StatelessWidget {
   }
 
   /// 勾选圈：48dp 触控区包住 24dp 圆环（WCAG 2.5.5）。
+  ///
+  /// 批量选择模式下换成复选框：语义是"选中这张卡"而不是"完成这件事"，
+  /// 两者含义不同，图标必须不同（方框 ✓ vs 圆圈 ✓），避免误以为点了就完成了。
   Widget _checkArea(AppPalette palette, {required bool completed}) {
+    if (selectionMode) {
+      return SizedBox(
+        width: 48,
+        height: 48,
+        // 稳定的测试锚点：批量选择用例按 id 定位复选框（项目三）。
+        key: ValueKey<String>('batch-check-${arrangement.id}'),
+        child: Semantics(
+          button: true,
+          checked: selected,
+          label: selected ? '取消选择' : '选择这项安排',
+          child: InkResponse(
+            onTap: onSelect,
+            radius: 24,
+            child: Center(
+              child: Icon(
+                selected
+                    ? Icons.check_box_rounded
+                    : Icons.check_box_outline_blank_rounded,
+                size: 26,
+                color: selected ? palette.brandFill : palette.textHint,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     return SizedBox(
       width: 48,
       height: 48,
@@ -286,12 +332,17 @@ class ArrangementCard extends StatelessWidget {
     );
 
     final Widget cardBody = AppCard(
-      onTap: onTap,
+      // 选择模式下：点正文也是"切换选中"，绝不进详情（指令第三节 3.1）。
+      onTap: selectionMode ? onSelect : onTap,
+      onLongPress: selectionMode ? null : onLongPress,
       padding: const EdgeInsets.all(AppSpacing.cardPadding),
+      // 选中态用品牌色描边（浅色/深色主题都取自 palette，遵循设计系统）。
+      borderColor: selectionMode && selected ? palette.brandFill : null,
       child: card,
     );
 
-    if (onDismissed == null || onConfirmDelete == null) {
+    // 选择模式禁用左右滑：既不能误删，也不能被工作台翻页手势干扰。
+    if (selectionMode || onDismissed == null || onConfirmDelete == null) {
       return cardBody;
     }
 

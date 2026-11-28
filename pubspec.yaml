@@ -1,7 +1,7 @@
 name: taskflow
-description: "TaskFlow Offline 1.0 - 项目二：本地加密数据库与隐私安全（V2.8-dev）"
+description: "TaskFlow Offline 1.0 - 项目三：清单批量操作与统一 7 天回收站"
 publish_to: 'none'
-version: 2.12.0+36
+version: 2.13.0+37
 
 environment:
   sdk: '>=3.13.0 <4.0.0'

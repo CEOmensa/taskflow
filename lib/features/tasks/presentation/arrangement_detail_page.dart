@@ -90,8 +90,8 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
       title: '安排',
       message: arrangement.hasMessage
           ? '「${arrangement.displayTitle}」和它对应的原消息会一起移入回收站，'
-              '保留 30 天，期间可原样恢复。'
-          : '「${arrangement.displayTitle}」会移入回收站，保留 30 天，'
+              '保留 7 天，期间可原样恢复。'
+          : '「${arrangement.displayTitle}」会移入回收站，保留 7 天，'
               '期间可原样恢复。',
     );
     if (confirmed != true || !mounted) {
