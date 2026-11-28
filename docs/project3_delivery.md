@@ -130,7 +130,10 @@
 - **走查发现的问题（已修复）**：首批 APK 上 FAB 与批量操作条重叠。已改为
   「清单页进入批量模式时隐藏 FAB」，并加 `batch_selection_ui_test` 之外的
   `workbench_swipe_test` 回归（16 项通过）；修复后重新构建并复测。
-- 截图：`docs/screenshots/project3_step1_launch.png` ~ `project3_step5_selectall.png`。
+- 修复后复测：批量模式下 FAB 已隐藏、批量条完整；退出批量模式后 FAB 恢复、
+  界面回到普通浏览。截图见 `docs/screenshots/project3_step1_launch.png`、
+  `project3_step2c.png`、`project3_step3_selected.png`、`project3_step4_confirm.png`、
+  `project3_step5_selectall.png`、`project3_final_fabcheck.png`、`project3_final_fabrestore.png`。
 - 说明：走查为人工点击 + 截图核对；未 automating 完整手势回归（见未验证事项）。
 
 ## 7. 未验证事项与已知限制
@@ -153,4 +156,15 @@
 
 ## 9. 内部测试 APK
 
-见构建完成后的补充。
+| 项 | 值 |
+|---|---|
+| 版本 | `2.13.0`（versionCode `37`） |
+| 提交号 | `15cff8582489e39fd00c16b13563be79ccf1aafa`（短号 `15cff85`） |
+| 文件名 | `dist/TaskFlow-v2.13.0-internal.apk` |
+| 文件大小 | `71,328,693` 字节（约 68.0 MB） |
+| SHA-256 | `41370d13d62b9b8d869154b979fd30e32ae4abc2a0ea6a7503535a81dc76cd22` |
+| 签名 | debug 证书（内部测试，不可用于发布；与历史 v2.x 内部包一致） |
+
+APK 由 `flutter build apk --release --android-project-arg allowDebugSigning=true`
+产出（等价于 `tools/build_apk.sh --internal`）。提交号为本轮两个 commit 的第二个
+（含 FAB 修复），APK 内容与该提交一致。
