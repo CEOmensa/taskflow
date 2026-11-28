@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:taskflow/app/app_theme.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
+import 'package:taskflow/design_system/components/app_search_field.dart';
+import 'package:taskflow/design_system/components/filter_chip.dart';
 import 'package:taskflow/design_system/components/confirm_dialog.dart';
 import 'package:taskflow/features/tasks/presentation/tasks_page.dart';
 import 'package:taskflow/shared/data/arrangement_store.dart';
@@ -29,6 +31,29 @@ void main() {
   /// 点某条安排的复选框：先滚到可见，避免卡片在 ListView 视口外点不到。
   Future<void> _tapCheck(WidgetTester tester, String id) async {
     final Finder finder = find.byKey(ValueKey<String>('batch-check-$id'));
+    await tester.ensureVisible(finder);
+    await tester.pumpAndSettle();
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+  }
+
+  /// 列表是懒加载的：点过靠下的卡片后，顶部 chip / 搜索框会被销毁。
+  Future<void> _scrollListToTop(WidgetTester tester) async {
+    final Finder scrollable = find.byType(Scrollable).first;
+    if (scrollable.evaluate().isEmpty) {
+      return;
+    }
+    final ScrollableState state = tester.state<ScrollableState>(scrollable);
+    state.position.jumpTo(0);
+    await tester.pumpAndSettle();
+  }
+
+  /// 筛选 chip 在批量工具条出现后可能被挤出视口，先滚到可见再点。
+  Future<void> _tapChip(WidgetTester tester, String label) async {
+    await _scrollListToTop(tester);
+    final Finder finder = find.byWidgetPredicate(
+      (Widget w) => w is AppFilterChip && w.label == label,
+    );
     await tester.ensureVisible(finder);
     await tester.pumpAndSettle();
     await tester.tap(finder);
@@ -195,8 +220,7 @@ void main() {
       seed('a3', '香蕉安排'),
     ]);
     // 用"待完成"筛选：只显示 a1、a3，已完成的 a2 被过滤掉。
-    await tester.tap(find.text('待完成').first);
-    await tester.pumpAndSettle();
+    await _tapChip(tester, '待完成');
 
     await tester.tap(selectEntry());
     await tester.pumpAndSettle();
@@ -297,5 +321,101 @@ void main() {
     // 幂等：无论点几次，完成态只有一种，不会因重复调用被改回未完成。
     expect(store.confirmedArrangements.where((Arrangement a) => a.id == 'dup1'),
         hasLength(1));
+  });
+
+  testWidgets('筛选切换会清除隐藏选中项，批量操作不会误删看不见的记录', (tester) async {
+    await pumpPage(tester, seeds: <Arrangement>[
+      seed('a1', '苹果任务'),
+      seed('a2', '香蕉已完成', completed: true),
+    ]);
+    await tester.tap(selectEntry());
+    await tester.pumpAndSettle();
+    await _tapCheck(tester, 'a2');
+    expect(find.text('已选择 1 项'), findsOneWidget);
+
+    // 切到"待完成"后 a2 被隐藏；若还留在选中集合里，批量删除会误删它。
+    await _tapChip(tester, '待完成');
+
+    expect(find.text('已选择 0 项'), findsOneWidget,
+        reason: '隐藏的选中项必须被清除，不能暗中带进批量操作');
+    expect(_isDisabled(tester, find.text('批量删除')), isTrue);
+    expect(_isDisabled(tester, find.text('批量完成')), isTrue);
+    expect(store.byId('a2'), isNotNull);
+    expect(store.byId('a2')!.isCompleted, isTrue);
+
+    // 即使强行点击禁用按钮，也不该进入确认弹窗、更不该改数据。
+    await tester.tap(find.text('批量删除'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(find.byType(ConfirmDialog), findsNothing);
+    expect(store.recycled, isEmpty);
+  });
+
+  testWidgets('搜索输入变化后隐藏选中项被清除，输入是可操作的', (tester) async {
+    await pumpPage(tester, seeds: <Arrangement>[
+      seed('a1', '苹果任务'),
+      seed('a2', '香蕉安排'),
+    ]);
+    await tester.tap(selectEntry());
+    await tester.pumpAndSettle();
+    await _tapCheck(tester, 'a2');
+    expect(find.text('已选择 1 项'), findsOneWidget);
+
+    final Finder searchEntry = find.bySemanticsLabel('搜索安排');
+    await tester.ensureVisible(searchEntry);
+    await tester.pumpAndSettle();
+    await tester.tap(searchEntry);
+    await tester.pumpAndSettle();
+    await _scrollListToTop(tester);
+    final Finder field = find.descendant(
+      of: find.byType(AppSearchField),
+      matching: find.byType(EditableText),
+    );
+    expect(field, findsOneWidget);
+    await tester.enterText(field, '苹果');
+    await tester.pumpAndSettle();
+
+    expect(find.text('已选择 0 项'), findsOneWidget,
+        reason: '搜索把已选的 a2 藏起来后，必须清掉它的选中态');
+    expect(_isDisabled(tester, find.text('批量删除')), isTrue);
+    expect(store.byId('a2'), isNotNull);
+  });
+
+  testWidgets('切换筛选后全选/取消全选只影响当前结果，实际批量完成只写可见项',
+      (tester) async {
+    await pumpPage(tester, seeds: <Arrangement>[
+      seed('a1', '苹果任务'),
+      seed('a2', '香蕉任务', completed: true),
+      seed('a3', '橙子任务'),
+    ]);
+    await tester.tap(selectEntry());
+    await tester.pumpAndSettle();
+    await _tapCheck(tester, 'a2');
+    expect(find.text('已选择 1 项'), findsOneWidget);
+
+    await _tapChip(tester, '待完成');
+    expect(find.text('已选择 0 项'), findsOneWidget,
+        reason: '旧选中项被隐藏后清零');
+
+    await tester.tap(selectAllButton());
+    await tester.pumpAndSettle();
+    expect(find.text('已选择 2 项'), findsOneWidget,
+        reason: '全选只覆盖当前结果 a1/a3');
+
+    await tester.tap(find.text('取消全选'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选择 0 项'), findsOneWidget);
+    expect(_isDisabled(tester, find.text('批量完成')), isTrue);
+
+    // 再全选并真正执行一次批量完成，隐藏的 a2 不应被写入。
+    await tester.tap(selectAllButton());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('批量完成'));
+    await tester.pumpAndSettle();
+
+    expect(store.byId('a1')!.isCompleted, isTrue);
+    expect(store.byId('a3')!.isCompleted, isTrue);
+    expect(store.byId('a2')!.isCompleted, isTrue,
+        reason: 'a2 本来就是已完成，且不在当前结果中');
+    expect(find.textContaining('已完成 2 项'), findsOneWidget);
   });
 }

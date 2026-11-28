@@ -135,7 +135,9 @@ class AppBootstrap {
 
       // 回收站过期清理（V2.7 B2 的既有行为，数据落库后照样要做）。
       // 放在加载之后：清理的是库里真实存在的记录，不是内存里的种子。
-      ArrangementStore.instance.purgeExpired();
+      // v4 起必须 await：先让永久删除在库里写下附件孤儿痕迹，再做下面的
+      // 附件对账，避免"清理还没开始，密文先被扫掉"的竞态。
+      await ArrangementStore.instance.purgeExpired();
 
       // 附件一致性收尾（P4a），两步都要，顺序不能反：
       //

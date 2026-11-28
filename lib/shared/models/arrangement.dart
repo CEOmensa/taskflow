@@ -44,8 +44,9 @@ enum ArrangementState {
 ///
 /// 记录来源，所以必须记下来，不能靠 `messageId` 或 `arrangementState`
 /// 反推——那会把「消息页删了一条已有安排的消息」误判成「从清单删的安排」。
-/// 项目三 D1 起两侧保留期**统一 7 天**，但来源仍要区分：[checklist] 删除时
-/// 安排与原消息成对进站并一起清理，[message] 删除只归档消息、安排继续有效。
+/// 项目三 D1 起新删除两侧保留期**统一 7 天**，但来源仍要区分：[checklist]
+/// 删除时安排与原消息成对进站并一起清理，[message] 删除只归档消息、安排继续有效。
+/// 旧版已进回收站的数据由 [RecycleRetentionPolicy] 单独承载，不在这里改语义。
 ///
 /// - [checklist]：清单 / 详情 / 日历主动删除安排，安排与关联消息成对进站，7 天；
 /// - [message]：消息页单独删消息，安排继续有效，7 天；
@@ -59,6 +60,33 @@ enum RecycleSource {
   const RecycleSource(this.label);
 
   final String label;
+}
+
+/// 一条回收项**按什么期限清理**（项目三补验，v4 起落库）。
+///
+/// [recycleSource] 决定删除时是"成对处理"还是"只归档消息"；
+/// 本枚举决定"什么时候自动清"，两者不能混成一个字段。
+///
+/// - [current7]：v4 起的新删除，以及 v3 已明确标来源的项，统一 7 天；
+/// - [legacyChecklist30]：旧版清单侧回收项，沿用原来的 30 天（按原 `deletedAt`）；
+/// - [legacyMessage7]：旧版消息侧回收项，原本就是 7 天；
+/// - [unknown]：来源不明的历史项，**不参与自动清理**；
+/// - [active]：不在回收站。
+enum RecycleRetentionPolicy {
+  active('未删除', null),
+  current7('新版 7 天', 7),
+  legacyChecklist30('旧版清单 30 天', 30),
+  legacyMessage7('旧版消息 7 天', 7),
+  unknown('历史记录', null);
+
+  const RecycleRetentionPolicy(this.label, this.retentionDays);
+
+  final String label;
+
+  /// 自动清理期限；`null` 表示不自动清理。
+  final int? retentionDays;
+
+  bool get autoPurgeEligible => retentionDays != null;
 }
 
 /// **全应用唯一的安排实体**（V2.7，决策 56）。
@@ -111,6 +139,7 @@ class Arrangement {
     required this.arrangementState,
     this.deletedAt,
     this.recycleSource,
+    this.recycleRetentionPolicy = RecycleRetentionPolicy.unknown,
     this.note = '',
     this.location = '',
     this.isAiSuggested = false,
@@ -184,6 +213,11 @@ class Arrangement {
   /// 回收来源。不在回收站时为 null；历史数据可能非空但值为 [RecycleSource.legacy]。
   final RecycleSource? recycleSource;
 
+  /// 自动清理期限策略。与 [recycleSource] 分开存，避免"来源"字段背两套语义。
+  ///
+  /// 默认 `unknown` 是保守值：手工构造、未明确标策略的历史项不会被自动清理。
+  final RecycleRetentionPolicy recycleRetentionPolicy;
+
   final String note;
   final String location;
   final bool isAiSuggested;
@@ -223,19 +257,30 @@ class Arrangement {
 
   bool get hasArrangement => arrangementState != ArrangementState.none;
 
-  /// 这条回收项的保留天数（项目三 D1：**统一 7 天**）。
-  ///
-  /// 清单侧与消息侧现在都是 7 天——项目三批量删除与单条删除共用这套口径，
-  /// 不再存在"清单 30 天、消息 7 天"两套期限。旧数据（来源未知的 legacy 项）
-  /// 仍不参与自动清理（见 [autoPurgeEligible]），不会被突然清掉。
+  /// 新删除项与旧消息项的默认保留天数；旧清单项由策略字段覆盖为 30 天。
   static const int recycleRetentionDaysValue = 7;
 
-  int get recycleRetentionDays => recycleRetentionDaysValue;
+  /// 实际生效的保留天数。
+  ///
+  /// v4 起优先读 [recycleRetentionPolicy]；未标策略但有明确来源的旧内存对象
+  /// 仍按 7 天兼容，来源不明的项不会进入自动清理（见 [autoPurgeEligible]）。
+  int get recycleRetentionDays =>
+      recycleRetentionPolicy.retentionDays ?? recycleRetentionDaysValue;
 
-  /// 是否允许自动过期清理。历史项一律 false：没有来源就不能推断期限。
+  /// 是否允许自动过期清理。
+  ///
+  /// [unknown] / [active] 一律 false：不猜期限，也不凭旧 `legacy` 标签清数据。
   bool get autoPurgeEligible =>
-      recycleSource == RecycleSource.checklist ||
-      recycleSource == RecycleSource.message;
+      recycleRetentionPolicy.autoPurgeEligible ||
+      (recycleRetentionPolicy == RecycleRetentionPolicy.unknown &&
+          (recycleSource == RecycleSource.checklist ||
+              recycleSource == RecycleSource.message));
+
+  /// 旧清单项到期时仍按清单侧语义整行清除。
+  bool get purgeAsChecklist =>
+      recycleRetentionPolicy == RecycleRetentionPolicy.legacyChecklist30 ||
+      (recycleSource == RecycleSource.checklist &&
+          recycleRetentionPolicy != RecycleRetentionPolicy.legacyMessage7);
 
   /// 回收站里还剩几天自动删除（不足 1 天按 1 天算，负数按 0）。
   int remainingDays(DateTime now, {int? retentionDays}) {
@@ -460,6 +505,7 @@ class Arrangement {
     ArrangementState? arrangementState,
     DateTime? deletedAt,
     RecycleSource? recycleSource,
+    RecycleRetentionPolicy? recycleRetentionPolicy,
     String? note,
     String? location,
     bool? isAiSuggested,
@@ -474,6 +520,7 @@ class Arrangement {
     bool clearDuration = false,
     bool clearDeletedAt = false,
     bool clearRecycleSource = false,
+    bool clearRecyclePolicy = false,
   }) {
     return Arrangement(
       id: id ?? this.id,
@@ -496,6 +543,9 @@ class Arrangement {
       deletedAt: (clearArrangement || clearDeletedAt) ? null : (deletedAt ?? this.deletedAt),
       recycleSource:
           (clearArrangement || clearRecycleSource) ? null : (recycleSource ?? this.recycleSource),
+      recycleRetentionPolicy: (clearArrangement || clearRecycleSource || clearRecyclePolicy)
+          ? RecycleRetentionPolicy.active
+          : (recycleRetentionPolicy ?? this.recycleRetentionPolicy),
       note: note ?? this.note,
       location: location ?? this.location,
       isAiSuggested: isAiSuggested ?? this.isAiSuggested,

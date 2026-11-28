@@ -107,6 +107,7 @@ class AppDatabase {
     String? path,
     DatabaseFactory? factory,
     int schemaVersion = kSchemaVersion,
+    Map<int, MigrationScript> migrations = kMigrations,
   }) async {
     if (_instance != null) {
       return _instance!;
@@ -142,7 +143,12 @@ class AppDatabase {
           },
           onUpgrade: (Database db, int oldVersion, int newVersion) async {
             try {
-              await runMigrations(db, from: oldVersion, to: newVersion);
+              await runMigrations(
+                db,
+                from: oldVersion,
+                to: newVersion,
+                migrations: migrations,
+              );
               await _setMetadata(db, MetadataKeys.schemaVersion, '$newVersion');
             } on MigrationFailure {
               // 交给外层统一翻译；sqflite 会回滚本次 onUpgrade 事务。

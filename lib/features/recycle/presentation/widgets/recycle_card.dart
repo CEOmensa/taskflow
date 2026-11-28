@@ -43,10 +43,14 @@ class RecycleCard extends StatelessWidget {
     final ArrangementType? type = arrangement.arrangementType;
     final DateTime? deletedAt = arrangement.deletedAt;
     // 已经过期但还没被清理掉的那一瞬间，显示「还剩 0 天」比显示负数好。
-    final bool fromChecklist =
-        arrangement.recycleSource == RecycleSource.checklist;
-    final bool legacy = arrangement.recycleSource == RecycleSource.legacy ||
-        arrangement.recycleSource == null;
+    final bool fromChecklist = arrangement.purgeAsChecklist;
+    final bool autoPurge = arrangement.autoPurgeEligible;
+    final bool legacy = !autoPurge;
+    final String policyNote = switch (arrangement.recycleRetentionPolicy) {
+      RecycleRetentionPolicy.legacyChecklist30 => '旧清单按 30 天',
+      RecycleRetentionPolicy.legacyMessage7 => '旧消息按 7 天',
+      _ => '',
+    };
     final int days = arrangement.remainingDays(now);
     // 手动安排没有消息来源，不写「来源未知」——那会让人以为数据丢了。
     final String source = arrangement.hasMessage
@@ -55,7 +59,8 @@ class RecycleCard extends StatelessWidget {
     // 辅助行里类型是可选项，所以用列表拼，别留下「 · 删除」这种残句。
     final String meta = <String>[
       if (type != null) _typeLabel(type),
-      if (fromChecklist) '清单删除',
+      if (policyNote.isNotEmpty) policyNote,
+      if (fromChecklist && policyNote.isEmpty) '清单删除',
       if (legacy) '历史记录',
       deletedAt == null
           ? '删除时间未知'

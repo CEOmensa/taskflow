@@ -1,7 +1,7 @@
 name: taskflow
-description: "TaskFlow Offline 1.0 - 项目三：清单批量操作与统一 7 天回收站"
+description: "TaskFlow Offline 1.0 - 项目三补验：批量操作、真事务与回收站旧数据过渡"
 publish_to: 'none'
-version: 2.13.0+37
+version: 2.14.0+38
 
 environment:
   sdk: '>=3.13.0 <4.0.0'

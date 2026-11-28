@@ -750,6 +750,7 @@ class ArrangementStore extends ChangeNotifier {
             messageState: MessageState.recycle,
             deletedAt: at,
             recycleSource: RecycleSource.checklist,
+            recycleRetentionPolicy: RecycleRetentionPolicy.current7,
           );
           next[index] = recycled;
           changed.add(recycled);
@@ -1003,6 +1004,7 @@ class ArrangementStore extends ChangeNotifier {
           messageState: MessageState.recycle,
           deletedAt: now ?? AppClock.now(),
           recycleSource: RecycleSource.checklist,
+          recycleRetentionPolicy: RecycleRetentionPolicy.current7,
         );
         next[index] = recycled;
         return _Staged(
@@ -1052,6 +1054,7 @@ class ArrangementStore extends ChangeNotifier {
           arrangementState: ArrangementState.active,
           clearDeletedAt: true,
           clearRecycleSource: true,
+          clearRecyclePolicy: true,
         );
         next[existing] = restored;
         return _Staged<bool>(
@@ -1088,6 +1091,7 @@ class ArrangementStore extends ChangeNotifier {
           messageState: MessageState.processed,
           clearDeletedAt: true,
           clearRecycleSource: true,
+          clearRecyclePolicy: true,
         );
         next[index] = restored;
         return _Staged<bool>(
@@ -1760,6 +1764,7 @@ class ArrangementStore extends ChangeNotifier {
           deletedAt: now ?? AppClock.now(),
           // 消息页单独删：安排不动，7 天期限。
           recycleSource: RecycleSource.message,
+          recycleRetentionPolicy: RecycleRetentionPolicy.current7,
         );
         next[index] = recycled;
         return _Staged<bool>(
@@ -1811,6 +1816,7 @@ class ArrangementStore extends ChangeNotifier {
               : MessageState.processed,
           clearDeletedAt: true,
           clearRecycleSource: true,
+          clearRecyclePolicy: true,
         );
         next[index] = restored;
         return _Staged<bool>(
@@ -1954,8 +1960,9 @@ class ArrangementStore extends ChangeNotifier {
 
   /// 清理回收站里超过保留期的记录，返回清理条数。
   ///
-  /// 期限项目三 D1 起统一 7 天（两侧一致，取 [Arrangement.recycleRetentionDays]）；
-  /// 历史项（来源未知）不进清理名单——宁可留着让用户自己决定，也不猜。
+  /// 期限按每条记录的 [RecycleRetentionPolicy] 取（见
+  /// [Arrangement.recycleRetentionDays]）：新项 7 天，旧清单项沿用 30 天，
+  /// 旧消息项 7 天；来源不明的历史项不进清理名单，也不猜期限。
   ///
   /// 两种删除路径不能混：
   /// - 清单侧项整行删除（安排与原消息一起消失，附件留痕迹给对账回收）；
@@ -1972,7 +1979,7 @@ class ArrangementStore extends ChangeNotifier {
         .toList();
     for (final String id in expired) {
       final Arrangement? a = byId(id);
-      if (a != null && a.recycleSource == RecycleSource.checklist) {
+      if (a != null && a.purgeAsChecklist) {
         await purgeRecycledArrangement(id);
       } else {
         // 消息页删除的记录 id == messageId，保持既有「删消息不删安排」语义。

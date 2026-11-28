@@ -4,7 +4,8 @@
 ///
 /// 1. **只增不改**：已经发布过的迁移脚本不再修改。要改表就新增一个版本。
 /// 2. **每一版一个脚本**：`kMigrations[2]` 负责 v1 → v2，`kMigrations[3]` 负责
-///    v2 → v3。不允许写"从任意版本一步到位"的脚本，那样每加一版都要改旧代码。
+///    v2 → v3，`kMigrations[4]` 负责 v3 → v4。不允许写"从任意版本一步到位"的
+///    脚本，那样每加一版都要改旧代码。
 /// 3. **脚本必须可重复执行不产生副作用**：迁移可能因为进程被杀而重跑，
 ///    所以加列前先判断列是否存在、建表用 `IF NOT EXISTS`。
 /// 4. **缺脚本就报错，不跳过**：跳过等于让数据库停在一个代码不认识的版本上，
@@ -34,6 +35,7 @@ typedef MigrationScript = Future<void> Function(DatabaseExecutor db);
 const Map<int, MigrationScript> kMigrations = <int, MigrationScript>{
   2: _migrateToV2,
   3: _migrateToV3,
+  4: _migrateToV4,
 };
 
 /// v1 → v2：给附件表补 `orphaned_at`，让清理器能区分两种"没有关联安排"。
@@ -110,6 +112,65 @@ Future<void> _migrateToV3(DatabaseExecutor db) async {
 /// [migrations] 默认用 [kMigrations]；测试可以注入自己的脚本，
 /// 用来验证"逐版执行 / 缺脚本报错 / 重复执行无副作用"这套机制本身。
 ///
+/// v3 → v4：把"保留期"从 `recycle_source` 中拆出来，处理 30 天 → 7 天过渡。
+///
+/// v3 把所有旧回收项都标成 `legacy`，若此时直接按新 7 天清理，刚升级的
+/// 用户会在没看到新规则前丢掉 8 天、29 天的旧清单项。这里用已经落库的三条
+/// 状态轴做**确定性归类**，并新增 `recycle_policy` 把结果写死：
+///
+/// - 旧清单侧：`message_state='recycle'` + `arrangement_state='deleted'`
+///   + `deleted_at` 非空 → `legacyChecklist30`，原到期时间不变；
+/// - 旧消息侧：回收中但安排未删 → `legacyMessage7`；
+/// - 其他 → `unknown`，不自动清理，只允许用户手动处理。
+///
+/// 归类不使用标题、类型或 `messageId` 去猜。迁移只改这一列，
+/// 不动原文、来源字段、删除时间、附件行和日志。
+Future<void> _migrateToV4(DatabaseExecutor db) async {
+  final List<Map<String, Object?>> columns = await db.rawQuery(
+    'PRAGMA table_info(${Tables.arrangements})',
+  );
+  final bool hasColumn = columns.any(
+    (Map<String, Object?> row) => row['name'] == 'recycle_policy',
+  );
+  if (!hasColumn) {
+    await db.execute(
+      'ALTER TABLE ${Tables.arrangements} '
+      "ADD COLUMN recycle_policy TEXT NOT NULL DEFAULT 'unknown'",
+    );
+  }
+
+  // 非回收项显式标 active，避免"历史未回收行"被后续规则误读。
+  await db.execute(
+    "UPDATE ${Tables.arrangements} SET recycle_policy = 'active' "
+    "WHERE message_state != 'recycle'",
+  );
+  // v3 已经明确记录了来源的项：它们由当前版本代码写入，按新 7 天口径。
+  await db.execute(
+    "UPDATE ${Tables.arrangements} SET recycle_policy = 'current7' "
+    "WHERE message_state = 'recycle' "
+    "AND recycle_source IN ('checklist', 'message')",
+  );
+  // v2 旧清单侧：安排被删 + 消息进回收 + 有删除时间，是清单删除留下的确定痕迹。
+  await db.execute(
+    "UPDATE ${Tables.arrangements} SET recycle_policy = 'legacyChecklist30' "
+    "WHERE message_state = 'recycle' "
+    "AND (recycle_source = 'legacy' OR recycle_source IS NULL) "
+    "AND arrangement_state = 'deleted' AND deleted_at IS NOT NULL",
+  );
+  // v2 旧消息侧：消息归档但安排继续有效，原本就是 7 天。
+  await db.execute(
+    "UPDATE ${Tables.arrangements} SET recycle_policy = 'legacyMessage7' "
+    "WHERE message_state = 'recycle' "
+    "AND (recycle_source = 'legacy' OR recycle_source IS NULL) "
+    "AND arrangement_state != 'deleted' AND deleted_at IS NOT NULL",
+  );
+
+  await db.execute(
+    'CREATE INDEX IF NOT EXISTS ix_arrangements_recycle_policy '
+    'ON ${Tables.arrangements} (recycle_policy)',
+  );
+}
+
 /// 抛 [MigrationFailure] 时，sqflite 会回滚整个 `onUpgrade` 事务，
 /// 数据库停留在旧版本——不会出现"升了一半"的表结构。
 Future<void> runMigrations(

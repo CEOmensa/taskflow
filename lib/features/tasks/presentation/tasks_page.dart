@@ -202,7 +202,10 @@ class _TasksPageState extends State<TasksPage>
       return;
     }
     _motion.reconcile();
-    setState(() {});
+    setState(() {
+      // 单条完成/删除后，原本选中的项可能已不符合当前筛选。
+      _pruneSelectionToVisible();
+    });
   }
 
   void _onMotionChanged() {
@@ -502,6 +505,7 @@ class _TasksPageState extends State<TasksPage>
         _query = '';
         _searchController.clear();
       }
+      _pruneSelectionToVisible();
     });
   }
 
@@ -546,6 +550,18 @@ class _TasksPageState extends State<TasksPage>
     });
   }
 
+  /// 搜索/筛选变化时，取消已经不在当前结果里的选中项。
+  ///
+  /// 采用"直接清除隐藏选中"而不是"显示隐藏数量"：批量操作的影响范围
+  /// 永远等于用户此刻能看到的结果，不需要用户额外核对隐藏项。
+  void _pruneSelectionToVisible() {
+    if (!_selecting || _selectedIds.isEmpty || _batchBusy) {
+      return;
+    }
+    final Set<String> visibleIds = _items.where(_matches).map((Arrangement a) => a.id).toSet();
+    _selectedIds.retainWhere(visibleIds.contains);
+  }
+
   /// 全选 / 取消全选**当前搜索/筛选结果**（指令第三节 3.2）。
   ///
   /// 只作用于 [_visibleItems]——搜索或筛选后，看不到的数据绝不会被暗中选中。
@@ -554,6 +570,7 @@ class _TasksPageState extends State<TasksPage>
     if (_batchBusy) {
       return;
     }
+    _pruneSelectionToVisible();
     final List<Arrangement> visible = _visibleItems;
     setState(() {
       if (_selectedInVisibleCount == visible.length && visible.isNotEmpty) {
@@ -698,7 +715,10 @@ class _TasksPageState extends State<TasksPage>
               controller: _searchController,
               autofocus: true,
               hintText: '搜索名称、备注、原文或来源',
-              onChanged: (String value) => setState(() => _query = value),
+              onChanged: (String value) => setState(() {
+                    _query = value;
+                    _pruneSelectionToVisible();
+                  }),
               trailing: IconButton(
                 icon: Icon(Icons.close_rounded,
                     size: 18, color: palette.textHint),
@@ -750,7 +770,10 @@ class _TasksPageState extends State<TasksPage>
                 AppFilterChip(
                   label: filter.label,
                   selected: _filter == filter,
-                  onTap: () => setState(() => _filter = filter),
+                  onTap: () => setState(() {
+                    _filter = filter;
+                    _pruneSelectionToVisible();
+                  }),
                 ),
               ],
             ],
@@ -768,6 +791,7 @@ class _TasksPageState extends State<TasksPage>
                 _filter = TaskFilter.all;
                 _query = '';
                 _searchController.clear();
+                _pruneSelectionToVisible();
               }),
             )
           else
@@ -866,6 +890,9 @@ class _TasksPageState extends State<TasksPage>
             style: AppTypography.bodyStrong(context),
           ),
         ),
+        // 批量模式下仍可搜索：变化会立即清掉不再可见的选中项，
+        // 用户能在同一屏里核对"我要操作的就是这些"。
+        _searchButton(context, palette),
         TextButton(
           onPressed: _batchBusy || visibleCount == 0 ? null : _toggleSelectAll,
           child: Text(allVisibleSelected ? '取消全选' : '全选当前结果'),

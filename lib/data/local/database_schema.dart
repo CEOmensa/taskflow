@@ -36,9 +36,11 @@ library;
 ///   `ON DELETE SET NULL` 会把"安排被永久删除"变成"没有关联安排"，
 ///   与"传上来了还没挂上去"从数据上无法区分，必须再加一列留下痕迹。
 /// - v3：`arrangements.recycle_source`。记下这次从哪一侧删的（清单 / 消息 /
-///   历史）；旧数据标 `legacy` 且**不自动清理**。项目三 D1 起两侧保留期
-///   统一 7 天，但来源列仍保留——它决定删除时是"成对进站"还是"只归档消息"。
-const int kSchemaVersion = 3;
+///   历史）；旧数据标 `legacy` 且**不自动清理**。来源列决定删除时是
+///   "成对进站"还是"只归档消息"。
+/// - v4：`arrangements.recycle_policy`。把"保留期"从来源里拆出来：新版 7 天、
+///   旧清单项沿用 30 天、旧消息项 7 天、来源不明不自动清理。见 `migrations.dart`。
+const int kSchemaVersion = 4;
 
 /// 表名常量。
 class Tables {
@@ -99,6 +101,10 @@ const List<String> kCreateTableStatements = <String>[
     -- V2.11：回收来源（checklist / message / legacy）。为 NULL 表示不在回收站，
     -- 或更老的数据尚未标记；迁移脚本会把旧的回收行显式写成 legacy。
     recycle_source TEXT,
+    -- v4：保留期策略（current7 / legacyChecklist30 / legacyMessage7 /
+    -- unknown / active）。与 recycle_source 分开，避免升级时把旧清单项
+    -- 直接按新 7 天清掉。
+    recycle_policy TEXT NOT NULL DEFAULT 'unknown',
     note TEXT NOT NULL DEFAULT '',
     location TEXT NOT NULL DEFAULT '',
     is_ai_suggested INTEGER NOT NULL DEFAULT 0,
@@ -131,6 +137,10 @@ const List<String> kCreateTableStatements = <String>[
   '''
   CREATE INDEX ix_arrangements_due
     ON ${Tables.arrangements} (due_at)
+  ''',
+  '''
+  CREATE INDEX ix_arrangements_recycle_policy
+    ON ${Tables.arrangements} (recycle_policy)
   ''',
   '''
   CREATE TABLE ${Tables.attachments} (

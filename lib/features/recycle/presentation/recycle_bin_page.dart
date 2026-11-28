@@ -29,8 +29,9 @@ import 'widgets/recycle_card.dart';
 /// 3. **历史记录**（[RecycleSource.legacy]）：来源无从判断，**不自动清理**，
 ///    只能由用户在这里手动恢复 / 永久删除。
 ///
-/// **项目三 D1：清单侧与消息侧保留期统一 7 天**（原清单 30 天已作废），
-/// 数字只从 `Arrangement.recycleRetentionDays` 来，这里不另存一份。
+/// **项目三补验：新删除统一 7 天；旧清单项沿用原 30 天；来源不明不自动清理。**
+/// 数字只从 `Arrangement.recycleRetentionDays` / `recycleRetentionPolicy` 来，
+/// 这里不另存一份。
 /// 每个最终去路都在二次确认里写明后果，不给「看起来删了一条、其实还剩一半」。
 ///
 /// 清理在两个时机跑：应用启动（`main.dart`）和进入本页（[initState] 之后）。
@@ -407,8 +408,8 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
             const SizedBox(height: 2),
             Text(
               items.isEmpty
-                  ? '删除后保留 7 天'
-                  : '${items.length} 条 · 保留 7 天',
+                  ? '新删除保留 7 天 · 旧清单项按原 30 天'
+                  : '${items.length} 条 · 新删除 7 天 / 旧清单 30 天',
               style: AppTypography.caption(context)
                   .copyWith(fontSize: 11, color: palette.textHint),
             ),
@@ -445,14 +446,15 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     );
   }
 
-  /// 顶部说明：统一 7 天口径（项目三 D1），历史记录仍不自动清理。
+  /// 顶部说明：新 7 天 / 旧清单 30 天 / 来源不明不自动清理。
   Widget _note(BuildContext context) {
     final AppPalette palette = context.palette;
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.xs),
       child: Text(
-        '按删除时间从新到旧排列；删除的安排与消息都保留 7 天，期间可原样恢复。'
-        '历史删除记录不自动清理，需手动处理。'
+        '按删除时间从新到旧排列；新删除的安排与消息保留 7 天，'
+        '升级前已在回收站的清单项沿用原 30 天，期间都可原样恢复。'
+        '来源不明的历史记录不自动清理，需手动处理。'
         '回收站与删除时间都存在本机加密数据库里，重启后仍保留。',
         style: AppTypography.caption(context).copyWith(color: palette.textHint),
       ),
@@ -476,7 +478,7 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
             Text('回收站是空的', style: AppTypography.bodyStrong(context)),
             const SizedBox(height: AppSpacing.xs),
             Text(
-              '删除的安排与消息都保留 7 天，期间都可以原样恢复到清单。',
+              '新删除的安排与消息保留 7 天，期间都可以原样恢复到清单。',
               textAlign: TextAlign.center,
               style: AppTypography.caption(context),
             ),

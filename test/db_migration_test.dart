@@ -273,7 +273,7 @@ void main() {
   // ---------------------------------------------------------------------------
   // 真实的 v2 → v3：老用户的回收站记录不能被猜成 7 天或 30 天
   // ---------------------------------------------------------------------------
-  test('真实 v2 → v3：补 recycle_source，旧回收行标 legacy 且数据一条不少', () async {
+  test('真实 v2 → v4：旧清单回收行标 legacy 但按原 30 天策略保留', () async {
     final Directory dir = await Directory.systemTemp
         .createTemp('taskflow_migrate_v3');
     addTearDown(() async {
@@ -356,9 +356,15 @@ void main() {
       reason: '来源无从判断的历史项显式标 legacy，不猜 7 天也不猜 30 天',
     );
     expect(
-      recycled.autoPurgeEligible,
+      recycled.recycleRetentionPolicy,
+      RecycleRetentionPolicy.legacyChecklist30,
+      reason: '回收 + 安排已删是旧清单侧删除的确定痕迹，沿用原 30 天',
+    );
+    expect(recycled.recycleRetentionDays, 30);
+    expect(
+      recycled.isExpired(DateTime(2026, 11, 30)),
       isFalse,
-      reason: '历史项不能进自动清理名单',
+      reason: '2026-11-01 删除的旧清单项到 11-30 仍未满 30 天',
     );
   });
 }
