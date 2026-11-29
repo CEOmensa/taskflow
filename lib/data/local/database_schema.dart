@@ -47,7 +47,13 @@ library;
 ///   原始标题单独存一列——它常常是发送人或群名，不能当消息摘要，但它是
 ///   系统给的事实，详情页要能原样展示；只放在 `message_summary` 里会被
 ///   「本地生成标题」覆盖掉，重启后就再也说不清系统当时给的是什么。
-const int kSchemaVersion = 6;
+/// - v7（通知可靠性专项）：`arrangements.notification_messages / notification_extra_text /
+///   notification_revision / notification_key / body_merged`。前两列让「一条通知里
+///   谁说了哪句」能逐条保存；`notification_revision` 记同一通知的第几次内容变化；
+///   `notification_key` 把同一条通知的多次投递串起来；`body_merged` 说明正文
+///   是否由多个系统字段合并。旧行 `notification_messages` 为 NULL，表示
+///   「历史数据未记录逐条消息」——**不回填、不反推**。
+const int kSchemaVersion = 7;
 
 /// 表名常量。
 class Tables {
@@ -104,6 +110,18 @@ const List<String> kCreateTableStatements = <String>[
     -- 语义由应用决定，系统没有承诺；因此它只作为「系统给的事实」保存，
     -- 不参与列表标题的选择（列表标题在 message_summary）。
     notification_title TEXT NOT NULL DEFAULT '',
+    -- v7：结构化消息（JSON 数组，每条带 text / sender / at）。
+    -- NULL 有明确含义：这条通知消息是 V2.17 及以前收的，当时没有逐条记录。
+    -- 本版起写入的普通通知会写 '[]'（系统确实没有结构化消息）。
+    notification_messages TEXT,
+    -- v7：结构化消息之外、系统另外提供的文本（不塞进任何一条消息）。
+    notification_extra_text TEXT NOT NULL DEFAULT '',
+    -- v7：同一通知的第几次内容变化；0 = 第一次收到。
+    notification_revision INTEGER NOT NULL DEFAULT 0,
+    -- v7：StatusBarNotification.key，只用于串联同一条通知的更新。
+    notification_key TEXT,
+    -- v7：正文是否由多个系统字段合并而成。
+    body_merged INTEGER NOT NULL DEFAULT 0,
     origin_app TEXT,
     origin_type TEXT,
     origin_group_name TEXT,

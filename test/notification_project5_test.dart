@@ -211,7 +211,7 @@ void main() {
       expect(draft!.body, '李四：明天高数作业记得交到第三章，别交错了');
     });
 
-    test('MessagingStyle：会话名当群名，最后一条发送人，类型判为群聊', () {
+    test('MessagingStyle：会话名当群名，多发送人时不挑一个代表全部', () {
       final NotificationMessageDraft? draft = draftOf(
         capturedNotification(
           title: null,
@@ -234,7 +234,9 @@ void main() {
 
       expect(draft, isNotNull);
       expect(draft!.origin.groupName, '2024级高数A班学习交流群');
-      expect(draft.origin.sender, '李四');
+      // V2.18：王五、李四两位发送人，不能挑一个人代表整段对话。
+      expect(draft.origin.sender, isNull);
+      expect(draft.origin.multipleSenders, isTrue);
       expect(draft.origin.type, MessageSourceType.group);
       expect(draft.body, '第一章的习题还差两题\n明天高数作业记得交到第三章');
     });
@@ -401,7 +403,7 @@ void main() {
       expect(store.messages.length, 1);
     });
 
-    test('同一通知正文变了：原文保持不变，只记一次变更', () async {
+    test('同一通知正文被替换：旧记录保留，新内容另存一条', () async {
       final NotificationIngest ingest = await boot();
       gateway.queue = <CapturedNotification>[
         capturedNotification(key: 'k-update', text: '原话：作业交到第三章'),
@@ -418,13 +420,21 @@ void main() {
       ];
       final NotificationIngestReport second = await ingest.pull();
 
-      expect(second.added, 0);
-      expect(second.revisions, 1);
-      // 用户可能已经看过、甚至已经据它建了安排——不能悄悄改掉原文。
-      expect(store.messages.single.originalText, originalBody);
-      expect(originalBody, '原话：作业交到第三章');
-      final List<NotificationReceipt> rows = await receipts.loadAll();
-      expect(rows.single.revisions, 1);
+      // V2.18：新内容必须可见，旧内容不能被覆盖或清空。
+      expect(second.added, 1);
+      expect(second.superseded, 1);
+      expect(store.messages.length, 2);
+      expect(
+        store.messages.any((m) => m.originalText == originalBody),
+        isTrue,
+        reason: '旧记录必须原样保留',
+      );
+      expect(
+        store.messages.any((m) => m.originalText == '改口：作业交到第四章'),
+        isTrue,
+      );
+      final NotificationReceipt receipt = (await receipts.loadAll()).single;
+      expect(receipt.revisions, 1);
     });
 
     test('没有 key 时按内容指纹去重：同一句话十分钟内只收一条', () async {

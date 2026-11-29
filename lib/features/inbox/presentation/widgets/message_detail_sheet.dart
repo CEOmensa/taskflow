@@ -5,6 +5,7 @@ import '../../../../core/utils/date_utils.dart';
 import '../../../../design_system/colors.dart';
 import '../../../../design_system/components/app_bottom_sheet.dart';
 import '../../../../design_system/components/app_buttons.dart';
+import '../../../../design_system/components/message_body_view.dart';
 import '../../../../design_system/components/message_origin_view.dart';
 import '../../../../design_system/components/status_tag.dart';
 import '../../../../design_system/radius.dart';
@@ -105,22 +106,20 @@ class MessageDetailSheet extends StatelessWidget {
           style: AppTypography.overline(context).copyWith(letterSpacing: 0),
         ),
         const SizedBox(height: AppSpacing.s),
-        if (message.originalText.trim().isNotEmpty)
-          // 长原文在面板内部滚动（AppBottomSheet 已套 SingleChildScrollView），
-          // 不会把面板撑出屏幕。
-          //
-          // **原样输出**：这里不 trim、不折行、不替换标点。首尾空行与连续
-          // 空行都是系统给的原文的一部分——上一版对整段调 `.trim()`，
-          // 把正文开头的空行吃掉了，等于偷偷改了原文。
-          SelectableText(
-            message.originalText,
-            style: AppTypography.body(context),
-          )
-        else
-          Text(
-            '暂无原文',
-            style: AppTypography.body(context).copyWith(color: palette.textHint),
-          ),
+        // 长原文在面板内部滚动（AppBottomSheet 已套 SingleChildScrollView）。
+        // **原样输出**：不 trim、不折行、不替换标点。
+        //
+        // V2.18：有结构化消息时按条展示（发送人与正文一一对应），
+        // 没有时才整段显示原文；历史数据写明「当时没有逐条记录」。
+        MessageBodyView(
+          text: message.originalText,
+          lines: message.messageLines,
+          extraText: message.notificationExtraText,
+          bodyMerged: message.bodyMerged,
+          linesUnknown: message.messageLinesUnknown,
+          fromNotification:
+              message.captureChannel == CaptureChannel.notification,
+        ),
         // 通知来源的正文必须当场交代"它可能不完整"：
         // 通知栏里的文本是应用**愿意公开**的那一段，TaskFlow 看不到应用内部
         // 的完整聊天，也绝不替它补写。这句话跟着原文走，而不是藏在页面底部。
@@ -193,6 +192,20 @@ class MessageDetailSheet extends StatelessWidget {
           //
           // 只留一行「通知标题」的旧写法把两者混成一体，用户无从知道
           // 那行字到底是应用起的名字，还是我们自己编的。
+          if (message.notificationRevision > 0) ...<Widget>[
+            const SizedBox(height: AppSpacing.s),
+            _DetailRow(
+              label: '通知更新',
+              value: '第 ${message.notificationRevision} 次内容变化',
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '同一通知后来给出的内容与之前不同，所以另存成了这一条；'
+              '之前那条消息仍在，处理状态不受影响。',
+              style:
+                  AppTypography.caption(context).copyWith(color: palette.textHint),
+            ),
+          ],
           if (message.notificationTitle.trim().isNotEmpty) ...<Widget>[
             const SizedBox(height: AppSpacing.s),
             // 标签压到四个字：「系统通知标题」六个字在 64dp 的标签列里会

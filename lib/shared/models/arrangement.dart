@@ -2,6 +2,7 @@ import '../../core/utils/date_utils.dart';
 import 'arrangement_type.dart';
 import 'calendar_event.dart';
 import 'inbox_message.dart';
+import 'message_line.dart';
 import 'task_item.dart';
 
 /// 类型枚举住在 `arrangement_type.dart`（避免与日历事件互相 import）。
@@ -147,6 +148,12 @@ class Arrangement {
     this.originalText = '',
     this.messageSummary = '',
     this.notificationTitle = '',
+    this.messageLines = const <MessageLine>[],
+    this.notificationExtraText = '',
+    this.notificationRevision = 0,
+    this.notificationKey = '',
+    this.bodyMerged = false,
+    this.messageLinesUnknown = false,
     this.origin,
     this.captureChannel = CaptureChannel.manual,
     this.receivedAt,
@@ -203,6 +210,47 @@ class Arrangement {
   /// 的拼装，只用于详情页的「系统通知标题」一行——这样「标题是发送人」
   /// 时，这个事实不会因为重启或换了一种展示方式就丢掉。
   final String notificationTitle;
+
+  /// 系统通知里携带的结构化消息（V2.18）。
+  ///
+  /// 每条各自带正文 / 发送人 / 时间，详情页按顺序逐条展示——这样
+  /// 「张三说的」和「李四说的」不会被拼成一段、再统一署名给最后一个人。
+  ///
+  /// 为空有两种含义，用 [messageLinesUnknown] 区分：
+  /// - 本版收的普通通知：系统本来就没有结构化消息；
+  /// - V2.17 及以前收的消息：当时**没有逐条记录**，无从判断系统给过什么。
+  final List<MessageLine> messageLines;
+
+  /// 结构化消息之外、系统另外给的有效文本（V2.18）。
+  ///
+  /// 通知里 `text` / `bigText` / `textLines` 有时包含结构化消息里没有的行
+  /// （例如更早的历史行）。这些行**不丢**，但也不塞进任何一条消息里——
+  /// 单独存，界面上标成「系统通知里另外提供的文本」。
+  final String notificationExtraText;
+
+  /// 这是同一通知的第几次内容变化（V2.18）。0 = 第一次收到。
+  ///
+  /// 通知被更新、且旧内容无法就地扩展时（例如「派送中」变成「已送达」），
+  /// 新内容另存为一条消息，旧记录原样保留——这个序号让详情页能说清
+  /// 「它是同一通知的后续更新，之前那条还在」。
+  final int notificationRevision;
+
+  /// `StatusBarNotification.key`（V2.18）。同一通知的多次投递共用它。
+  ///
+  /// **只用来把「同一条通知的更新」串起来**，不用来认定两条消息是同一句话。
+  final String notificationKey;
+
+  /// 正文是否由系统通知里的多个字段合并而成（V2.18）。
+  ///
+  /// 合并只去掉重复行，不改写任何一行；界面据此说明「这段正文是合并来的，
+  /// 不是应用内部的聊天原文」。
+  final bool bodyMerged;
+
+  /// 这条通知消息是否**没有**逐条记录（V2.17 及以前的历史数据）。
+  ///
+  /// 历史行的 `notification_messages` 是 NULL。界面写「历史数据未记录
+  /// 逐条发送人」，绝不拿已有的发送人反向填充。
+  final bool messageLinesUnknown;
 
   /// 来源（应用 / 类型 / 群名 / 发送人四件套，缺字段就留空，**不猜**）。
   final MessageOrigin? origin;
@@ -519,6 +567,12 @@ class Arrangement {
       // 所以「关联安排 id」就是这里；没有有效安排时为 null。
       convertedTaskId: isActive ? id : null,
       notificationTitle: notificationTitle,
+      messageLines: messageLines,
+      notificationExtraText: notificationExtraText,
+      notificationRevision: notificationRevision,
+      notificationKey: notificationKey,
+      bodyMerged: bodyMerged,
+      messageLinesUnknown: messageLinesUnknown,
     );
   }
 
@@ -534,6 +588,12 @@ class Arrangement {
     String? originalText,
     String? messageSummary,
     String? notificationTitle,
+    List<MessageLine>? messageLines,
+    String? notificationExtraText,
+    int? notificationRevision,
+    String? notificationKey,
+    bool? bodyMerged,
+    bool? messageLinesUnknown,
     MessageOrigin? origin,
     CaptureChannel? captureChannel,
     DateTime? receivedAt,
@@ -572,6 +632,18 @@ class Arrangement {
       messageSummary: clearMessage ? '' : (messageSummary ?? this.messageSummary),
       notificationTitle:
           clearMessage ? '' : (notificationTitle ?? this.notificationTitle),
+      messageLines: clearMessage
+          ? const <MessageLine>[]
+          : (messageLines ?? this.messageLines),
+      notificationExtraText:
+          clearMessage ? '' : (notificationExtraText ?? this.notificationExtraText),
+      notificationRevision:
+          clearMessage ? 0 : (notificationRevision ?? this.notificationRevision),
+      notificationKey:
+          clearMessage ? '' : (notificationKey ?? this.notificationKey),
+      bodyMerged: clearMessage ? false : (bodyMerged ?? this.bodyMerged),
+      messageLinesUnknown:
+          clearMessage ? false : (messageLinesUnknown ?? this.messageLinesUnknown),
       origin: clearMessage ? null : (origin ?? this.origin),
       // 消息部分被清掉之后就不再是「通知来的消息」了：这条记录只剩安排。
       captureChannel: clearMessage

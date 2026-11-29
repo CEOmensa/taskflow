@@ -38,6 +38,7 @@ const Map<int, MigrationScript> kMigrations = <int, MigrationScript>{
   4: _migrateToV4,
   5: _migrateToV5,
   6: _migrateToV6,
+  7: _migrateToV7,
 };
 
 /// v1 → v2：给附件表补 `orphaned_at`，让清理器能区分两种"没有关联安排"。
@@ -107,6 +108,63 @@ Future<void> _migrateToV3(DatabaseExecutor db) async {
     'CREATE INDEX IF NOT EXISTS ix_arrangements_recycle_source '
     'ON ${Tables.arrangements} (recycle_source)',
   );
+}
+
+/// v6 → v7（通知可靠性专项）：给安排表补五列，让「谁说了哪句」能逐条保存。
+///
+/// ## 五列各自解决什么
+///
+/// - `notification_messages`：结构化消息 JSON。**允许 NULL**，而且 NULL 有意
+///   含义：v7 之前收的通知消息没有逐条记录，界面据此写「历史数据未记录」，
+///   而不是假装系统当时只给了一条。新写入一定写 `'[]'` 或 JSON，不会是 NULL。
+/// - `notification_extra_text`：结构化消息之外、系统另给的有效文本。
+/// - `notification_revision`：同一通知的第几次内容变化。
+/// - `notification_key`：`StatusBarNotification.key`，用于串联同一通知的更新。
+/// - `body_merged`：正文是否由多个系统字段合并。
+///
+/// ## 旧数据不回填
+///
+/// 没有任何证据说明老行的原文当时来自哪几个字段，也没有逐条发送人。
+/// 所有新列保持默认值（`notification_messages` 保持 NULL），不做反向拆解。
+///
+/// 可重复执行：每一列都先查 `PRAGMA table_info`。
+Future<void> _migrateToV7(DatabaseExecutor db) async {
+  final List<Map<String, Object?>> columns = await db.rawQuery(
+    'PRAGMA table_info(${Tables.arrangements})',
+  );
+  final Set<String> names = columns
+      .map((Map<String, Object?> row) => row['name']?.toString() ?? '')
+      .toSet();
+
+  if (!names.contains('notification_messages')) {
+    // 故意不带 DEFAULT：老行必须是 NULL，才能和「系统确实没有结构化消息」区分开。
+    await db.execute(
+      'ALTER TABLE ${Tables.arrangements} ADD COLUMN notification_messages TEXT',
+    );
+  }
+  if (!names.contains('notification_extra_text')) {
+    await db.execute(
+      'ALTER TABLE ${Tables.arrangements} '
+      "ADD COLUMN notification_extra_text TEXT NOT NULL DEFAULT ''",
+    );
+  }
+  if (!names.contains('notification_revision')) {
+    await db.execute(
+      'ALTER TABLE ${Tables.arrangements} '
+      'ADD COLUMN notification_revision INTEGER NOT NULL DEFAULT 0',
+    );
+  }
+  if (!names.contains('notification_key')) {
+    await db.execute(
+      'ALTER TABLE ${Tables.arrangements} ADD COLUMN notification_key TEXT',
+    );
+  }
+  if (!names.contains('body_merged')) {
+    await db.execute(
+      'ALTER TABLE ${Tables.arrangements} '
+      'ADD COLUMN body_merged INTEGER NOT NULL DEFAULT 0',
+    );
+  }
 }
 
 /// 从 [from] 升到 [to]。由 sqflite 的 `onUpgrade` 调用，已在事务内。

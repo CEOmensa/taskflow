@@ -463,6 +463,22 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
             '${_auth.droppedInSession > 0 ? '（本次 ${_auth.droppedInSession} 条）' : ''}',
             style: AppTypography.caption(context).copyWith(color: palette.textSecondary),
           ),
+          const SizedBox(height: AppSpacing.xs),
+          // 容量与丢弃必须说清楚：我们不截断正文，也绝不把「没保存」说成「已收」。
+          Text(
+            '单条通知上限 64 KiB、暂存总量 4 MiB。超出上限的通知不会被截断保存，'
+            '会计入上面的「丢弃」；要保留更长的内容，只能由原应用把通知写短一点。',
+            style: AppTypography.caption(context).copyWith(color: palette.textHint),
+          ),
+          if (_auth.corruptTotal > 0) ...<Widget>[
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              '另有 ${_auth.corruptTotal} 条暂存内容无法读取（密钥不可用或文件损坏），'
+              '已跳过且无法恢复。它们不会阻塞其他通知收取。',
+              style: AppTypography.caption(context)
+                  .copyWith(color: palette.warningInk),
+            ),
+          ],
           const SizedBox(height: AppSpacing.m),
           SizedBox(
             width: double.infinity,

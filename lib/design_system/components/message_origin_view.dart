@@ -155,7 +155,9 @@ class MessageOriginBlock extends StatelessWidget {
       _row(
         context,
         '发送人',
-        origin.sender,
+        // 一条通知里有好几个人说话：写「多位发送人」，并把每一条的
+        // 发送人留在正文的逐条列表里，不在这里挑一个人代表全部。
+        origin.multipleSenders ? '多位发送人' : origin.sender,
         missing: '发送人$missingSuffix',
       ),
     ];

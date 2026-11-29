@@ -98,7 +98,18 @@ class MessageOrigin {
     this.type,
     this.groupName,
     this.sender,
+    this.multipleSenders = false,
   });
+
+  /// 一条通知里出现了**多位发送人**（V2.18）。
+  ///
+  /// 系统给的结构化消息里逐条带了发送人，且不止一个。这种情况下
+  /// [sender] 必须留空——把其中一位写成「这条消息的发送人」，等于让
+  /// 他替整段对话发言。界面改显示「多位发送人」，具体每句话是谁说的
+  /// 在详情页逐条列出。
+  ///
+  /// 为 `true` 时 [sender] 恒为 null，两者不并存。
+  final bool multipleSenders;
 
   /// 来源完全未知（历史模拟数据、或转发来的纯文本）。
   static const MessageOrigin unknown = MessageOrigin();
@@ -130,21 +141,22 @@ class MessageOrigin {
   /// 有没有拿到应用这一层信息（枚举或名字任一即可）。
   bool get hasApp => app != null || _clean(appName) != null;
 
-  /// 四个字段全空。
+  /// 四个字段全空（「多位发送人」也算一条来源信息，不算空）。
   bool get isEmpty =>
       app == null &&
       _clean(appName) == null &&
       type == null &&
       _clean(groupName) == null &&
-      _clean(sender) == null;
+      _clean(sender) == null &&
+      !multipleSenders;
 
   bool get isNotEmpty => !isEmpty;
 
   /// 群聊且拿到了群名称。
   bool get hasGroupName => _clean(groupName) != null;
 
-  /// 拿到了发送人。
-  bool get hasSender => _clean(sender) != null;
+  /// 拿到了发送人（或确认有多个发送人）。
+  bool get hasSender => multipleSenders || _clean(sender) != null;
 
   /// 应用显示名：映射出的真名优先，其次枚举标签，最后「应用未知」。
   String get appLabel {
@@ -159,7 +171,12 @@ class MessageOrigin {
 
   String get groupLabel => _clean(groupName) ?? '群聊名称未知';
 
-  String get senderLabel => _clean(sender) ?? '发送人未知';
+  String get senderLabel {
+    if (multipleSenders) {
+      return '多位发送人';
+    }
+    return _clean(sender) ?? '发送人未知';
+  }
 
   /// 卡片上一行放得下的来源：[MessageOriginPart] 列表。
   ///
@@ -172,7 +189,15 @@ class MessageOrigin {
   /// 看起来像私聊的 `微信 · 张三`。
   List<MessageOriginPart> get parts {
     final String? group = _clean(groupName);
-    final String? person = _clean(sender);
+    // 「多位发送人」时 sender 必为空，这里统一走占位分支。
+    final String? person = multipleSenders ? null : _clean(sender);
+    // 这是从系统结构里**数出来的**事实（≥2 位），不是猜的名字，
+    // 所以不加 inferred 斜体；真正缺发送人时才用斜体占位。
+    final MessageOriginPart senderPart = multipleSenders
+        ? const MessageOriginPart('多位发送人')
+        : (person == null
+            ? const MessageOriginPart('发送人未知', inferred: true)
+            : MessageOriginPart(person));
 
     if (isEmpty) {
       return const <MessageOriginPart>[
@@ -190,9 +215,7 @@ class MessageOrigin {
           group == null
               ? const MessageOriginPart('群聊名称未知', inferred: true)
               : MessageOriginPart(group),
-          person == null
-              ? const MessageOriginPart('发送人未知', inferred: true)
-              : MessageOriginPart(person),
+          senderPart,
         ];
       case MessageSourceType.direct:
         return <MessageOriginPart>[
@@ -200,9 +223,7 @@ class MessageOrigin {
             const MessageOriginPart('应用未知', inferred: true)
           else
             MessageOriginPart(appLabel),
-          person == null
-              ? const MessageOriginPart('发送人未知', inferred: true)
-              : MessageOriginPart(person),
+          senderPart,
         ];
       // 其他来源（短信、教务通知、手动录入）与「类型未知」：
       // 有什么写什么，不虚构一个「群聊」或「私聊」的身份。
@@ -211,7 +232,7 @@ class MessageOrigin {
         return <MessageOriginPart>[
           if (hasApp) MessageOriginPart(appLabel),
           if (group != null) MessageOriginPart(group),
-          if (person != null) MessageOriginPart(person),
+          if (multipleSenders || person != null) senderPart,
         ];
     }
   }
@@ -242,7 +263,8 @@ class MessageOrigin {
       _clean(other.appName) == _clean(appName) &&
       other.type == type &&
       _clean(other.groupName) == _clean(groupName) &&
-      _clean(other.sender) == _clean(sender);
+      _clean(other.sender) == _clean(sender) &&
+      other.multipleSenders == multipleSenders;
 
   @override
   int get hashCode => Object.hash(
@@ -251,6 +273,7 @@ class MessageOrigin {
         type,
         _clean(groupName),
         _clean(sender),
+        multipleSenders,
       );
 
   @override

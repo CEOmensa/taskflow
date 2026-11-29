@@ -61,9 +61,10 @@ object NotificationBridge : MethodChannel.MethodCallHandler {
                 "getSources" -> result.success(sources())
                 "setSources" -> handleSetSources(call, result)
                 "appLabels" -> handleAppLabels(context, call, result)
-                "drain" -> NotificationSpool.drainAsync { items ->
-                    result.success(items)
+                "drain" -> NotificationSpool.drainAsync { payload ->
+                    result.success(payload)
                 }
+                "ack" -> handleAck(call, result)
                 "syncActive" -> handleSyncActive(result)
                 else -> result.notImplemented()
             }
@@ -88,6 +89,9 @@ object NotificationBridge : MethodChannel.MethodCallHandler {
             "acceptedTotal" to NotificationSpool.acceptedTotal(),
             "droppedTotal" to NotificationSpool.droppedTotal(),
             "droppedInSession" to NotificationSpool.droppedInSession().toLong(),
+            // 读不出（密钥不可用 / 密文损坏）的暂存条数。界面据此告诉用户
+            // 「有通知没能保存」，而不是悄悄跳过。
+            "corruptTotal" to NotificationSpool.corruptTotal(),
         )
     }
 
@@ -198,6 +202,19 @@ object NotificationBridge : MethodChannel.MethodCallHandler {
         result.success(mapOf("labels" to labels, "installed" to installed))
     }
 
+    /**
+     * 确认删除已经处理完的暂存项。
+     *
+     * 只删名单里的 entryId：处理旧批次时新到达的通知有自己的 id，
+     * 不在这份名单里，不会被顺手删掉。
+     */
+    private fun handleAck(call: MethodCall, result: MethodChannel.Result) {
+        val ids = call.argument<List<String>>("entryIds") ?: emptyList()
+        NotificationSpool.ackAsync(ids) { removed ->
+            result.success(removed)
+        }
+    }
+
     // ---------------------------------------------------------------- 主动同步
 
     /**
@@ -233,8 +250,8 @@ object NotificationBridge : MethodChannel.MethodCallHandler {
         for (sbn in active) {
             NotificationSpool.enqueue(sbn)
         }
-        NotificationSpool.drainAsync { items ->
-            result.success(items)
+        NotificationSpool.drainAsync { payload ->
+            result.success(payload)
         }
     }
 }

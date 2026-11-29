@@ -63,6 +63,7 @@ class NotificationAuthorization {
     this.acceptedTotal = 0,
     this.droppedTotal = 0,
     this.droppedInSession = 0,
+    this.corruptTotal = 0,
   });
 
   /// 拿不到原生通道时的降级值。**不假装已授权**。
@@ -75,7 +76,8 @@ class NotificationAuthorization {
         lastError = null,
         acceptedTotal = 0,
         droppedTotal = 0,
-        droppedInSession = 0;
+        droppedInSession = 0,
+        corruptTotal = 0;
 
   final bool supported;
   final bool granted;
@@ -96,6 +98,12 @@ class NotificationAuthorization {
 
   /// 本次进程内丢弃条数。
   final int droppedInSession;
+
+  /// 累计读不出（密钥不可用 / 密文损坏 / JSON 坏了）的暂存条数。
+  ///
+  /// 这些内容**无法恢复**；计数存在是为了让界面能如实说出来，
+  /// 而不是让用户以为「每条通知都收进来了」。
+  final int corruptTotal;
 
   NotificationAuthState get state {
     if (!supported) {
@@ -123,6 +131,7 @@ class NotificationAuthorization {
       acceptedTotal: _intOf(raw['acceptedTotal']),
       droppedTotal: _intOf(raw['droppedTotal']),
       droppedInSession: _intOf(raw['droppedInSession']),
+      corruptTotal: _intOf(raw['corruptTotal']),
     );
   }
 }
@@ -145,6 +154,33 @@ class SourceAppInfo {
   final bool installed;
 }
 
+/// 一次 `drain` 的结果。
+///
+/// **取走 ≠ 删除**（V2.18）：这里返回的每一条都还留在加密暂存里，等调用方
+/// 写库成功、按 [CapturedNotification.entryId] 逐条确认后才删。中途崩了，
+/// 下次还能读到同一批——消息 id 是确定性的，不会因此多出一条。
+class NotificationDrainResult {
+  const NotificationDrainResult({
+    this.items = const <CapturedNotification>[],
+    this.corrupt = 0,
+    this.pending = 0,
+    this.errorMessage,
+  });
+
+  final List<CapturedNotification> items;
+
+  /// 暂存里读不出（密钥不可用 / 密文损坏 / JSON 坏了）的条数。
+  /// 这些项已被移到隔离目录，不再阻塞后续收取，内容无法恢复。
+  final int corrupt;
+
+  /// 原生暂存里还剩下的条目数（含本批与坏项之外的）。
+  final int pending;
+
+  final String? errorMessage;
+
+  bool get ok => errorMessage == null;
+}
+
 /// 「同步当前通知」的结果。
 ///
 /// 失败时 [errorMessage] 非空、[items] 为空——不能一边报错一边悄悄返回
@@ -152,10 +188,12 @@ class SourceAppInfo {
 class NotificationSyncResult {
   const NotificationSyncResult({
     this.items = const <CapturedNotification>[],
+    this.corrupt = 0,
     this.errorMessage,
   });
 
   final List<CapturedNotification> items;
+  final int corrupt;
   final String? errorMessage;
 
   bool get ok => errorMessage == null;
@@ -189,8 +227,14 @@ abstract class NotificationListenerGateway {
   /// 查一批包名在系统里是否安装、叫什么名字。
   Future<List<SourceAppInfo>> appLabels(List<String> packages);
 
-  /// 取走原生暂存队列里的全部通知（取完即清空）。
-  Future<List<CapturedNotification>> drain();
+  /// 读出原生暂存队列里的全部通知（**不删除**）。
+  Future<NotificationDrainResult> drain();
+
+  /// 确认这些暂存项已经处理完，可以删除。
+  ///
+  /// 传的是 [CapturedNotification.entryId]。只删列出的这些——处理旧批次时
+  /// 新到达的通知不在名单里，不会被误删。
+  Future<int> ack(List<String> entryIds);
 
   /// 用户主动点「同步当前通知」：把通知栏里现存的收一遍。
   Future<NotificationSyncResult> syncActive();
@@ -302,12 +346,38 @@ class PlatformNotificationListenerGateway
   }
 
   @override
-  Future<List<CapturedNotification>> drain() async {
+  Future<NotificationDrainResult> drain() async {
     try {
       final Object? raw = await _channel.invokeMethod<Object?>('drain');
-      return _capturedOf(raw);
+      if (raw is Map) {
+        return NotificationDrainResult(
+          items: _capturedOf(raw['items']),
+          corrupt: _intOf(raw['corrupt']),
+          pending: _intOf(raw['pending']),
+        );
+      }
+      // 老原生实现直接返回数组：当成「没有坏项」处理，不要让整批失败。
+      return NotificationDrainResult(items: _capturedOf(raw));
     } on MissingPluginException {
-      return const <CapturedNotification>[];
+      return const NotificationDrainResult();
+    } on PlatformException catch (error) {
+      throw NotificationBridgeException(error.code, error.message ?? '');
+    }
+  }
+
+  @override
+  Future<int> ack(List<String> entryIds) async {
+    if (entryIds.isEmpty) {
+      return 0;
+    }
+    try {
+      final Object? raw = await _channel.invokeMethod<Object?>(
+        'ack',
+        <String, Object?>{'entryIds': entryIds},
+      );
+      return _intOf(raw);
+    } on MissingPluginException {
+      return 0;
     } on PlatformException catch (error) {
       throw NotificationBridgeException(error.code, error.message ?? '');
     }
@@ -317,6 +387,12 @@ class PlatformNotificationListenerGateway
   Future<NotificationSyncResult> syncActive() async {
     try {
       final Object? raw = await _channel.invokeMethod<Object?>('syncActive');
+      if (raw is Map) {
+        return NotificationSyncResult(
+          items: _capturedOf(raw['items']),
+          corrupt: _intOf(raw['corrupt']),
+        );
+      }
       return NotificationSyncResult(items: _capturedOf(raw));
     } on MissingPluginException {
       return const NotificationSyncResult(

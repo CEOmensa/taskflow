@@ -33,12 +33,16 @@ class CapturedMessageLine {
     if (raw is! Map) {
       return null;
     }
+    // 0 表示「系统没给时间」——原生侧 `bundle.getLong("time", 0L)` 的缺省值。
+    // 不能把它变成 1970-01-01，那会被当成一个真实存在的时间显示出来。
     final Object? stamp = raw['timestamp'];
     DateTime? at;
     if (stamp is int) {
-      at = DateTime.fromMillisecondsSinceEpoch(stamp);
+      at = stamp > 0 ? DateTime.fromMillisecondsSinceEpoch(stamp) : null;
     } else if (stamp is num) {
-      at = DateTime.fromMillisecondsSinceEpoch(stamp.toInt());
+      at = stamp.toInt() > 0
+          ? DateTime.fromMillisecondsSinceEpoch(stamp.toInt())
+          : null;
     }
     final CapturedMessageLine line = CapturedMessageLine(
       text: _textOf(raw['text']),
@@ -71,6 +75,7 @@ class CapturedNotification {
     this.conversationTitle,
     this.messages = const <CapturedMessageLine>[],
     this.capturedAt,
+    this.entryId,
   });
 
   /// 发通知的应用包名。**唯一必填字段**——没有它连来源都写不出来。
@@ -110,6 +115,32 @@ class CapturedNotification {
   /// 原生侧把这条通知写进队列的时间。与 [postedAt] 不同：
   /// 一次"同步当前通知"会把几小时前的通知一起收进来。
   final DateTime? capturedAt;
+
+  /// 原生暂存里这一条的唯一标识（V2.18）。
+  ///
+  /// Dart 侧处理完、写库成功后用它逐条确认删除；在此之前暂存项一直留着。
+  /// 从测试或 `syncActive` 直接构造时可以为空——为空表示「不在暂存里」，
+  /// 不需要确认。
+  final String? entryId;
+
+  /// 换一个暂存条目 id（测试与 fake 网关用）。
+  CapturedNotification withEntryId(String id) {
+    return CapturedNotification(
+      packageName: packageName,
+      key: key,
+      postedAt: postedAt,
+      title: title,
+      text: text,
+      bigText: bigText,
+      subText: subText,
+      textLines: textLines,
+      category: category,
+      conversationTitle: conversationTitle,
+      messages: messages,
+      capturedAt: capturedAt,
+      entryId: id,
+    );
+  }
 
   /// 有没有任何可保存的文本。
   bool get hasAnyText {
@@ -187,6 +218,7 @@ class CapturedNotification {
           : (captured is num
               ? DateTime.fromMillisecondsSinceEpoch(captured.toInt())
               : null),
+      entryId: _textOf(raw['entryId']),
     );
   }
 }

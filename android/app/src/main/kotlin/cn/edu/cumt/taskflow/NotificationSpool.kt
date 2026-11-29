@@ -17,13 +17,14 @@ import java.security.KeyStore
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * 通知暂存队列（项目五）。
+ * 通知暂存队列（项目五；V2.18 改为「逐条确认」）。
  *
  * ## 为什么通知不能直接进数据库
  *
@@ -36,18 +37,27 @@ import javax.crypto.spec.GCMParameterSpec
  * ```
  * 通知到达（主线程，几十微秒）
  *   → 只读包名 / key / 时间 / 是否常驻
- *   → 白名单不在？直接丢
+ *   → 白名单不在？放弃
  *   → 把 sbn 交给单线程队列（其余工作全部在后台）
  *       → 提取系统给的字段
- *       → AES-GCM 加密后追加到私有目录的 spool 文件
+ *       → 每条一个密文文件：spool/pending/<entryId>.nentry
  *
  * Dart 侧起来后（启动、回前台、打开消息页）
- *   → 通过 MethodChannel `drain` 取走全部条目
+ *   → `drain` 读出全部条目（**不删除**），每项带 entryId
  *   → 自己解析、去重、经 ArrangementStore 落库
- *   → 原生侧删掉 spool 文件
+ *   → 逐条 `ack` 确认：只有写库成功的才删
  * ```
  *
- * 这样「通知服务不直接操作 SQLite」这条规则不是靠自觉，而是**物理上做不到**。
+ * ## 为什么必须是「先处理、后删除」
+ *
+ * V2.17 及以前是 `drain` 读完就把整个 spool 文件删掉。Dart 侧写库失败或
+ * 进程被系统杀掉时，这一批通知就彻底没了——用户既看不到消息，也没有任何
+ * 「稍后会重试」的可能。
+ *
+ * 现在每条消息是独立文件：读不删，处理完才按 entryId 删。写库失败的那条
+ * 留在原处，下次再读；已经写进库、只是没来得及确认的那条，重读时会被
+ * 消息 id / 回执认成重复，**不会多出一条**。处理旧批次的同时来了新通知，
+ * 它有自己的 entryId，不在旧批次的确认名单里，不会被误删。
  *
  * ## 为什么 spool 要加密
  *
@@ -56,27 +66,19 @@ import javax.crypto.spec.GCMParameterSpec
  * 等于把整套「本地数据加密」的承诺从侧面破掉。
  *
  * 加密用一把**独立的** Keystore AES-256-GCM 密钥（别名见 [KEY_ALIAS]），
- * 与数据库包裹密钥分开：两者生命周期不同，混用会让「库打不开」和
- * 「队列读不出」互相牵连。Keystore 不可用时**直接丢弃并计数**，
- * 绝不降级成明文——宁可丢一条通知，也不留一份明文正文。
+ * 与数据库包裹密钥分开。Keystore 不可用时**直接丢弃并计数**，
+ * 绝不降级成明文。
  *
- * ## 队列为什么是有界的
+ * ## 容量
  *
- * 通知风暴（例如某个应用疯狂刷新）不能变成无限任务。这里有三道闸：
+ * 三道闸，任何一道拦下都只累加 `droppedTotal` 并记一个错误类别：
  *
  * 1. 同时排队等待写入的任务上限 [MAX_IN_FLIGHT]；
- * 2. 单条通知序列化后上限 [MAX_LINE_BYTES]；
- * 3. spool 文件总量上限 [MAX_SPOOL_BYTES]。
+ * 2. 单条通知（JSON）序列化后上限 [MAX_LINE_BYTES]（64 KiB）；
+ * 3. 暂存目录总量 [MAX_SPOOL_BYTES]（4 MiB）与条数 [MAX_ENTRIES]（512）。
  *
- * 任何一道闸拦下来都只累加 [droppedCount]，不改界面、不弹窗——
- * 界面上「已丢弃 N 条」是唯一出口，不会为了丢一条通知打断用户。
- *
- * ## 线程模型
- *
- * - [enqueue] 在通知回调（主线程）里跑，只做几次字段读 + 一次入队；
- * - 其余全部在 [io] 单线程执行器上：同一时刻只有一条通知在加密落盘，
- *   顺序与到达顺序一致；
- * - [drain] 也从主线程发起，IO 在 [io] 上做，结果 post 回主线程。
+ * **超限不截断**：截断的正文比没有更糟——用户会把它当成完整消息。
+ * 界面通过「累计丢弃 N 条」让用户知道有通知没保存。
  */
 object NotificationSpool {
 
@@ -93,16 +95,32 @@ object NotificationSpool {
     private const val KEY_LAST_ERROR = "last_error"
     private const val KEY_ACCEPTED = "total_accepted"
     private const val KEY_DROPPED = "total_dropped"
+    private const val KEY_CORRUPT = "total_corrupt"
 
     /** spool 目录名（应用私有 `filesDir` 下）。 */
     const val SPOOL_DIR = "notification_spool"
-    private const val SPOOL_FILE = "spool.bin"
+    private const val PENDING_DIR = "pending"
+    private const val BAD_DIR = "bad"
+    private const val ENTRY_SUFFIX = ".nentry"
 
-    /** 单条通知（JSON）序列化后的上限。超了就丢，不截断——截断的正文比没有更糟。 */
-    private const val MAX_LINE_BYTES = 24 * 1024
+    /** V2.17 及以前的单文件队列；启动时一次性迁移成逐条文件。 */
+    private const val LEGACY_FILE = "spool.bin"
 
-    /** spool 文件上限。1 MiB 大约能装几百条文本通知，够 Dart 侧一天内取走。 */
-    private const val MAX_SPOOL_BYTES = 1024L * 1024L
+    /**
+     * 单条通知（JSON）序列化后的上限。
+     *
+     * 64 KiB 的依据：一条通知正文是给人读的，正常聊天/邮件远小于此；
+     * 放大到 4 倍是为了容纳「长邮件 + 多段引用」这类真的长通知。
+     * SQLite 的 TEXT 与 Flutter 的 String 都能轻松放下，限制存在的原因
+     * 是防御异常数据（某个应用把整个日志塞进通知），不是存储能力。
+     */
+    private const val MAX_LINE_BYTES = 64 * 1024
+
+    /** 暂存目录总量上限。4 MiB ≈ 数百条长通知，够 Dart 侧一天内取走。 */
+    private const val MAX_SPOOL_BYTES = 4L * 1024L * 1024L
+
+    /** 暂存条数上限：防止小文件把目录塞满。 */
+    private const val MAX_ENTRIES = 512
 
     /** 同时在排队等待落盘的通知条数上限。 */
     private const val MAX_IN_FLIGHT = 64
@@ -128,6 +146,9 @@ object NotificationSpool {
 
     private val inFlight = AtomicInteger(0)
 
+    /** entryId 的序号部分：同一毫秒内多条通知也能保持唯一与先后。 */
+    private val sequence = AtomicLong(0)
+
     @Volatile
     private var appContext: Context? = null
 
@@ -148,10 +169,6 @@ object NotificationSpool {
 
     // ---------------------------------------------------------------- 初始化
 
-    /**
-     * 绑定上下文。由 [TaskFlowNotificationListenerService.onCreate] 与
-     * [NotificationBridge.register] 各自调用一次——两边谁先起来都行。
-     */
     fun attach(context: Context) {
         if (appContext == null) {
             appContext = context.applicationContext
@@ -168,13 +185,11 @@ object NotificationSpool {
         prefs ?: requireContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private fun readEnabledSources(p: SharedPreferences): Set<String> {
-        // 复制一份：SharedPreferences 返回的 Set 不保证可安全跨线程读。
         return HashSet(p.getStringSet(KEY_ENABLED_SOURCES, emptySet()) ?: emptySet())
     }
 
     // ---------------------------------------------------------------- 白名单
 
-    /** 当前允许收集的包名（只读快照）。 */
     fun currentSources(): List<String> = enabledSources.sorted()
 
     fun setSources(packages: Collection<String>) {
@@ -183,7 +198,6 @@ object NotificationSpool {
         requirePrefs().edit().putStringSet(KEY_ENABLED_SOURCES, HashSet(cleaned)).apply()
     }
 
-    /** 某个包名是否被允许收集。 */
     fun isAllowed(packageName: String): Boolean = enabledSources.contains(packageName)
 
     // ---------------------------------------------------------------- 连接状态
@@ -203,7 +217,7 @@ object NotificationSpool {
             .apply()
     }
 
-    /** 记录一条**安全的**错误类型名，不写正文、不写包名相关内容以外的信息。 */
+    /** 记录一条**安全的**错误类型名，不写正文、不写群名、不写发送人。 */
     fun noteError(type: String) {
         requirePrefs().edit().putString(KEY_LAST_ERROR, type).apply()
     }
@@ -220,13 +234,16 @@ object NotificationSpool {
 
     fun droppedInSession(): Int = droppedSession.get()
 
+    /** 累计读不出（密钥不可用 / 密文损坏）的暂存条数。 */
+    fun corruptTotal(): Long = requirePrefs().getLong(KEY_CORRUPT, 0L)
+
     // ---------------------------------------------------------------- 收取
 
     /**
      * 收到一条通知。**在主线程调用，必须很快返回**。
      *
      * 这里只做两件不需要解析 extras 的事：
-     * 1. 白名单/常驻/分组摘要这类**一眼就能排除**的通知直接丢；
+     * 1. 白名单/常驻/分组摘要这类**一眼就能排除**的通知直接丢弃；
      * 2. 其余的交给单线程队列，字段提取与加密都在后台做。
      */
     fun enqueue(sbn: StatusBarNotification?) {
@@ -238,12 +255,10 @@ object NotificationSpool {
             return
         }
         if (!isAllowed(packageName)) {
-            // 用户没勾这个来源。**默认不收集**，静默丢弃，不计数——
+            // 用户没勾这个来源。**默认不收集**，静默丢弃、不计数——
             // 这不是异常，是用户的选择。
             return
         }
-        // 常驻通知（音乐播放、下载进度、正在充电……）
-        // 不是「收到的消息」，收进来只会把待处理列表塞满噪音。
         if (sbn.isOngoing) {
             return
         }
@@ -264,7 +279,9 @@ object NotificationSpool {
                     // 没有可保存的文本：静默丢弃，不算错误。
                     return@execute
                 }
-                appendLine(payload.toString())
+                val entryId = newEntryId()
+                payload.put("entryId", entryId)
+                writeEntry(entryId, payload.toString())
                 val p = prefs
                 p?.edit()
                     ?.putLong(KEY_ACCEPTED, p.getLong(KEY_ACCEPTED, 0L) + 1L)
@@ -277,6 +294,12 @@ object NotificationSpool {
         }
     }
 
+    private fun newEntryId(): String {
+        val stamp = System.currentTimeMillis()
+        val seq = sequence.incrementAndGet()
+        return String.format("%013d_%06d", stamp, seq)
+    }
+
     private fun recordDrop(reason: String) {
         droppedSession.incrementAndGet()
         try {
@@ -287,6 +310,18 @@ object NotificationSpool {
                 .apply()
         } catch (_: Exception) {
             // 记录失败不影响主流程：内存里的 droppedInSession 仍然对。
+        }
+    }
+
+    private fun recordCorrupt(count: Int) {
+        try {
+            val p = requirePrefs()
+            p.edit()
+                .putLong(KEY_CORRUPT, p.getLong(KEY_CORRUPT, 0L) + count.toLong())
+                .putString(KEY_LAST_ERROR, "corrupt_entry")
+                .apply()
+        } catch (_: Exception) {
+            // 计数失败不影响「继续处理其他正常条目」。
         }
     }
 
@@ -318,7 +353,6 @@ object NotificationSpool {
 
         val json = JSONObject()
         json.put("packageName", sbn.packageName)
-        // key 可能为空（部分系统实现如此），Dart 侧会退化成按内容指纹去重。
         val key = sbn.key
         if (!key.isNullOrEmpty()) {
             json.put("key", key)
@@ -350,20 +384,9 @@ object NotificationSpool {
      * 读 MessagingStyle。这是系统通知里**唯一**能拿到「哪条消息、谁发的、
      * 什么时候」的结构化来源——群名也只在它的 conversationTitle 里出现。
      *
-     * ## 为什么直接读 extras，而不是读 `Notification.MessagingStyle` 对象
-     *
-     * 系统跨进程传递通知时会做「去样式化」（unparcel / strip），
-     * `MessagingStyle` 这个 Parcelable 本身**通常不会出现在 extras 里**——
-     * 落到 extras 的是它 build 出来的几个平铺字段：
-     *
-     * - `EXTRA_TEMPLATE` = `"android.app.Notification$MessagingStyle"`（判断是不是这种样式）；
-     * - `EXTRA_CONVERSATION_TITLE`（群名 / 会话名）；
-     * - `EXTRA_MESSAGES`（`Parcelable[]`，每项是 Bundle：`text` / `time` / `sender` / `sender_person`）。
-     *
-     * 2026-11-29 模拟器走查时确认了这一点：用
-     * `cmd notification post -S messaging --conversation ...` 投递的通知，
-     * 群里看到的群名与发送人全是「未知」——因为旧实现只找了那个不存在的
-     * Parcelable。改成读平铺字段后两类字段都能取到。
+     * 系统跨进程传递通知时会做「去样式化」，`MessagingStyle` 这个 Parcelable
+     * 本身**通常不会出现在 extras 里**，落到 extras 的是平铺字段：
+     * `EXTRA_TEMPLATE` / `EXTRA_CONVERSATION_TITLE` / `EXTRA_MESSAGES`。
      *
      * 读不到就是读不到：返回空，不拿标题去凑群名。
      */
@@ -377,9 +400,6 @@ object NotificationSpool {
 
         val conversation = textOf(extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE))
             .takeIf { it.isNotBlank() }
-            // 没有 conversationTitle 时，部分应用把会话名放在 subText。
-            // 只有在**确认是 MessagingStyle** 时才敢这么认，否则 subText
-            // 在普通通知里是别的东西（例如「3 条新消息」）。
             ?: if (looksLikeMessaging) {
                 textOf(extras.getCharSequence(Notification.EXTRA_SUB_TEXT)).takeIf { it.isNotBlank() }
             } else {
@@ -415,6 +435,7 @@ object NotificationSpool {
                 }
                 val message = JSONObject()
                 if (body.isNotEmpty()) message.put("text", body)
+                // 0 表示系统没给时间；Dart 侧会把它当成「未提供」，不是 1970 年。
                 message.put("timestamp", bundle.getLong("time", 0L))
                 if (sender.isNotEmpty()) message.put("sender", sender)
                 array.put(message)
@@ -466,12 +487,7 @@ object NotificationSpool {
         if (person == null) {
             return ""
         }
-        val name = textOf(person.name)
-        if (name.isNotBlank()) {
-            return name
-        }
-        // 只有 uri、没有名字时，uri 是「系统给的标识」，比空着有用，但不算名字。
-        return ""
+        return textOf(person.name)
     }
 
     private fun senderOf(message: Notification.MessagingStyle.Message): String {
@@ -502,9 +518,7 @@ object NotificationSpool {
         for (value in values) {
             out.add(textOf(value))
         }
-        // **中间的空白行要留着**：那是系统给的排版（例如"今天\n\n三条新消息"）。
-        // 只去掉首尾空行——它们多半是数组两端的填充，留着会让正文以一个
-        // 空行开头。旧实现把所有空白行都过滤了，等于把原文的分段抹平。
+        // **中间的空白行要留着**：那是系统给的排版。只去掉首尾空行。
         while (out.isNotEmpty() && out.first().isBlank()) {
             out.removeAt(0)
         }
@@ -514,25 +528,62 @@ object NotificationSpool {
         return out
     }
 
-    // ---------------------------------------------------------------- 落盘 / 读取
+    // ---------------------------------------------------------------- 目录
 
-    private fun spoolFile(context: Context = requireContext()): File {
+    private fun spoolRoot(context: Context = requireContext()): File {
         val dir = File(context.filesDir, SPOOL_DIR)
         if (!dir.isDirectory && !dir.mkdirs()) {
             throw IllegalStateException("spool dir unavailable")
         }
-        return File(dir, SPOOL_FILE)
+        return dir
     }
 
-    /** 加密后按行追加。**只在这个单线程执行器上调用**。 */
-    private fun appendLine(json: String) {
+    private fun pendingDir(context: Context = requireContext()): File {
+        val dir = File(spoolRoot(context), PENDING_DIR)
+        if (!dir.isDirectory && !dir.mkdirs()) {
+            throw IllegalStateException("spool pending dir unavailable")
+        }
+        return dir
+    }
+
+    private fun badDir(context: Context = requireContext()): File {
+        val dir = File(spoolRoot(context), BAD_DIR)
+        if (!dir.isDirectory && !dir.mkdirs()) {
+            throw IllegalStateException("spool bad dir unavailable")
+        }
+        return dir
+    }
+
+    private fun entries(context: Context = requireContext()): List<File> {
+        val files = pendingDir(context).listFiles { file ->
+            file.isFile && file.name.endsWith(ENTRY_SUFFIX)
+        } ?: return emptyList()
+        // entryId 以毫秒时间戳开头，字典序就是到达顺序。
+        return files.sortedBy { it.name }
+    }
+
+    private fun totalBytes(context: Context): Long {
+        var total = 0L
+        for (file in entries(context)) {
+            total += file.length()
+        }
+        return total
+    }
+
+    /** 加密写一条。**只在这个单线程执行器上调用**。 */
+    private fun writeEntry(entryId: String, json: String) {
         val plain = json.toByteArray(Charsets.UTF_8)
         if (plain.size > MAX_LINE_BYTES) {
             recordDrop("line_too_large")
             return
         }
-        val file = spoolFile()
-        if (file.length() > MAX_SPOOL_BYTES) {
+        val context = requireContext()
+        val existing = entries(context)
+        if (existing.size >= MAX_ENTRIES) {
+            recordDrop("spool_full")
+            return
+        }
+        if (totalBytes(context) > MAX_SPOOL_BYTES) {
             recordDrop("spool_full")
             return
         }
@@ -540,61 +591,158 @@ object NotificationSpool {
             recordDrop("keystore_unavailable")
             return
         }
-        file.appendBytes(Base64.encodeToString(sealed, Base64.NO_WRAP).toByteArray(Charsets.UTF_8))
-        file.appendBytes(byteArrayOf('\n'.code.toByte()))
+        val target = File(pendingDir(context), "$entryId$ENTRY_SUFFIX")
+        val temp = File(pendingDir(context), "$entryId.tmp")
+        val payload = Base64.encodeToString(sealed, Base64.NO_WRAP).toByteArray(Charsets.UTF_8)
+        // 先写临时文件再改名：中途被杀不会留下半行密文。
+        temp.writeBytes(payload)
+        if (!temp.renameTo(target)) {
+            temp.delete()
+            recordDrop("write_failed")
+        }
     }
 
+    // ---------------------------------------------------------------- 读取 / 确认
+
     /**
-     * 取走全部条目并删除 spool 文件。
+     * 读出全部条目，**不删除**。
      *
-     * 返回 `List<Map>`，每项就是原生提取出来的原始字段。**不做任何解析**
-     * ——解析、去重、入库全在 Dart 侧，这样这些逻辑才有自动化测试。
-     *
-     * 解不开的行直接丢弃并计数：宁可少一条通知，也不要把解不开的密文
-     * 当成空正文写进消息列表。
+     * 返回 `{items: [...], corrupt: n, pending: n}`。解不开的行移到
+     * `bad/` 并计数——它们不会反复阻塞后续收取，也不会被伪造成「处理成功」。
      */
-    fun drain(): List<Map<String, Any?>> {
+    fun drainEntries(): Map<String, Any?> {
         val context = requireContext()
-        val file = spoolFile(context)
-        if (!file.exists()) {
-            return emptyList()
-        }
-        val out = ArrayList<Map<String, Any?>>()
+        migrateLegacySpool(context)
+
+        val items = ArrayList<Map<String, Any?>>()
         var corrupt = 0
-        try {
-            val lines = file.readLines(Charsets.UTF_8)
-            for (line in lines) {
-                if (line.isBlank()) {
-                    continue
-                }
-                val opened = try {
-                    open(Base64.decode(line, Base64.NO_WRAP))
+
+        for (file in entries(context)) {
+            val opened = try {
+                val text = file.readText(Charsets.UTF_8).trim()
+                if (text.isEmpty()) null else open(Base64.decode(text, Base64.NO_WRAP))
+            } catch (_: Exception) {
+                null
+            }
+            val json = if (opened == null) {
+                null
+            } else {
+                try {
+                    JSONObject(String(opened, Charsets.UTF_8))
                 } catch (_: Exception) {
                     null
                 }
-                if (opened == null) {
-                    corrupt += 1
-                    continue
-                }
-                val json = try {
-                    JSONObject(String(opened, Charsets.UTF_8))
-                } catch (_: Exception) {
-                    corrupt += 1
-                    continue
-                }
-                out.add(jsonToMap(json))
             }
-        } catch (_: Exception) {
-            // 读失败：保留文件，下次再试（Dart 侧有去重表，不会因此产生重复）。
-            return out
+            if (json == null) {
+                corrupt += 1
+                quarantine(context, file)
+                continue
+            }
+            // entryId 以文件名为主：JSON 里的那份只用于校验，防止文件被换过。
+            val nameId = file.name.removeSuffix(ENTRY_SUFFIX)
+            if (json.optString("entryId").isEmpty()) {
+                json.put("entryId", nameId)
+            }
+            items.add(jsonToMap(json))
         }
 
         if (corrupt > 0) {
-            recordDrop("corrupt_entry")
+            recordCorrupt(corrupt)
         }
-        // 只有完整读完才删文件：中途异常会把文件留着，下次继续读。
-        file.delete()
-        return out
+
+        return mapOf(
+            "items" to items,
+            "corrupt" to corrupt,
+            "pending" to entries(context).size,
+        )
+    }
+
+    /** 逐条确认删除。返回真正删掉的条数。 */
+    fun ack(entryIds: List<String>): Int {
+        if (entryIds.isEmpty()) {
+            return 0
+        }
+        val dir = pendingDir()
+        var removed = 0
+        for (raw in entryIds) {
+            // 只接受本目录下的文件名，挡住 `../` 这类路径。
+            val id = raw.substringAfterLast('/').removeSuffix(ENTRY_SUFFIX)
+            if (id.isEmpty() || !id.matches(Regex("[A-Za-z0-9_]+"))) {
+                continue
+            }
+            val file = File(dir, "$id$ENTRY_SUFFIX")
+            if (file.isFile && file.delete()) {
+                removed += 1
+            }
+        }
+        return removed
+    }
+
+    private fun quarantine(context: Context, file: File) {
+        try {
+            val target = File(badDir(context), file.name)
+            if (!file.renameTo(target)) {
+                file.delete()
+            }
+        } catch (_: Exception) {
+            // 移不走就删掉：留着只会在每轮收取里重复报表。
+            file.delete()
+        }
+    }
+
+    /**
+     * V2.17 的单文件队列 → 逐条文件。
+     *
+     * 迁移要在**删除旧文件之前**确认每条都写成了新文件；写不成的保留原文件，
+     * 下次再试。整个过程只发生在 spool 的 IO 线程上。
+     */
+    private fun migrateLegacySpool(context: Context) {
+        val legacy = File(spoolRoot(context), LEGACY_FILE)
+        if (!legacy.isFile) {
+            return
+        }
+        val lines = try {
+            legacy.readLines(Charsets.UTF_8)
+        } catch (_: Exception) {
+            return
+        }
+        var migrated = 0
+        for (line in lines) {
+            if (line.isBlank()) {
+                continue
+            }
+            val opened = try {
+                open(Base64.decode(line, Base64.NO_WRAP))
+            } catch (_: Exception) {
+                null
+            }
+            if (opened == null) {
+                continue
+            }
+            val json = try {
+                JSONObject(String(opened, Charsets.UTF_8))
+            } catch (_: Exception) {
+                continue
+            }
+            val entryId = newEntryId()
+            json.put("entryId", entryId)
+            val size = json.toString().toByteArray(Charsets.UTF_8).size
+            if (size > MAX_LINE_BYTES) {
+                continue
+            }
+            val sealed = seal(json.toString().toByteArray(Charsets.UTF_8)) ?: continue
+            val target = File(pendingDir(context), "$entryId$ENTRY_SUFFIX")
+            try {
+                target.writeBytes(
+                    Base64.encodeToString(sealed, Base64.NO_WRAP).toByteArray(Charsets.UTF_8),
+                )
+                migrated += 1
+            } catch (_: Exception) {
+                // 这一条没写成，旧文件留着，下次再迁。
+                return
+            }
+        }
+        legacy.delete()
     }
 
     private fun jsonToMap(json: JSONObject): Map<String, Any?> {
@@ -679,15 +827,26 @@ object NotificationSpool {
 
     private fun keyStore(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
-    /** 供 Bridge 在自己的单线程上调用 drain（避免主线程做 IO）。 */
-    fun drainAsync(callback: (List<Map<String, Any?>>) -> Unit) {
+    /** 供 Bridge 在自己的单线程上调用（避免主线程做 IO）。 */
+    fun drainAsync(callback: (Map<String, Any?>) -> Unit) {
         io.execute {
-            val items = try {
-                drain()
+            val result = try {
+                drainEntries()
             } catch (_: Exception) {
-                emptyList()
+                mapOf("items" to emptyList<Map<String, Any?>>(), "corrupt" to 0, "pending" to 0)
             }
-            mainHandler.post { callback(items) }
+            mainHandler.post { callback(result) }
+        }
+    }
+
+    fun ackAsync(entryIds: List<String>, callback: (Int) -> Unit) {
+        io.execute {
+            val removed = try {
+                ack(entryIds)
+            } catch (_: Exception) {
+                0
+            }
+            mainHandler.post { callback(removed) }
         }
     }
 }

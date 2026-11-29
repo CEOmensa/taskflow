@@ -98,8 +98,13 @@ void main() {
       expect(draft, isNotNull);
       expect(draft!.body, '第一条消息内容\n第二条消息内容');
       expect(draft.origin.groupName, '测试群A');
-      expect(draft.origin.sender, '成员乙');
+      // V2.18：两条消息两个发送人，不再拿最后一条的发送人代表全部。
+      expect(draft.origin.sender, isNull);
+      expect(draft.origin.multipleSenders, isTrue);
       expect(draft.origin.type, MessageSourceType.group);
+      expect(draft.messageLines.length, 2);
+      expect(draft.messageLines.first.sender, '成员甲');
+      expect(draft.messageLines.last.sender, '成员乙');
     });
 
     test('系统只给了截断正文：原样保存，不补写、不猜后半句', () {

@@ -1,7 +1,7 @@
 name: taskflow
-description: "TaskFlow Offline 1.0 - 项目五补充：通知长正文完整展示与标题生成（原文不改写、来源不猜测）"
+description: "TaskFlow Offline 1.0 - 项目五补充：通知可靠性与多条消息对应（逐条发送人、更新不丢、确认式暂存）"
 publish_to: 'none'
-version: 2.17.0+41
+version: 2.18.0+42
 
 environment:
   sdk: '>=3.13.0 <4.0.0'

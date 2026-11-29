@@ -1,5 +1,6 @@
 import '../../core/utils/app_clock.dart';
 import '../../core/utils/date_utils.dart';
+import 'message_line.dart';
 import 'message_origin.dart';
 
 // 来源相关的类型（`MessageSource` / `MessageSourceType` / `MessageOrigin`）
@@ -39,6 +40,12 @@ class InboxMessage {
     this.convertedToTask = false,
     this.convertedTaskId,
     this.notificationTitle = '',
+    this.messageLines = const <MessageLine>[],
+    this.notificationExtraText = '',
+    this.notificationRevision = 0,
+    this.notificationKey = '',
+    this.bodyMerged = false,
+    this.messageLinesUnknown = false,
   });
 
   final String id;
@@ -81,6 +88,34 @@ class InboxMessage {
   /// 所以绝不拿它当 [summary]，也不拿它填 [origin] 的字段。详情页把它原样
   /// 展示成「系统通知标题」，让用户自己判断它是什么。
   final String notificationTitle;
+
+  /// 系统通知里携带的结构化消息（V2.18，逐条带发送人与时间）。
+  final List<MessageLine> messageLines;
+
+  /// 结构化消息之外、系统另外提供的有效文本（V2.18）。
+  final String notificationExtraText;
+
+  /// 同一通知的第几次内容变化；0 = 第一次收到（V2.18）。
+  final int notificationRevision;
+
+  /// `StatusBarNotification.key`，只用于串联同一条通知的更新（V2.18）。
+  final String notificationKey;
+
+  /// 正文是否由多个系统字段合并而成（V2.18）。
+  final bool bodyMerged;
+
+  /// 历史数据没有逐条记录（V2.17 及以前）。
+  final bool messageLinesUnknown;
+
+  /// 这条消息是否带着「系统通知」的痕迹。
+  ///
+  /// 用于在转清单面板里决定要不要写「内容来自系统通知」那几句边界说明。
+  /// 手动录入的消息这四项全空，不会被误标。
+  bool get hasNotificationDetails =>
+      messageLines.isNotEmpty ||
+      messageLinesUnknown ||
+      notificationKey.isNotEmpty ||
+      notificationTitle.isNotEmpty;
 
   /// 是否已经转化为任务。
   ///
@@ -139,6 +174,12 @@ class InboxMessage {
     bool? convertedToTask,
     String? convertedTaskId,
     String? notificationTitle,
+    List<MessageLine>? messageLines,
+    String? notificationExtraText,
+    int? notificationRevision,
+    String? notificationKey,
+    bool? bodyMerged,
+    bool? messageLinesUnknown,
     // 撤销转化要把状态和关联一起退回，光靠 `?? this.x` 表达不了「置空」。
     bool clearConversion = false,
   }) {
@@ -154,6 +195,13 @@ class InboxMessage {
       convertedTaskId:
           clearConversion ? null : (convertedTaskId ?? this.convertedTaskId),
       notificationTitle: notificationTitle ?? this.notificationTitle,
+      messageLines: messageLines ?? this.messageLines,
+      notificationExtraText:
+          notificationExtraText ?? this.notificationExtraText,
+      notificationRevision: notificationRevision ?? this.notificationRevision,
+      notificationKey: notificationKey ?? this.notificationKey,
+      bodyMerged: bodyMerged ?? this.bodyMerged,
+      messageLinesUnknown: messageLinesUnknown ?? this.messageLinesUnknown,
     );
   }
 

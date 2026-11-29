@@ -20,6 +20,7 @@ library;
 
 import '../../shared/models/arrangement.dart';
 import '../../shared/models/inbox_message.dart';
+import '../../shared/models/message_line.dart';
 import '../../shared/models/task_item.dart';
 import 'database_schema.dart';
 
@@ -139,6 +140,14 @@ Map<String, Object?> arrangementToRow(
     'original_text': arrangement.originalText,
     'message_summary': arrangement.messageSummary,
     'notification_title': arrangement.notificationTitle,
+    // 一定写字符串（可能是 '[]'）：NULL 专门留给「V2.17 及以前没有逐条记录」。
+    'notification_messages': MessageLine.encodeList(arrangement.messageLines),
+    'notification_extra_text': arrangement.notificationExtraText,
+    'notification_revision': arrangement.notificationRevision,
+    'notification_key': arrangement.notificationKey.isEmpty
+        ? null
+        : arrangement.notificationKey,
+    'body_merged': arrangement.bodyMerged ? 1 : 0,
     'origin_app': origin?.app?.name,
     'origin_app_name': origin?.appName,
     'origin_type': origin?.type?.name,
@@ -181,7 +190,24 @@ Arrangement arrangementFromRow(Map<String, Object?> row) {
     throw const DataCorruptionFailure('id', '主键为空');
   }
 
-  final MessageOrigin? origin = _originFromRow(row);
+  // 先解析接收方式与逐条消息：这两样决定「多位发送人」和「历史未记录」，
+  // 而来源对象的构造要用到它们。
+  final CaptureChannel captureChannel = _optionalEnumByName(
+    CaptureChannel.values,
+    row['capture_channel'] as String?,
+    field: 'capture_channel',
+  ) ?? CaptureChannel.manual;
+  final Object? rawMessages = row['notification_messages'];
+  final bool linesUnknown =
+      rawMessages == null && captureChannel == CaptureChannel.notification;
+  final List<MessageLine> lines = rawMessages == null
+      ? const <MessageLine>[]
+      : MessageLine.decodeList(rawMessages.toString());
+  // 「多位发送人」从落库的逐条消息里数出来，不额外存一列：
+  // 存了就有两个真相，改一处忘一处时会互相矛盾。
+  final bool multipleSenders = _distinctSenderCount(lines) >= 2;
+  final MessageOrigin? origin =
+      _originFromRow(row, multipleSenders: multipleSenders);
 
   return Arrangement(
     id: id.toString(),
@@ -189,14 +215,17 @@ Arrangement arrangementFromRow(Map<String, Object?> row) {
     originalText: (row['original_text'] as String?) ?? '',
     messageSummary: (row['message_summary'] as String?) ?? '',
     notificationTitle: (row['notification_title'] as String?) ?? '',
+    messageLines: lines,
+    notificationExtraText:
+        (row['notification_extra_text'] as String?) ?? '',
+    notificationRevision: _intOrNull(row['notification_revision']) ?? 0,
+    notificationKey: (row['notification_key'] as String?) ?? '',
+    bodyMerged: _intToBool(row['body_merged'], defaultValue: false),
+    messageLinesUnknown: linesUnknown,
     origin: origin,
     // 非核心字段：读不出来就按「手动录入」。历史数据确实都没经过通知监听，
     // 所以这个默认值是事实，不是兜底猜测。
-    captureChannel: _optionalEnumByName(
-      CaptureChannel.values,
-      row['capture_channel'] as String?,
-      field: 'capture_channel',
-    ) ?? CaptureChannel.manual,
+    captureChannel: captureChannel,
     receivedAt: _dateOrNull(row['received_at'], 'received_at'),
     messageState: _enumByName(
       MessageState.values,
@@ -261,7 +290,10 @@ Arrangement arrangementFromRow(Map<String, Object?> row) {
   );
 }
 
-MessageOrigin? _originFromRow(Map<String, Object?> row) {
+MessageOrigin? _originFromRow(
+  Map<String, Object?> row, {
+  bool multipleSenders = false,
+}) {
   final MessageSource? app = _optionalEnumByName(
     MessageSource.values,
     row['origin_app'] as String?,
@@ -281,7 +313,8 @@ MessageOrigin? _originFromRow(Map<String, Object?> row) {
       appName == null &&
       type == null &&
       group == null &&
-      sender == null) {
+      sender == null &&
+      !multipleSenders) {
     // 全部为空：靠 origin_present 区分「没有来源」和「来源未知」。
     return present ? MessageOrigin.unknown : null;
   }
@@ -291,7 +324,19 @@ MessageOrigin? _originFromRow(Map<String, Object?> row) {
     type: type,
     groupName: group,
     sender: sender,
+    multipleSenders: multipleSenders,
   );
+}
+
+int _distinctSenderCount(List<MessageLine> lines) {
+  final Set<String> senders = <String>{};
+  for (final MessageLine line in lines) {
+    final String? sender = line.sender?.trim();
+    if (sender != null && sender.isNotEmpty) {
+      senders.add(sender);
+    }
+  }
+  return senders.length;
 }
 
 int? _intOrNull(Object? raw) {

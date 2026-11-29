@@ -8,6 +8,7 @@ import '../../features/inbox/mock/inbox_mock_data.dart';
 import '../../features/tasks/mock/tasks_mock_data.dart';
 import '../models/arrangement.dart';
 import '../models/inbox_message.dart';
+import '../models/message_line.dart';
 import '../models/task_item.dart';
 import 'write_failure.dart';
 
@@ -1191,12 +1192,27 @@ class ArrangementStore extends ChangeNotifier {
   /// 时长、名称 / 类型 / 备注 / 地点、消息状态 / 原文 / 来源 / 回收时间、
   /// 安排状态。任何一项被改过都算冲突——宁可拒绝一次撤销，也不能覆盖
   /// 用户之后做的事。[id] 是主键，不参与比对（两边必然相等）。
+  static bool _sameLines(List<MessageLine> a, List<MessageLine> b) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   static bool _sameStateForUndo(Arrangement a, Arrangement b) =>
       a.id == b.id &&
       a.messageId == b.messageId &&
       a.originalText == b.originalText &&
       a.messageSummary == b.messageSummary &&
       a.notificationTitle == b.notificationTitle &&
+      _sameLines(a.messageLines, b.messageLines) &&
+      a.notificationExtraText == b.notificationExtraText &&
+      a.notificationRevision == b.notificationRevision &&
       a.origin == b.origin &&
       a.receivedAt == b.receivedAt &&
       a.messageState == b.messageState &&
@@ -2042,6 +2058,12 @@ class ArrangementStore extends ChangeNotifier {
           originalText: message.detail,
           messageSummary: message.summary,
           notificationTitle: message.notificationTitle,
+          messageLines: message.messageLines,
+          notificationExtraText: message.notificationExtraText,
+          notificationRevision: message.notificationRevision,
+          notificationKey: message.notificationKey,
+          bodyMerged: message.bodyMerged,
+          messageLinesUnknown: message.messageLinesUnknown,
           origin: message.origin,
           receivedAt: message.receivedAt,
           legacyMessageStatus: message.status,
@@ -2311,6 +2333,12 @@ class ArrangementStore extends ChangeNotifier {
       originalText: message.detail,
       messageSummary: message.summary,
       notificationTitle: message.notificationTitle,
+      messageLines: message.messageLines,
+      notificationExtraText: message.notificationExtraText,
+      notificationRevision: message.notificationRevision,
+      notificationKey: message.notificationKey,
+      bodyMerged: message.bodyMerged,
+      messageLinesUnknown: message.messageLinesUnknown,
       origin: message.origin,
       captureChannel: captureChannel,
       receivedAt: message.receivedAt,

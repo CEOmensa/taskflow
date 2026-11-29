@@ -6,6 +6,7 @@ import '../../../../design_system/colors.dart';
 import '../../../../design_system/components/app_bottom_sheet.dart';
 import '../../../../design_system/components/app_buttons.dart';
 import '../../../../design_system/components/app_text_field.dart';
+import '../../../../design_system/components/message_body_view.dart';
 import '../../../../design_system/components/message_origin_view.dart';
 import '../../../../design_system/components/status_tag.dart';
 import '../../../../design_system/radius.dart';
@@ -594,19 +595,17 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              if (widget.message.hasRawText)
-                Text(
-                  widget.message.rawText,
-                  style: AppTypography.body(context).copyWith(
-                    color: palette.textSecondary,
-                  ),
-                )
-              else
-                Text(
-                  '暂无原文（这条消息只有摘要）',
-                  style: AppTypography.caption(context)
-                      .copyWith(color: palette.textHint),
-                ),
+              // V2.18：与详情页同一套渲染——有逐条消息就按条列，
+              // 让用户在填名称时能看清「这句是谁说的」。
+              MessageBodyView(
+                text: widget.message.detail,
+                lines: widget.message.messageLines,
+                extraText: widget.message.notificationExtraText,
+                bodyMerged: widget.message.bodyMerged,
+                linesUnknown: widget.message.messageLinesUnknown,
+                fromNotification: widget.message.hasNotificationDetails,
+                showHeader: false,
+              ),
               const SizedBox(height: AppSpacing.s),
               // 完整来源：应用 / 类型 / 群名 / 发送人。建安排时就能看清
               // 它将来会挂在哪条来源下，而不是建完才在卡片上看到。

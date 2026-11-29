@@ -32,9 +32,31 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
   bool settingsOpened = false;
   int drainCalls = 0;
   int syncCalls = 0;
+  int ackCalls = 0;
+
+  /// 累计确认过的 entryId。
+  final List<String> ackedIds = <String>[];
+
+  /// 暂存里读不出的条数（模拟损坏密文）。
+  int corrupt = 0;
 
   /// 非空时 drain 抛出它（模拟原生通道故障）。
   Object? drainError;
+
+  /// 非空时 ack 抛出它（模拟确认失败）。
+  Object? ackError;
+
+  int _entrySeq = 0;
+
+  /// 给没有 entryId 的条目补一个，模拟原生暂存的文件名。
+  List<CapturedNotification> _withEntryIds() {
+    queue = queue
+        .map((CapturedNotification item) => item.entryId == null
+            ? item.withEntryId('e${++_entrySeq}')
+            : item)
+        .toList();
+    return List<CapturedNotification>.of(queue);
+  }
 
   @override
   Future<NotificationAuthorization> status() async => auth;
@@ -66,16 +88,35 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
   }
 
   @override
-  Future<List<CapturedNotification>> drain() async {
+  Future<NotificationDrainResult> drain() async {
     drainCalls += 1;
     final Object? error = drainError;
     if (error != null) {
       throw error;
     }
-    final List<CapturedNotification> items =
-        List<CapturedNotification>.of(queue);
-    queue.clear();
-    return items;
+    // **不删除**：模拟 V2.18「读不删、ack 才删」。
+    final List<CapturedNotification> items = _withEntryIds();
+    return NotificationDrainResult(
+      items: items,
+      corrupt: corrupt,
+      pending: items.length,
+    );
+  }
+
+  @override
+  Future<int> ack(List<String> entryIds) async {
+    ackCalls += 1;
+    final Object? error = ackError;
+    if (error != null) {
+      throw error;
+    }
+    final int before = queue.length;
+    queue.removeWhere(
+      (CapturedNotification item) =>
+          item.entryId != null && entryIds.contains(item.entryId),
+    );
+    ackedIds.addAll(entryIds);
+    return before - queue.length;
   }
 
   @override
@@ -85,10 +126,8 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
     if (preset != null) {
       return preset;
     }
-    final List<CapturedNotification> items =
-        List<CapturedNotification>.of(queue);
-    queue.clear();
-    return NotificationSyncResult(items: items);
+    final List<CapturedNotification> items = _withEntryIds();
+    return NotificationSyncResult(items: items, corrupt: corrupt);
   }
 }
 

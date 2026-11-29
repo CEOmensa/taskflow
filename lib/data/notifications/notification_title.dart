@@ -175,6 +175,19 @@ NotificationTitleRole titleRoleOf(
       _isGroupSenderLabel(normalized, groupKey, senderKey)) {
     return NotificationTitleRole.senderInGroup;
   }
+  // 多位发送人时拿不到「唯一发送人」，但标题以**群名 + 分隔符**开头、
+  // 后面只剩一个短标签（无句读、无主题词），结构上仍然是「群名: 谁」。
+  // 这里只认逐字的群名前缀，不认「长得像人名」的尾巴。
+  if (groupKey != null) {
+    final String? tail = _tailAfterGroup(normalized, groupKey);
+    if (tail != null &&
+        tail.isNotEmpty &&
+        tail.length <= 20 &&
+        !RegExp(r'[，。！？；、,.!?;:]').hasMatch(tail) &&
+        !_hasTopicKeyword(tail)) {
+      return NotificationTitleRole.senderInGroup;
+    }
+  }
 
   // ② 标题是应用名（「微信」这两个字不是消息内容）。
   final String? appKey = _normalizeOrNull(appLabel);
@@ -391,6 +404,29 @@ String? _normalizeOrNull(String? value) {
   }
   final String normalized = _normalize(value);
   return normalized.isEmpty ? null : normalized;
+}
+
+/// 标题去掉逐字的群名前缀后剩下什么（不是这个群名开头就返回 null）。
+String? _tailAfterGroup(String normalizedTitle, String group) {
+  for (final String sep in const <String>[':', '·', '-', '|', '/']) {
+    final String prefix = '$group$sep';
+    if (normalizedTitle.startsWith(prefix)) {
+      return normalizedTitle.substring(prefix.length);
+    }
+  }
+  for (final List<String> pair in const <List<String>>[
+    <String>['(', ')'],
+    <String>['（', '）'],
+  ]) {
+    final String prefix = '$group${pair[0]}';
+    if (normalizedTitle.startsWith(prefix) && normalizedTitle.endsWith(pair[1])) {
+      return normalizedTitle.substring(
+        prefix.length,
+        normalizedTitle.length - pair[1].length,
+      );
+    }
+  }
+  return null;
 }
 
 /// 「群名 + 分隔符 + 发送人」（或反过来）这种拼接标题。
