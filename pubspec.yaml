@@ -1,7 +1,7 @@
 name: taskflow
-description: "TaskFlow Offline 1.0 - 项目三补验：批量操作、真事务与回收站旧数据过渡"
+description: "TaskFlow Offline 1.0 - 项目四：日历与时间管理核对（拖动时间语义、切页取消与一致性）"
 publish_to: 'none'
-version: 2.14.0+38
+version: 2.15.0+39
 
 environment:
   sdk: '>=3.13.0 <4.0.0'

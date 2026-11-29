@@ -1535,7 +1535,26 @@ class ArrangementStore extends ChangeNotifier {
           final int? duration = a.durationMinutes;
           final Arrangement moved;
           if (a.startAt != null) {
-            moved = a.copyWith(startAt: at(start));
+            // 「计划开始 + 截止」是一个整体（项目四）：
+            // 只挪 startAt、把 dueAt 留在原处，会让截止落在开始之前，
+            // 或者悄悄把用户设的时长改掉——日历块变长变短，清单里的
+            // 「截止 8:00」还写着旧值，三端互相矛盾。
+            // 所以按位移量把两者一起平移，字段里的预计耗时一个字不改。
+            final DateTime startAt = a.startAt!;
+            final int delta = start - (startAt.hour * 60 + startAt.minute);
+            final DateTime? due = a.dueAt;
+            moved = a.copyWith(
+              startAt: at(start),
+              dueAt: due == null
+                  ? null
+                  : DateTime(
+                      due.year,
+                      due.month,
+                      due.day,
+                      due.hour,
+                      due.minute + delta,
+                    ),
+            );
           } else if (duration == null || duration <= 0) {
             moved = a.copyWith(dueAt: at(start));
           } else {

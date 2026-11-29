@@ -102,6 +102,29 @@ class _CalendarPageState extends State<CalendarPage>
     setState(() {});
   }
 
+  /// 上一次看到的「这一页是否还在前台」。
+  ///
+  /// 底部四个栏目用 `IndexedStack` 保活，切走的那一页**不会** dispose，
+  /// 系统也不会给正在按着的那根手指补发取消事件。于是拖动状态留在
+  /// `TimeBlock` 里：切走再回来，块歪在半空；中途松手，还会补一次提交，
+  /// 用户明明已经离开日历页了，时间却被改了。
+  ///
+  /// `AppShell` 用 `TickerMode` 关掉隐藏页的动画，这里把它当作
+  /// 「页面还在不在前台」的现成信号：一变 false 就取消拖动（项目四）。
+  /// 初值给 null 而不是 true：日历不是首屏，第一次 `didChangeDependencies`
+  /// 时它本来就是隐藏的，不该为此白跑一次 setState。
+  bool? _pageActive;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bool active = TickerMode.valuesOf(context).enabled;
+    if (_pageActive == true && !active) {
+      _cancelDrag();
+    }
+    _pageActive = active;
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // 切后台 / 来电 / 系统手势收走指针：正在拖的那一块必须回到原位。
