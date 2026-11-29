@@ -38,6 +38,7 @@ class InboxMessage {
     required this.status,
     this.convertedToTask = false,
     this.convertedTaskId,
+    this.notificationTitle = '',
   });
 
   final String id;
@@ -73,6 +74,13 @@ class InboxMessage {
   /// 用户点开消息能知道它变成了哪一条任务，撤销时也能精确删掉那一条。
   /// 种子数据里那条已转化的消息没有对应任务，所以允许为空。
   final String? convertedTaskId;
+
+  /// 系统通知的原始标题（**只有通知收来的消息才有**）。
+  ///
+  /// 它可能是发送人、群名、也可能是应用自拟的标题——系统没有承诺过语义，
+  /// 所以绝不拿它当 [summary]，也不拿它填 [origin] 的字段。详情页把它原样
+  /// 展示成「系统通知标题」，让用户自己判断它是什么。
+  final String notificationTitle;
 
   /// 是否已经转化为任务。
   ///
@@ -130,6 +138,7 @@ class InboxMessage {
     MessageStatus? status,
     bool? convertedToTask,
     String? convertedTaskId,
+    String? notificationTitle,
     // 撤销转化要把状态和关联一起退回，光靠 `?? this.x` 表达不了「置空」。
     bool clearConversion = false,
   }) {
@@ -144,6 +153,7 @@ class InboxMessage {
           clearConversion ? false : (convertedToTask ?? this.convertedToTask),
       convertedTaskId:
           clearConversion ? null : (convertedTaskId ?? this.convertedTaskId),
+      notificationTitle: notificationTitle ?? this.notificationTitle,
     );
   }
 

@@ -163,6 +163,9 @@ class InboxMessageActions {
       picker: imagePicker,
       attachable: attachments == null ? null : true,
       discardTemp: discardTemp,
+      // 系统通知来的消息：缺的字段是「系统未提供」，与手动录入的「未知」区分。
+      originMissingSuffix:
+          current.captureChannel == CaptureChannel.notification ? '未提供' : '未知',
       submit: (ArrangementDraft values, {required bool retryOnlyImages}) async {
         final Arrangement? fresh = latest(current);
         if (fresh == null) {

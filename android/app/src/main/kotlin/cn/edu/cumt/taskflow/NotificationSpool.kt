@@ -500,10 +500,16 @@ object NotificationSpool {
         }
         val out = ArrayList<String>(values.size)
         for (value in values) {
-            val text = textOf(value)
-            if (text.isNotBlank()) {
-                out.add(text)
-            }
+            out.add(textOf(value))
+        }
+        // **中间的空白行要留着**：那是系统给的排版（例如"今天\n\n三条新消息"）。
+        // 只去掉首尾空行——它们多半是数组两端的填充，留着会让正文以一个
+        // 空行开头。旧实现把所有空白行都过滤了，等于把原文的分段抹平。
+        while (out.isNotEmpty() && out.first().isBlank()) {
+            out.removeAt(0)
+        }
+        while (out.isNotEmpty() && out.last().isBlank()) {
+            out.removeAt(out.size - 1)
         }
         return out
     }

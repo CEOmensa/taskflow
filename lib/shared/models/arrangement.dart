@@ -146,6 +146,7 @@ class Arrangement {
     this.messageId,
     this.originalText = '',
     this.messageSummary = '',
+    this.notificationTitle = '',
     this.origin,
     this.captureChannel = CaptureChannel.manual,
     this.receivedAt,
@@ -190,7 +191,18 @@ class Arrangement {
   /// 这是**展示用**字段，不是原文：详情只显示 [originalText]。
   /// 保留它是因为消息卡片一直靠它做「扫一眼」的短行，直接拿原文首行
   /// 会在窄屏上截得很难看。B3 重做卡片时可以重新考虑。
+  ///
+  /// 项目五补充：从系统通知收来的消息里，它是**本地生成**的（系统标题本身
+  /// 是主题才直接用；否则从正文提主题，再不行用正文开头）。生成规则见
+  /// `data/notifications/notification_title.dart`。
   final String messageSummary;
+
+  /// 系统通知的原始标题，原样保留（只有通知收来的消息才有）。
+  ///
+  /// 它可能是发送人、群名或应用自拟的标题，**绝不参与** [suggestedTitle]
+  /// 的拼装，只用于详情页的「系统通知标题」一行——这样「标题是发送人」
+  /// 时，这个事实不会因为重启或换了一种展示方式就丢掉。
+  final String notificationTitle;
 
   /// 来源（应用 / 类型 / 群名 / 发送人四件套，缺字段就留空，**不猜**）。
   final MessageOrigin? origin;
@@ -506,6 +518,7 @@ class Arrangement {
       // 安排与消息共用同一个 id（消息派生的记录以消息 id 为主键），
       // 所以「关联安排 id」就是这里；没有有效安排时为 null。
       convertedTaskId: isActive ? id : null,
+      notificationTitle: notificationTitle,
     );
   }
 
@@ -520,6 +533,7 @@ class Arrangement {
     String? messageId,
     String? originalText,
     String? messageSummary,
+    String? notificationTitle,
     MessageOrigin? origin,
     CaptureChannel? captureChannel,
     DateTime? receivedAt,
@@ -556,6 +570,8 @@ class Arrangement {
       messageId: clearMessage ? null : (messageId ?? this.messageId),
       originalText: clearMessage ? '' : (originalText ?? this.originalText),
       messageSummary: clearMessage ? '' : (messageSummary ?? this.messageSummary),
+      notificationTitle:
+          clearMessage ? '' : (notificationTitle ?? this.notificationTitle),
       origin: clearMessage ? null : (origin ?? this.origin),
       // 消息部分被清掉之后就不再是「通知来的消息」了：这条记录只剩安排。
       captureChannel: clearMessage

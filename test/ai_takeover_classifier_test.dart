@@ -143,6 +143,19 @@ void main() {
       );
     });
 
+    test('时间里的冒号不当说话人：名称不会只剩「00 在 A101 集合」', () async {
+      // 2026-11-29 转清单面板实见：摘要已是「明天上午 8:00 在 A101 集合」，
+      // 但「冒号前不超过 8 个字」把「明天上午 8」当成说话人切掉了。
+      expect(
+        classify('原文', summary: '明天上午 8:00 在 A101 集合').title,
+        '明天上午 8:00 在 A101 集合',
+      );
+      expect(
+        classify('原文', summary: '19:30 开会').title,
+        '19:30 开会',
+      );
+    });
+
     test('只识别出日期时不补时刻', () async {
       final ClassificationResult result = classify('学习委员：作业周三前交。');
       expect(result.dueAt, isNotNull);

@@ -1196,6 +1196,7 @@ class ArrangementStore extends ChangeNotifier {
       a.messageId == b.messageId &&
       a.originalText == b.originalText &&
       a.messageSummary == b.messageSummary &&
+      a.notificationTitle == b.notificationTitle &&
       a.origin == b.origin &&
       a.receivedAt == b.receivedAt &&
       a.messageState == b.messageState &&
@@ -2040,6 +2041,7 @@ class ArrangementStore extends ChangeNotifier {
         Arrangement updated = a.copyWith(
           originalText: message.detail,
           messageSummary: message.summary,
+          notificationTitle: message.notificationTitle,
           origin: message.origin,
           receivedAt: message.receivedAt,
           legacyMessageStatus: message.status,
@@ -2308,6 +2310,7 @@ class ArrangementStore extends ChangeNotifier {
       messageId: message.id,
       originalText: message.detail,
       messageSummary: message.summary,
+      notificationTitle: message.notificationTitle,
       origin: message.origin,
       captureChannel: captureChannel,
       receivedAt: message.receivedAt,

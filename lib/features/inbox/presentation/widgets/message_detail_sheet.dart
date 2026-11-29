@@ -36,11 +36,18 @@ enum MessageDetailAction {
 /// 四条硬要求：
 /// 1. **只显示原文**。摘要只是列表卡片上的短标题，详情里再出现一次等于
 ///    同一句话说两遍；原文为空时如实写「暂无原文」，绝不拿摘要顶上。
+///    **原文逐字渲染**：不 trim、不折行、不替换标点——长正文在面板里滚动
+///    查看（2026-11-29 修掉了整段 `.trim()` 吃首尾空行的问题）。
 /// 2. **来源四件套齐全**（应用 / 类型 / 群名 / 发送人）。缺字段写「未知」，
 ///    一个字段都没有时说「来源未知」，不摆四行「未知」。
 /// 3. **处理结果只说这五种**：待处理 / 已转为清单 / 已转化为已处理 /
 ///    关联安排已删除 / 已进入回收站。旧的过程态一律不再出现。
 /// 4. 有有效安排时给一个入口，没有就不给——不摆一个点了没反应的按钮。
+///
+/// 项目五补充两条：
+/// - 通知来源的消息要说清「内容来自系统通知，可能不完整」，这句话跟着原文；
+/// - 系统的原始标题与本地生成的列表标题**分两行**，各自说明用途，
+///   避免用户把「小明」这种发送人当成消息标题。
 class MessageDetailSheet extends StatelessWidget {
   const MessageDetailSheet({super.key, required this.message, this.draft});
 
@@ -101,8 +108,12 @@ class MessageDetailSheet extends StatelessWidget {
         if (message.originalText.trim().isNotEmpty)
           // 长原文在面板内部滚动（AppBottomSheet 已套 SingleChildScrollView），
           // 不会把面板撑出屏幕。
+          //
+          // **原样输出**：这里不 trim、不折行、不替换标点。首尾空行与连续
+          // 空行都是系统给的原文的一部分——上一版对整段调 `.trim()`，
+          // 把正文开头的空行吃掉了，等于偷偷改了原文。
           SelectableText(
-            message.originalText.trim(),
+            message.originalText,
             style: AppTypography.body(context),
           )
         else
@@ -110,13 +121,32 @@ class MessageDetailSheet extends StatelessWidget {
             '暂无原文',
             style: AppTypography.body(context).copyWith(color: palette.textHint),
           ),
+        // 通知来源的正文必须当场交代"它可能不完整"：
+        // 通知栏里的文本是应用**愿意公开**的那一段，TaskFlow 看不到应用内部
+        // 的完整聊天，也绝不替它补写。这句话跟着原文走，而不是藏在页面底部。
+        if (message.captureChannel == CaptureChannel.notification) ...<Widget>[
+          const SizedBox(height: AppSpacing.s),
+          Text(
+            '内容来自系统通知，可能不完整：通知栏只提供应用愿意公开的那一段，'
+            '换行与标点按系统原样保存，没有补写或改写。'
+            'TaskFlow 不会读取应用内部的完整聊天记录。',
+            style:
+                AppTypography.caption(context).copyWith(color: palette.textHint),
+          ),
+        ],
         const SizedBox(height: AppSpacing.l),
         Text(
           '来源信息',
           style: AppTypography.overline(context).copyWith(letterSpacing: 0),
         ),
         const SizedBox(height: AppSpacing.s),
-        MessageOriginBlock(origin: message.origin ?? MessageOrigin.unknown),
+        MessageOriginBlock(
+          origin: message.origin ?? MessageOrigin.unknown,
+          // 系统通知来的消息：缺的字段是「系统没给」，不是「我们没填」。
+          missingSuffix: message.captureChannel == CaptureChannel.notification
+              ? '未提供'
+              : '未知',
+        ),
         const SizedBox(height: AppSpacing.l),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -137,7 +167,7 @@ class MessageDetailSheet extends StatelessWidget {
           ],
         ),
         // 项目五：从系统通知收的消息必须交代"读到的是什么"。
-        // 这两行不是装饰——用户有权知道正文来自通知栏，而不是应用内部聊天。
+        // 这几行不是装饰——用户有权知道正文来自通知栏，而不是应用内部聊天。
         if (message.captureChannel == CaptureChannel.notification) ...<Widget>[
           const SizedBox(height: AppSpacing.s),
           Row(
@@ -155,28 +185,48 @@ class MessageDetailSheet extends StatelessWidget {
               ),
             ],
           ),
-          if (message.messageSummary.trim().isNotEmpty) ...<Widget>[
+          // 系统给的原始标题与「卡片上那行字」是两件事，必须分开写：
+          //
+          // - 原始标题常常是发送人或群名（微信私聊的标题就是联系人名），
+          //   直接当消息摘要会让卡片上出现一条「小明」；
+          // - 卡片上那行字是**本地生成**的，只用于浏览，随时可以从正文重算。
+          //
+          // 只留一行「通知标题」的旧写法把两者混成一体，用户无从知道
+          // 那行字到底是应用起的名字，还是我们自己编的。
+          if (message.notificationTitle.trim().isNotEmpty) ...<Widget>[
             const SizedBox(height: AppSpacing.s),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                SizedBox(
-                  width: 64,
-                  child: Text('通知标题', style: AppTypography.caption(context)),
-                ),
-                Expanded(
-                  child: Text(
-                    message.messageSummary.trim(),
-                    style: AppTypography.body(context),
-                  ),
-                ),
-              ],
+            // 标签压到四个字：「系统通知标题」六个字在 64dp 的标签列里会
+            // 折成两行（2026-11-29 模拟器截图实见），下面那句说明会把
+            // 「系统原样给出的」讲清楚，不靠标签本身撑字数。
+            _DetailRow(
+              label: '系统标题',
+              value: message.notificationTitle,
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '系统原样给出的标题，可能是发送人、群名或应用自拟的标题；'
+              '这里不替你判断它属于哪一种。',
+              style:
+                  AppTypography.caption(context).copyWith(color: palette.textHint),
+            ),
+          ],
+          if (_hasGeneratedTitle(message)) ...<Widget>[
+            const SizedBox(height: AppSpacing.s),
+            _DetailRow(
+              label: '列表标题',
+              value: message.messageSummary.trim(),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '本地按正文生成，只用于列表浏览；原文没有被它覆盖或改写。',
+              style:
+                  AppTypography.caption(context).copyWith(color: palette.textHint),
             ),
           ],
           const SizedBox(height: AppSpacing.s),
           Text(
             '这条消息来自系统通知栏：正文、群名与发送人都按系统提供的内容保存，'
-            '拿不到的字段显示「未提供」。TaskFlow 不会读取应用内部的完整聊天记录。',
+            '拿不到的字段显示「未提供」。',
             style: AppTypography.caption(context).copyWith(color: palette.textHint),
           ),
         ],
@@ -348,6 +398,42 @@ class MessageDetailSheet extends StatelessWidget {
       case MessageResultTone.processed:
         return palette.textSecondary;
     }
+  }
+}
+
+/// 是否要显示「列表标题」这一行。
+///
+/// 只在本地生成的结果和系统标题**不一样**时才显示：一样的时候两行写同样的字，
+/// 用户只会以为界面重复了。
+bool _hasGeneratedTitle(Arrangement message) {
+  final String summary = message.messageSummary.trim();
+  if (summary.isEmpty) {
+    return false;
+  }
+  return summary != message.notificationTitle.trim();
+}
+
+/// 详情里的「标签 : 值」一行。标签固定 64dp，值自动换行。
+class _DetailRow extends StatelessWidget {
+  const _DetailRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        SizedBox(
+          width: 64,
+          child: Text(label, style: AppTypography.caption(context)),
+        ),
+        Expanded(
+          child: Text(value, style: AppTypography.body(context)),
+        ),
+      ],
+    );
   }
 }
 

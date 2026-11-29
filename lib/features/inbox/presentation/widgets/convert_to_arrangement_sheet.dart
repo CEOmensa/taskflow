@@ -122,9 +122,14 @@ class ConvertToArrangementSheet extends StatefulWidget {
     this.picker,
     this.attachable,
     this.discardTemp,
+    this.originMissingSuffix = '未知',
   });
 
   final InboxMessage message;
+
+  /// 来源块里「缺字段」的说法：手动录入缺的是「未知」，系统通知缺的是
+  /// 「未提供」——后者是通知栏本来就没有这一项，不是我们漏填。
+  final String originMissingSuffix;
 
   /// 真正写数据的回调；面板在它返回前一直显示处理中状态。
   final ConvertSubmitter submit;
@@ -152,6 +157,7 @@ class ConvertToArrangementSheet extends StatefulWidget {
     AttachmentPicker? picker,
     bool? attachable,
     DiscardTempFile? discardTemp,
+    String originMissingSuffix = '未知',
   }) {
     return AppBottomSheet.show<ConvertSubmitOutcome>(
       context,
@@ -164,6 +170,7 @@ class ConvertToArrangementSheet extends StatefulWidget {
         picker: picker,
         attachable: attachable,
         discardTemp: discardTemp,
+        originMissingSuffix: originMissingSuffix,
       ),
     );
   }
@@ -606,6 +613,8 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
               MessageOriginBlock(
                 origin: widget.message.origin,
                 labelWidth: 56,
+                // 与详情页同一个口径：系统通知里缺的字段是「系统没给」。
+                missingSuffix: widget.originMissingSuffix,
               ),
             ],
           ),

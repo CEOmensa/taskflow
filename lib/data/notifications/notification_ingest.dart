@@ -28,6 +28,7 @@ import '../repositories/repositories.dart';
 import 'captured_notification.dart';
 import 'notification_gateway.dart';
 import 'notification_source_catalog.dart';
+import 'notification_title.dart';
 
 /// 内容指纹相同的两条通知，在多久之内算"同一条"。
 ///
@@ -124,12 +125,26 @@ class NotificationMessageDraft {
     required this.receivedAt,
     required this.fingerprint,
     required this.packageName,
+    this.notificationTitle = '',
+    this.summarySource = BrowsingTitleSource.none,
     this.notificationKey,
   });
 
   final String id;
   final String body;
+
+  /// 列表卡片上的短标题（本地生成，**不是**原文，也不是系统标题）。
   final String summary;
+
+  /// [summary] 是哪来的：系统标题 / 正文主题 / 正文开头。
+  final BrowsingTitleSource summarySource;
+
+  /// 系统通知的原始标题，原样保留。
+  ///
+  /// 它常常是发送人或群名，所以**不能**当摘要；但它是系统给的事实，
+  /// 详情页把它作为来源信息展示，并说明「未替你判断这是什么」。
+  final String notificationTitle;
+
   final MessageOrigin origin;
   final DateTime receivedAt;
   final String fingerprint;
@@ -148,6 +163,7 @@ class NotificationMessageDraft {
       detail: body,
       receivedAt: receivedAt,
       status: MessageStatus.review,
+      notificationTitle: notificationTitle,
     );
   }
 }
@@ -160,21 +176,31 @@ NotificationMessageDraft? draftOf(
   CapturedNotification captured, {
   String? systemAppLabel,
 }) {
-  final String body = _bodyOf(captured);
+  final String body = bodyOf(captured);
   if (body.trim().isEmpty) {
     return null;
   }
 
   final String? sender = _senderOf(captured);
   final String? group = _groupOf(captured);
+  final String appName = appDisplayNameOf(captured.packageName, systemAppLabel);
+  final BrowsingTitle title = browsingTitleOf(
+    captured,
+    body: body,
+    sender: sender,
+    groupName: group,
+    appLabel: appName,
+  );
 
   return NotificationMessageDraft(
     id: messageIdOf(captured),
     body: body,
-    summary: _summaryOf(captured, body),
+    summary: title.text,
+    summarySource: title.source,
+    notificationTitle: (captured.title ?? '').trim(),
     origin: MessageOrigin(
       app: messageSourceOf(captured.packageName),
-      appName: appDisplayNameOf(captured.packageName, systemAppLabel),
+      appName: appName,
       type: _typeOf(group, sender),
       groupName: group,
       sender: sender,
@@ -188,52 +214,63 @@ NotificationMessageDraft? draftOf(
 
 /// 正文取哪一段。
 ///
-/// 顺序是有理由的：
-/// 1. `bigText`——通知展开后的完整文本，最接近用户真正看到的内容；
-/// 2. `text`——折叠态那一行；
-/// 3. `textLines`——没有单一正文的多行通知（邮件列表等），逐行保留；
-/// 4. `MessagingStyle` 各行——只有结构化消息、没有汇总文本时用它。
+/// 规则只有一条：**在系统给的这几段里，取字符最多的那一段**。
+///
+/// 为什么不是固定优先级：同一条通知里 `text` 与 `bigText` 谁更全由应用决定，
+/// 而 `MessagingStyle` 的 `text` **只有最后一条消息**，全部消息在
+/// `EXTRA_MESSAGES` 里（2026-11-29 在 Android 14 模拟器上实测：
+/// 两条消息的群通知 `android.text` = 「第二条消息内容」，
+/// `android.messages` = 2 条）。固定按 `text` 优先就会把前几条丢掉。
+///
+/// 并列时按这个顺序保留先出现的（`bigText` > `text` > `textLines` >
+/// `MessagingStyle` 行）：内容一样长的时候，选应用自己排版好的那份。
 ///
 /// **不做任何改写**：换行、标点、表情原样保留。
-String _bodyOf(CapturedNotification captured) {
-  final String? big = captured.bigText;
-  if (big != null && big.trim().isNotEmpty) {
-    return big;
-  }
-  final String? text = captured.text;
-  if (text != null && text.trim().isNotEmpty) {
-    return text;
-  }
-  final List<String> lines = captured.textLines
-      .where((String line) => line.trim().isNotEmpty)
-      .toList(growable: false);
-  if (lines.isNotEmpty) {
-    return lines.join('\n');
-  }
-  final List<String> bodies = captured.messages
-      .map((CapturedMessageLine m) => m.text ?? '')
-      .where((String t) => t.trim().isNotEmpty)
-      .toList(growable: false);
-  return bodies.join('\n');
-}
+String bodyOf(CapturedNotification captured) {
+  final List<String> candidates = <String>[
+    captured.bigText ?? '',
+    captured.text ?? '',
+    _joinLines(captured.textLines),
+    _joinLines(
+      captured.messages
+          .map((CapturedMessageLine m) => m.text ?? '')
+          .where((String t) => t.trim().isNotEmpty),
+    ),
+  ];
 
-/// 卡片上那句短标题。
-///
-/// 优先用通知标题（系统给的，最像"这条通知叫什么"）；没有标题才退到
-/// 正文首行。**两者都没有**时返回空串，由界面决定写什么占位。
-String _summaryOf(CapturedNotification captured, String body) {
-  final String? title = captured.title;
-  if (title != null && title.trim().isNotEmpty) {
-    return title.trim();
-  }
-  for (final String line in body.split('\n')) {
-    final String trimmed = line.trim();
-    if (trimmed.isEmpty) {
+  String best = '';
+  int bestLength = 0;
+  for (final String candidate in candidates) {
+    final int length = candidate.trim().length;
+    if (length == 0) {
       continue;
     }
-    return trimmed.length > 30 ? '${trimmed.substring(0, 30)}…' : trimmed;
+    if (length > bestLength) {
+      best = candidate;
+      bestLength = length;
+    }
   }
-  return '';
+  return best;
+}
+
+/// 逐行拼回正文：**保留中间的空行**，只去掉首尾的空行。
+///
+/// 中间的空行是系统给的排版（「今天」/ 空行 /「三条新消息」），去掉就把
+/// 分段抹平了；首尾的空行只是数组两端的填充，留着会让正文以一个空行开头。
+String _joinLines(Iterable<String> lines) {
+  final List<String> all = lines.toList(growable: false);
+  int start = 0;
+  int end = all.length;
+  while (start < end && all[start].trim().isEmpty) {
+    start += 1;
+  }
+  while (end > start && all[end - 1].trim().isEmpty) {
+    end -= 1;
+  }
+  if (start >= end) {
+    return '';
+  }
+  return all.sublist(start, end).join('\n');
 }
 
 /// 发送人：只认 `MessagingStyle` 明确给出的那个，取最后一条消息的发送人。

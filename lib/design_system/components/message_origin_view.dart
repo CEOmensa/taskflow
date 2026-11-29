@@ -95,12 +95,20 @@ class MessageOriginBlock extends StatelessWidget {
     super.key,
     required this.origin,
     this.labelWidth = 64,
+    this.missingSuffix = '未知',
   });
 
   final MessageOrigin origin;
 
   /// 左侧标签列宽。任务详情页与消息详情面板共用同一个值，两边对齐。
   final double labelWidth;
+
+  /// 缺字段时接在字段名后面的词（`发送人` + 后缀）。
+  ///
+  /// 默认「未知」——手动录入 / 历史数据里这一项本来就没填。
+  /// 系统通知来的消息传「未提供」：**系统没有给**这一项，与「我们没填」
+  /// 不是一回事，用词不能含混（2026-11-29 长正文专项）。
+  final String missingSuffix;
 
   @override
   Widget build(BuildContext context) {
@@ -129,26 +137,26 @@ class MessageOriginBlock extends StatelessWidget {
         // 否则 `com.android.shell` 这种包会在详情里显示成「其他应用」，
         // 与卡片上方的「Shell」自相矛盾。
         origin.hasApp ? origin.appLabel : null,
-        missing: '应用未知',
+        missing: '应用$missingSuffix',
       ),
       _row(
         context,
         '来源类型',
         origin.type?.label,
-        missing: '来源类型未知',
+        missing: '来源类型$missingSuffix',
       ),
       if (isGroup || origin.hasGroupName)
         _row(
           context,
           '群名称',
           origin.groupName,
-          missing: '群聊名称未知',
+          missing: '群聊名称$missingSuffix',
         ),
       _row(
         context,
         '发送人',
         origin.sender,
-        missing: '发送人未知',
+        missing: '发送人$missingSuffix',
       ),
     ];
 

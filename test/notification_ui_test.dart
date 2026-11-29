@@ -629,9 +629,9 @@ void main() {
   });
 
   group('消息详情：接收方式', () {
-    testWidgets('系统通知收来的消息多出「接收方式」与「通知标题」，且写明边界',
+    testWidgets('系统通知收来的消息：原文 + 接收方式 + 系统标题 + 本地标题，且写明边界',
         (WidgetTester tester) async {
-      const String summary = '高数群有一条新消息（唯一标题）';
+      const String summary = '明天高数作业记得交到第三章';
       await ArrangementStore.instance.insertMessage(
         0,
         InboxMessage(
@@ -647,6 +647,7 @@ void main() {
           detail: '李四：明天高数作业记得交到第三章',
           receivedAt: fixedNow,
           status: MessageStatus.review,
+          notificationTitle: '2024级高数A班学习交流群',
         ),
         captureChannel: CaptureChannel.notification,
       );
@@ -659,7 +660,16 @@ void main() {
         find.text('Android 系统通知（通知栏实际展示的内容）'),
         findsOneWidget,
       );
-      expect(find.text('通知标题'), findsOneWidget);
+      // 系统原始标题是群名：作为来源信息展示，不当摘要。
+      expect(find.text('系统标题'), findsOneWidget);
+      expect(find.text('2024级高数A班学习交流群'), findsWidgets);
+      // 卡片上那行字是本地生成的，单独一行并说明用途。
+      expect(find.text('列表标题'), findsOneWidget);
+      expect(find.text(summary), findsWidgets);
+      expect(
+        find.textContaining('内容来自系统通知，可能不完整'),
+        findsOneWidget,
+      );
       expect(
         find.textContaining('不会读取应用内部的完整聊天记录'),
         findsOneWidget,
@@ -701,6 +711,57 @@ void main() {
       );
     });
 
+    testWidgets('系统通知缺发送人 / 群名时写「未提供」，与「未填」分开', (
+      WidgetTester tester,
+    ) async {
+      // 「系统没给」和「我们没填」不是一回事：前者是通知栏本来就没有这一项，
+      // 后者是手动录入时漏了。用词混在一起，用户会以为是我们丢数据。
+      const String summary = '系统通知里没有发送人的消息（唯一标题）';
+      await ArrangementStore.instance.insertMessage(
+        0,
+        InboxMessage(
+          id: 'notif-detail-missing-fields',
+          origin: const MessageOrigin(
+            app: MessageSource.other,
+            appName: 'Shell',
+          ),
+          summary: summary,
+          detail: '明天考试注意事项：带学生证和 2B 铅笔。',
+          receivedAt: fixedNow,
+          status: MessageStatus.review,
+          notificationTitle: '小明',
+        ),
+        captureChannel: CaptureChannel.notification,
+      );
+
+      await openInbox(tester);
+      await openDetail(tester, summary);
+
+      expect(find.text('发送人未提供'), findsOneWidget);
+      expect(find.text('来源类型未提供'), findsOneWidget);
+      expect(
+        find.text('发送人未知'),
+        findsNothing,
+        reason: '系统通知走「未提供」，不要和手动录入的「未知」混用',
+      );
+
+      // 转清单面板是另一条组件路径，口径必须一样，否则同一句话在两次
+      // 打开时说法不同。
+      final Finder convert = find
+          .descendant(
+            of: find.byType(AppBottomSheet),
+            matching: find.text('转为清单'),
+          )
+          .first;
+      await tester.ensureVisible(convert);
+      await settle(tester);
+      await tester.tap(convert);
+      await tester.pumpAndSettle();
+
+      expect(find.text('发送人未提供'), findsOneWidget);
+      expect(find.text('发送人未知'), findsNothing);
+    });
+
     testWidgets('手动录入的消息没有「接收方式」这一块', (WidgetTester tester) async {
       const String summary = '买一块面包板（唯一标题）';
       await ArrangementStore.instance.insertMessage(
@@ -718,7 +779,8 @@ void main() {
       await openDetail(tester, summary);
 
       expect(find.text('接收方式'), findsNothing);
-      expect(find.text('通知标题'), findsNothing);
+      expect(find.text('系统标题'), findsNothing);
+      expect(find.text('列表标题'), findsNothing);
     });
   });
 }

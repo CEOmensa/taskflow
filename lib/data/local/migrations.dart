@@ -37,6 +37,7 @@ const Map<int, MigrationScript> kMigrations = <int, MigrationScript>{
   3: _migrateToV3,
   4: _migrateToV4,
   5: _migrateToV5,
+  6: _migrateToV6,
 };
 
 /// v1 → v2：给附件表补 `orphaned_at`，让清理器能区分两种"没有关联安排"。
@@ -113,8 +114,7 @@ Future<void> _migrateToV3(DatabaseExecutor db) async {
 /// [migrations] 默认用 [kMigrations]；测试可以注入自己的脚本，
 /// 用来验证"逐版执行 / 缺脚本报错 / 重复执行无副作用"这套机制本身。
 ///
-/// v3 → v4：把"保留期"从 `recycle_source` 中拆出来，处理 30 天 → 7 天过渡。
-///
+/// v3 → v4：把"保留期"从 `recycle_source` 中拆出来，处理 30 天 → 7 天过渡。///
 /// v3 把所有旧回收项都标成 `legacy`，若此时直接按新 7 天清理，刚升级的
 /// 用户会在没看到新规则前丢掉 8 天、29 天的旧清单项。这里用已经落库的三条
 /// 状态轴做**确定性归类**，并新增 `recycle_policy` 把结果写死：
@@ -233,6 +233,36 @@ Future<void> _migrateToV5(DatabaseExecutor db) async {
     'CREATE INDEX IF NOT EXISTS ix_receipts_message '
     'ON ${Tables.notificationReceipts} (message_id)',
   );
+}
+
+/// v5 → v6（长正文与标题专项）：给安排表补 `notification_title`。
+///
+/// ## 为什么单独一列
+///
+/// v5 之前，系统通知的标题被当成消息摘要写进 `message_summary`。这一版
+/// 起摘要改由本地规则生成（发送人 / 群名不能当摘要），系统原始标题必须
+/// 另存一处，否则「标题是发送人」这条信息会在升级后彻底消失。
+///
+/// ## 旧数据不猜
+///
+/// 老行的 `message_summary` 里可能就躺着当时的系统标题，但**没有证据**
+/// 说明它是系统给的还是别处来的，所以一律留空 `notification_title`，
+/// 不回填、也不从摘要里反向拆。界面上少一行，好过编一行。
+///
+/// 可重复执行：先查 `PRAGMA table_info` 再加列。
+Future<void> _migrateToV6(DatabaseExecutor db) async {
+  final List<Map<String, Object?>> columns = await db.rawQuery(
+    'PRAGMA table_info(${Tables.arrangements})',
+  );
+  final bool hasColumn = columns.any(
+    (Map<String, Object?> row) => row['name'] == 'notification_title',
+  );
+  if (!hasColumn) {
+    await db.execute(
+      'ALTER TABLE ${Tables.arrangements} '
+      "ADD COLUMN notification_title TEXT NOT NULL DEFAULT ''",
+    );
+  }
 }
 
 /// 从 [from] 升到 [to]。由 sqflite 的 `onUpgrade` 调用，已在事务内。

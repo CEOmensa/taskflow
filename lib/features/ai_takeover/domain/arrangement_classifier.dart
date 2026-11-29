@@ -604,9 +604,14 @@ class ArrangementClassifier {
       }
     }
     value = value.replaceFirst(RegExp(r'^【[^】]{0,12}】\s*'), '');
-    // 「某某：」前缀，仅当冒号前不超过 8 个字时才当说话人处理，
+    // 「某某：」前缀，仅当冒号前不超过 8 个字、且不含数字时才当说话人处理，
     // 否则「19:30 到期」这种时间会被误切。
-    value = value.replaceFirst(RegExp(r'^[^：:]{1,8}[：:]\s*'), '');
+    //
+    // 数字那一条是 2026-11-29 补的：`明天上午 8:00 在 A101 集合` 的冒号前
+    // 只有「明天上午 8」六个字，旧规则照切不误，名称就变成了
+    // 「00 在 A101 集合」——标题生成那边（notification_title.dart）同一处
+    // 早已加了数字约束，这里对齐。
+    value = value.replaceFirst(RegExp(r'^[^：:\d]{1,8}[：:]\s*'), '');
     value = value.trim();
     if (value.isEmpty) {
       return summary.trim();

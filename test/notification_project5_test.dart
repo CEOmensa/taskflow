@@ -3,6 +3,7 @@ import 'package:taskflow/data/models/notification_receipt.dart';
 import 'package:taskflow/data/notifications/captured_notification.dart';
 import 'package:taskflow/data/notifications/notification_gateway.dart';
 import 'package:taskflow/data/notifications/notification_ingest.dart';
+import 'package:taskflow/data/notifications/notification_title.dart';
 import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'package:taskflow/shared/models/arrangement.dart';
 import 'package:taskflow/shared/models/inbox_message.dart';
@@ -164,14 +165,19 @@ void main() {
 
   // -------------------------------------------------------------------------
   group('通知解析', () {
-    test('普通文本通知：标题进摘要，正文一字不改', () {
+    test('普通文本通知：标题是会话名，摘要从正文提取，正文一字不改', () {
       final NotificationMessageDraft? draft = draftOf(
         capturedNotification(text: '李四：明天高数作业记得交到第三章'),
       );
 
       expect(draft, isNotNull);
       expect(draft!.body, '李四：明天高数作业记得交到第三章');
-      expect(draft.summary, '2024级高数A班学习交流群');
+      // 标题是群名（聊天类应用里的短标题），不能当摘要；
+      // 摘要从正文里提，并去掉「李四：」这种说话人前缀。
+      expect(draft.summary, '明天高数作业记得交到第三章');
+      expect(draft.summarySource, BrowsingTitleSource.bodyTopic);
+      // 系统原样给的标题要留着，详情页把它作为来源信息展示。
+      expect(draft.notificationTitle, '2024级高数A班学习交流群');
       expect(draft.origin.app, MessageSource.wechat);
       expect(draft.origin.appName, '微信');
       // 普通通知没有 MessagingStyle：群名与发送人都拿不到，就都留空。
@@ -249,7 +255,7 @@ void main() {
       expect(draft.origin.sender, '李四');
     });
 
-    test('标题与正文都缺：摘要退到正文首行并截断，不编造', () {
+    test('没有标题可当摘要时：从正文提不到主题就用正文开头，不编造', () {
       final NotificationMessageDraft? draft = draftOf(
         capturedNotification(
           title: null,
@@ -259,10 +265,28 @@ void main() {
       );
 
       expect(draft, isNotNull);
-      expect(draft!.summary.endsWith('…'), isTrue);
-      expect(draft.summary.length, lessThanOrEqualTo(31));
-      // 正文本身不能被摘要影响。
-      expect(draft.body, contains('这是一条特别长的通知正文'));
+      // 第一句里有「通知」，按主题词规则提出来当标题；正文本身一个字不动。
+      expect(draft!.summary, '这是一条特别长的通知正文');
+      expect(draft.summarySource, BrowsingTitleSource.bodyTopic);
+      expect(
+        draft.body,
+        contains('这是一条特别长的通知正文，用来验证摘要会不会在不该截断的地方'),
+      );
+    });
+
+    test('正文里没有任何主题词：摘要退回正文开头，超过 30 字才截断', () {
+      const String longBody =
+          '我们那时候都说好了要一起过去看看，结果最后谁也没有动身，事情就这样搁下了';
+      final NotificationMessageDraft? draft = draftOf(
+        capturedNotification(title: null, text: longBody),
+      );
+
+      expect(draft, isNotNull);
+      expect(draft!.summarySource, BrowsingTitleSource.bodyOpening);
+      expect(draft.summary.endsWith('…'), isTrue);
+      expect(draft.summary.length, 31); // 30 字 + 省略号
+      // 摘要被截断，但原文一个字都不能少。
+      expect(draft.body, longBody);
     });
 
     test('群名缺失：不把普通标题当群名', () {
@@ -273,7 +297,9 @@ void main() {
       // 标题是"微信"（很多机型折叠通知都这么写），拿它当群名就是猜。
       expect(draft!.origin.groupName, isNull);
       expect(draft.origin.type, isNull);
-      expect(draft.summary, '微信');
+      // 它也不能当摘要——摘要来自正文，并去掉说话人前缀。
+      expect(draft.summary, '在吗');
+      expect(draft.notificationTitle, '微信');
     });
 
     test('发送人缺失：保留应用与群名，发送人就是空', () {

@@ -43,7 +43,11 @@ library;
 /// - v5（项目五）：`arrangements.origin_app_name` + `arrangements.capture_channel`，
 ///   以及新表 [Tables.notificationReceipts]。前两列让「系统通知来的消息」
 ///   能记住映射出的应用名与接收方式；新表只存**去重指纹**，不存正文。
-const int kSchemaVersion = 5;
+/// - v6（长正文与标题专项）：`arrangements.notification_title`。系统通知的
+///   原始标题单独存一列——它常常是发送人或群名，不能当消息摘要，但它是
+///   系统给的事实，详情页要能原样展示；只放在 `message_summary` 里会被
+///   「本地生成标题」覆盖掉，重启后就再也说不清系统当时给的是什么。
+const int kSchemaVersion = 6;
 
 /// 表名常量。
 class Tables {
@@ -96,6 +100,10 @@ const List<String> kCreateTableStatements = <String>[
     message_id TEXT,
     original_text TEXT NOT NULL DEFAULT '',
     message_summary TEXT NOT NULL DEFAULT '',
+    -- v6：系统通知的原始标题。可能是发送人 / 群名 / 应用自拟的标题，
+    -- 语义由应用决定，系统没有承诺；因此它只作为「系统给的事实」保存，
+    -- 不参与列表标题的选择（列表标题在 message_summary）。
+    notification_title TEXT NOT NULL DEFAULT '',
     origin_app TEXT,
     origin_type TEXT,
     origin_group_name TEXT,

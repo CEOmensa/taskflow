@@ -1,7 +1,7 @@
 name: taskflow
-description: "TaskFlow Offline 1.0 - 项目五：Android 系统通知监听与消息收集（只读通知栏、可随时关闭）"
+description: "TaskFlow Offline 1.0 - 项目五补充：通知长正文完整展示与标题生成（原文不改写、来源不猜测）"
 publish_to: 'none'
-version: 2.16.0+40
+version: 2.17.0+41
 
 environment:
   sdk: '>=3.13.0 <4.0.0'

@@ -138,6 +138,7 @@ Map<String, Object?> arrangementToRow(
     'message_id': arrangement.messageId,
     'original_text': arrangement.originalText,
     'message_summary': arrangement.messageSummary,
+    'notification_title': arrangement.notificationTitle,
     'origin_app': origin?.app?.name,
     'origin_app_name': origin?.appName,
     'origin_type': origin?.type?.name,
@@ -187,6 +188,7 @@ Arrangement arrangementFromRow(Map<String, Object?> row) {
     messageId: _textOrNull(row['message_id']),
     originalText: (row['original_text'] as String?) ?? '',
     messageSummary: (row['message_summary'] as String?) ?? '',
+    notificationTitle: (row['notification_title'] as String?) ?? '',
     origin: origin,
     // 非核心字段：读不出来就按「手动录入」。历史数据确实都没经过通知监听，
     // 所以这个默认值是事实，不是兜底猜测。
