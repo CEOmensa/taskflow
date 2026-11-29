@@ -4,6 +4,7 @@ import '../app/app_config.dart';
 import '../design_system/components/placeholder_page.dart';
 import '../features/inbox/presentation/import_message_page.dart';
 import '../features/inbox/presentation/processed_messages_page.dart';
+import '../features/notifications/presentation/notification_settings_page.dart';
 import '../features/profile/presentation/settings_pages.dart';
 import '../features/recycle/presentation/recycle_bin_page.dart';
 import '../features/tasks/presentation/arrangement_detail_page.dart';
@@ -79,6 +80,12 @@ class AppNavigation {
 
       case AppRoutes.about:
         return _page<void>(const AboutPage(), settings);
+
+      case AppRoutes.notificationSettings:
+        return _page<Object?>(
+          const NotificationSettingsPage(),
+          settings,
+        );
 
       default:
         return null;

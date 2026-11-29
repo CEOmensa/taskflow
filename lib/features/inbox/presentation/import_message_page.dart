@@ -195,8 +195,11 @@ class _ImportMessagePageState extends State<ImportMessagePage> {
                   spacing: AppSpacing.s,
                   runSpacing: AppSpacing.s,
                   children: <Widget>[
-                    for (final MessageSource source
-                        in MessageSource.values) ...<Widget>[
+                    // 「其他应用」只由系统通知的包名映射产生，手动录入时选不出来：
+                    // 用户自己录的消息，来源应用是他自己填的，不存在「不知道是哪个」。
+                    for (final MessageSource source in MessageSource.values
+                        .where((MessageSource s) =>
+                            s != MessageSource.other)) ...<Widget>[
                       AppFilterChip(
                         label: source.label,
                         selected: _source == source,

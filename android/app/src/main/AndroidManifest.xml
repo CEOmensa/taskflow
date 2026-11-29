@@ -39,6 +39,36 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- ============================================================
+             通知监听服务（项目五）
+
+             这一段是本项目唯一涉及"读取别的东西"的声明，所以逐条写清楚：
+
+             * android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+               不是"申请权限"，而是**限制谁能绑定这个服务**：只有系统能以这个
+               身份绑定，普通应用绑不了。用户侧的开关是系统设置里的
+               「通知使用权」，不经用户在那里勾选，这个服务永远不会被启动。
+
+             * android:exported="false"
+               与上面的 permission 一起构成双保险。Android 12 起 exported
+               必须显式写，缺了会直接安装失败。
+
+             * intent-filter 的 action 是系统识别监听服务的唯一依据，
+               写错一个字母，系统就永远不认这个服务（也不报错）。
+
+             * 这里**没有** INTERNET 权限，也没有 POST_NOTIFICATIONS：
+               前者是产品前提（完全离线），后者是"允不允许我自己弹通知"，
+               与"我能不能读别人的通知"完全是两件事，本项目不需要它。
+             ============================================================ -->
+        <service
+            android:name=".TaskFlowNotificationListenerService"
+            android:label="消息收集"
+            android:exported="false"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data
@@ -55,5 +85,17 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+
+        <!-- 项目五：设置页要显示「这些来源装没装、叫什么名字」，
+             Android 11 起不声明就查不到（包可见性）。
+             只列真正会用到的那几个，不申请 QUERY_ALL_PACKAGES ——
+             一个记事应用没有理由知道用户装了什么。 -->
+        <package android:name="com.tencent.mm" />
+        <package android:name="com.tencent.mobileqq" />
+        <package android:name="com.tencent.tim" />
+        <package android:name="com.tencent.wework" />
+        <package android:name="com.alibaba.android.rimet" />
+        <package android:name="com.ss.android.lark" />
+        <package android:name="com.chaoxing.mobile" />
     </queries>
 </manifest>

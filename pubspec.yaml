@@ -1,7 +1,7 @@
 name: taskflow
-description: "TaskFlow Offline 1.0 - 项目四：日历与时间管理核对（拖动时间语义、切页取消与一致性）"
+description: "TaskFlow Offline 1.0 - 项目五：Android 系统通知监听与消息收集（只读通知栏、可随时关闭）"
 publish_to: 'none'
-version: 2.15.0+39
+version: 2.16.0+40
 
 environment:
   sdk: '>=3.13.0 <4.0.0'

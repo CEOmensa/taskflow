@@ -28,6 +28,8 @@ import '../data/attachments/attachment_picker.dart';
 import '../data/attachments/attachment_service.dart';
 import '../data/local/app_database.dart';
 import '../data/models/persistence_models.dart';
+import '../data/notifications/notification_gateway.dart';
+import '../data/notifications/notification_ingest.dart';
 import '../data/repositories/repositories.dart';
 import '../data/repositories/sqlite_repositories.dart';
 import '../data/security/database_key_manager.dart';
@@ -46,6 +48,8 @@ class AppServices {
     required this.attachmentFiles,
     required this.settings,
     required this.logs,
+    required this.notificationReceipts,
+    required this.notificationIngest,
   });
 
   final AppDatabase database;
@@ -59,6 +63,12 @@ class AppServices {
 
   final SettingsRepository settings;
   final OperationLogRepository logs;
+
+  /// 通知去重回执（项目五）。界面不需要它，留给诊断与测试。
+  final NotificationReceiptRepository notificationReceipts;
+
+  /// 通知收取编排（项目五）。消息页与通知设置页会主动调它。
+  final NotificationIngest notificationIngest;
 }
 
 /// 启动结果。
@@ -105,6 +115,8 @@ class AppBootstrap {
           SqliteSettingsRepository(context);
       final SqliteOperationLogRepository logRepository =
           SqliteOperationLogRepository(context);
+      final SqliteNotificationReceiptRepository receiptRepository =
+          SqliteNotificationReceiptRepository(context);
 
       // 附件的文件层。构造本身不碰磁盘，真正的读写发生在第一次用时。
       final AttachmentService attachmentService =
@@ -138,6 +150,26 @@ class AppBootstrap {
       // v4 起必须 await：先让永久删除在库里写下附件孤儿痕迹，再做下面的
       // 附件对账，避免"清理还没开始，密文先被扫掉"的竞态。
       await ArrangementStore.instance.purgeExpired();
+
+      // 通知收取（项目五）。
+      //
+      // 原生侧的 [NotificationSpool] 在 Flutter 不运行时也会把系统通知
+      // 加密暂存起来。这里把它们取回来、去重、经 ArrangementStore 落库。
+      //
+      // **失败不阻断启动**：通知是增量能力，取不回来最多是后续再看，
+      // 绝不能因为一条通知读不出来就让用户进不了清单。
+      final NotificationIngest ingest = NotificationIngest.attach(
+        gateway: PlatformNotificationListenerGateway(),
+        receipts: receiptRepository,
+      );
+      try {
+        await ingest.pull();
+      } catch (error) {
+        if (kDebugMode) {
+          // 只打类型：异常 message 可能带原生的路径或包名。
+          debugPrint('通知收取失败：${error.runtimeType}');
+        }
+      }
 
       // 附件一致性收尾（P4a），两步都要，顺序不能反：
       //
@@ -206,6 +238,8 @@ class AppBootstrap {
         attachmentFiles: attachmentService,
         settings: settingsRepository,
         logs: logRepository,
+        notificationReceipts: receiptRepository,
+        notificationIngest: ingest,
       ));
     } on DatabaseOpenFailure catch (failure) {
       return AppFailed(failure);
@@ -277,6 +311,28 @@ class _FlushOnPauseObserver with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       unawaited(ArrangementStore.instance.flush());
+    }
+    if (state == AppLifecycleState.resumed) {
+      // 回到前台时把通知队列收一遍（项目五）：用户很可能刚从微信切回来，
+      // 而切走的这段时间里原生侧一直在往队列里写。
+      //
+      // 这里**不再判权限**：没有权限时队列本来就是空的，多查一次反而
+      // 让"切回前台"多一次原生往返。
+      unawaited(_pullNotifications());
+    }
+  }
+
+  Future<void> _pullNotifications() async {
+    final NotificationIngest? ingest = NotificationIngest.instance;
+    if (ingest == null) {
+      return;
+    }
+    try {
+      await ingest.pull();
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('回到前台收取通知失败：${error.runtimeType}');
+      }
     }
   }
 }

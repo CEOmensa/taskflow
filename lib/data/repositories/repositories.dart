@@ -18,6 +18,7 @@
 library;
 
 import '../../shared/models/arrangement.dart';
+import '../models/notification_receipt.dart';
 import '../models/persistence_models.dart';
 
 /// 事务作用域。
@@ -133,4 +134,33 @@ abstract class OperationLogRepository {
 
   /// 清理早于 [cutoff] 的日志，返回删除条数。
   Future<int> purgeOlderThan(DateTime cutoff);
+}
+
+/// 通知去重回执域（项目五）。
+///
+/// 只做一件事：回答「这条系统通知我是不是已经收过了」。
+/// **不存正文**，所以这个接口不可能被误用成"第二个消息表"。
+abstract class NotificationReceiptRepository {
+  Future<List<NotificationReceipt>> loadAll();
+
+  /// 按「包名 + 系统 key」找。key 为空时返回 null——
+  /// 没有稳定身份时不能凭包名认定是同一条。
+  Future<NotificationReceipt?> findByIdentity(
+    String packageName, {
+    String? notificationKey,
+  });
+
+  /// 找同内容、且发布时间不早于 [since] 的回执。
+  ///
+  /// 用于「key 每次都变、但内容一样」的应用。**只在短时间窗内**查：
+  /// 不同群发同一句话是常态，时间窗拉长会把它们合并掉。
+  Future<NotificationReceipt?> findRecentByFingerprint(
+    String fingerprint, {
+    required DateTime since,
+  });
+
+  Future<void> save(NotificationReceipt receipt);
+
+  /// 清空（清理演示数据时用）。返回删除条数。
+  Future<int> deleteAll();
 }

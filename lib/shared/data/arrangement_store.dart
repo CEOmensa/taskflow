@@ -2076,13 +2076,22 @@ class ArrangementStore extends ChangeNotifier {
   }
 
   /// 适配器用：按原下标插回一条消息（撤销删除）。
-  Future<void> insertMessage(int index, InboxMessage message) {
+  Future<void> insertMessage(
+    int index,
+    InboxMessage message, {
+    // 项目五：这条消息是用户手动录的，还是从 Android 系统通知里收的。
+    // 默认 manual —— 除通知收取外所有调用方都不用改，也不会被误标。
+    CaptureChannel captureChannel = CaptureChannel.manual,
+  }) {
     _ensureSeeded();
     return _run<void>(
       id: message.id,
       stage: () {
         final List<Arrangement> next = _copyItems();
-        final Arrangement arrangement = _fromMessage(message);
+        final Arrangement arrangement = _fromMessage(
+          message,
+          captureChannel: captureChannel,
+        );
         next.insert(_centralIndexOfMessageSlotIn(next, index), arrangement);
         return _Staged<void>(
           next: next,
@@ -2290,13 +2299,17 @@ class ArrangementStore extends ChangeNotifier {
     return indices.isEmpty ? 0 : indices.last + 1;
   }
 
-  Arrangement _fromMessage(InboxMessage message) {
+  Arrangement _fromMessage(
+    InboxMessage message, {
+    CaptureChannel captureChannel = CaptureChannel.manual,
+  }) {
     return Arrangement(
       id: message.id,
       messageId: message.id,
       originalText: message.detail,
       messageSummary: message.summary,
       origin: message.origin,
+      captureChannel: captureChannel,
       receivedAt: message.receivedAt,
       messageState: message.isPending
           ? MessageState.pending

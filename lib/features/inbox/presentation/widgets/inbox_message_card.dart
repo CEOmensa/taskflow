@@ -260,8 +260,22 @@ IconData sourceIconOf(MessageOrigin origin) {
       return Icons.account_balance_outlined;
     case MessageSource.manual:
       return Icons.edit_note_outlined;
+    // 项目五新增的来源：系统通知里常见但不属于上面几类。
+    case MessageSource.wecom:
+      return Icons.business_center_outlined;
+    case MessageSource.dingtalk:
+      return Icons.notifications_active_outlined;
+    case MessageSource.feishu:
+      return Icons.flight_takeoff_rounded;
+    case MessageSource.chaoxing:
+      return Icons.school_outlined;
+    case MessageSource.other:
+      return Icons.apps_rounded;
     case null:
-      return Icons.help_outline_rounded;
+      // 枚举没覆盖但有应用名（系统通知里映射出来的任意应用）。
+      return origin.hasApp
+          ? Icons.notifications_outlined
+          : Icons.help_outline_rounded;
   }
 }
 

@@ -99,6 +99,9 @@ class AppRoutes {
   static const String processedMessages = '/inbox/processed';
   static const String themeSettings = '/settings/theme';
   static const String about = '/settings/about';
+
+  /// 通知监听设置（项目五）。
+  static const String notificationSettings = '/settings/notifications';
   static const String aiModel = '/ai/model';
   static const String recycleBin = '/profile/recycle';
 }

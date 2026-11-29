@@ -1,13 +1,33 @@
 /// 消息来源应用。
 ///
-/// 项目一**不监听系统通知、不读取其他应用的聊天记录**，这个枚举只用于
-/// 演示数据的标签与配色，不代表真的读到了微信 / QQ 的消息。
+/// ## 项目五的语义变化
+///
+/// 项目一起这个枚举只用于演示数据的标签与配色。项目五接入 Android
+/// 系统通知监听之后，[wechat] / [qq] 这些值**可能真的来自系统通知**——
+/// 但来源永远是「用户手机弹出的那条通知」，不是应用内部的聊天记录。
+/// 详情页的「接收方式」字段会明确写出这一点（见 `CaptureChannel`）。
+///
+/// ## 为什么不靠枚举装下所有应用
+///
+/// 手机上装什么应用无法穷举。枚举只覆盖常见来源，用来给卡片配色 / 图标；
+/// 真正的应用名走 [MessageOrigin.appName]（由包名映射得到，可以是任意
+/// 字符串）。映射不到枚举时归到 [other]，界面显示真实应用名而不是「其他」。
 enum MessageSource {
   wechat('微信'),
   qq('QQ'),
   sms('短信'),
   campus('教务通知'),
-  manual('手动录入');
+  manual('手动录入'),
+
+  // ---- 项目五：系统通知里常见的来源 ----
+  wecom('企业微信'),
+  dingtalk('钉钉'),
+  feishu('飞书'),
+  chaoxing('学习通'),
+
+  /// 包名映射不到上面任何一个。界面显示 [MessageOrigin.appName]，
+  /// 拿不到应用名时显示「应用未知」——**不会**把真名换成「其他应用」。
+  other('其他应用');
 
   const MessageSource(this.label);
 
@@ -55,6 +75,12 @@ class MessageOriginPart {
 /// 所以这里只定义一次来源结构，[InboxMessage] 和 [TaskItem] 都持有它，
 /// 转换时整块传过去，不做字段级的搬运。
 ///
+/// ## 项目五补的第五个字段
+///
+/// 系统通知只给包名，应用名要映射出来。枚举 [MessageSource] 装不下任意
+/// 应用，所以加了 [appName]：它就是「由包名映射出的应用显示名」。
+/// 它不改变四个字段的语义，也不参与「是不是群聊」这类判断，只负责显示。
+///
 /// ## 字段缺失怎么办
 ///
 /// **一律显示「未知」，绝不从正文猜**。比如群聊消息没有发送人，就写
@@ -68,6 +94,7 @@ class MessageOriginPart {
 class MessageOrigin {
   const MessageOrigin({
     this.app,
+    this.appName,
     this.type,
     this.groupName,
     this.sender,
@@ -78,6 +105,16 @@ class MessageOrigin {
 
   /// 来源应用，例如微信。
   final MessageSource? app;
+
+  /// 由包名映射出来的**应用显示名**（项目五）。
+  ///
+  /// 为什么不只用 [app] 的枚举标签：手机上装什么应用无法穷举，同一个
+  /// 枚举也可能对应不同发行版（例如 "微信" 与 "WeChat"）。系统通知里
+  /// 拿到的是包名，映射出来的名字才是最接近事实的那个。
+  ///
+  /// 为空表示「没有拿到应用名」，此时回退到 [app] 的标签；两者都没有
+  /// 才显示「应用未知」。**不从正文里猜应用名。**
+  final String? appName;
 
   /// 来源类型：群聊 / 私聊 / 其他。
   final MessageSourceType? type;
@@ -90,9 +127,13 @@ class MessageOrigin {
   /// 群聊里是群成员，私聊里是对方。取不到时为空——留空比编一个「某人」好。
   final String? sender;
 
+  /// 有没有拿到应用这一层信息（枚举或名字任一即可）。
+  bool get hasApp => app != null || _clean(appName) != null;
+
   /// 四个字段全空。
   bool get isEmpty =>
       app == null &&
+      _clean(appName) == null &&
       type == null &&
       _clean(groupName) == null &&
       _clean(sender) == null;
@@ -105,7 +146,14 @@ class MessageOrigin {
   /// 拿到了发送人。
   bool get hasSender => _clean(sender) != null;
 
-  String get appLabel => app?.label ?? '应用未知';
+  /// 应用显示名：映射出的真名优先，其次枚举标签，最后「应用未知」。
+  String get appLabel {
+    final String? name = _clean(appName);
+    if (name != null) {
+      return name;
+    }
+    return app?.label ?? '应用未知';
+  }
 
   String get typeLabel => type?.label ?? '来源类型未知';
 
@@ -135,7 +183,7 @@ class MessageOrigin {
     switch (type) {
       case MessageSourceType.group:
         return <MessageOriginPart>[
-          if (app == null)
+          if (!hasApp)
             const MessageOriginPart('应用未知', inferred: true)
           else
             MessageOriginPart(appLabel),
@@ -148,7 +196,7 @@ class MessageOrigin {
         ];
       case MessageSourceType.direct:
         return <MessageOriginPart>[
-          if (app == null)
+          if (!hasApp)
             const MessageOriginPart('应用未知', inferred: true)
           else
             MessageOriginPart(appLabel),
@@ -161,7 +209,7 @@ class MessageOrigin {
       case MessageSourceType.other:
       case null:
         return <MessageOriginPart>[
-          if (app != null) MessageOriginPart(appLabel),
+          if (hasApp) MessageOriginPart(appLabel),
           if (group != null) MessageOriginPart(group),
           if (person != null) MessageOriginPart(person),
         ];
@@ -191,6 +239,7 @@ class MessageOrigin {
   bool operator ==(Object other) =>
       other is MessageOrigin &&
       other.app == app &&
+      _clean(other.appName) == _clean(appName) &&
       other.type == type &&
       _clean(other.groupName) == _clean(groupName) &&
       _clean(other.sender) == _clean(sender);
@@ -198,6 +247,7 @@ class MessageOrigin {
   @override
   int get hashCode => Object.hash(
         app,
+        _clean(appName),
         type,
         _clean(groupName),
         _clean(sender),

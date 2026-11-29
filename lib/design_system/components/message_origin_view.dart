@@ -109,7 +109,8 @@ class MessageOriginBlock extends StatelessWidget {
     if (origin.isEmpty) {
       // 老模拟数据 / 转发文本：不摆四行「未知」，一句话说清楚就够了。
       return Text(
-        '来源未知：这条消息没有携带来源信息（未接入通知监听，历史数据也可能缺）',
+        '来源未知：这条消息没有携带来源信息'
+        '（手动录入时没选来源，或历史数据本身缺这一项）',
         style: AppTypography.caption(context).copyWith(
           color: palette.textSecondary,
           fontStyle: FontStyle.italic,
@@ -122,7 +123,12 @@ class MessageOriginBlock extends StatelessWidget {
       _row(
         context,
         '来源应用',
-        origin.app?.label,
+        // 项目五：系统通知来的消息，`app` 只能粗分成「微信 / QQ / … / 其他应用」，
+        // 真正有用的是由包名映射出的 [MessageOrigin.appName]。
+        // 这里必须走 [MessageOrigin.appLabel]（优先 appName），
+        // 否则 `com.android.shell` 这种包会在详情里显示成「其他应用」，
+        // 与卡片上方的「Shell」自相矛盾。
+        origin.hasApp ? origin.appLabel : null,
         missing: '应用未知',
       ),
       _row(

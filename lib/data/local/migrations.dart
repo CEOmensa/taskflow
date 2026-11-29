@@ -36,6 +36,7 @@ const Map<int, MigrationScript> kMigrations = <int, MigrationScript>{
   2: _migrateToV2,
   3: _migrateToV3,
   4: _migrateToV4,
+  5: _migrateToV5,
 };
 
 /// v1 → v2：给附件表补 `orphaned_at`，让清理器能区分两种"没有关联安排"。
@@ -171,6 +172,74 @@ Future<void> _migrateToV4(DatabaseExecutor db) async {
   );
 }
 
+/// v4 → v5（项目五）：给安排表补两个"来源"列，并建通知去重回执表。
+///
+/// ## 两列
+///
+/// - `origin_app_name`：由包名映射出的应用显示名。系统通知只给包名，
+///   枚举（`MessageSource`）装不下任意应用，没有这一列就只能显示「其他应用」。
+/// - `capture_channel`：`manual` / `notification`，说明这条消息是用户自己
+///   录进来的，还是从 Android 系统通知里收到的。默认 `manual` —— 历史数据
+///   全部没有经过通知监听，这个默认值是事实，不是兜底猜测。
+///
+/// ## 一张表
+///
+/// `notification_receipts` 只存去重指纹（包名 / key / 时间 / 内容哈希），
+/// **不存正文**。老库里当然一条都没有，无需回填。
+///
+/// 可重复执行：两列都先查 `PRAGMA table_info`，表和索引一律 `IF NOT EXISTS`。
+Future<void> _migrateToV5(DatabaseExecutor db) async {
+  final List<Map<String, Object?>> columns = await db.rawQuery(
+    'PRAGMA table_info(${Tables.arrangements})',
+  );
+  final Set<String> names = columns
+      .map((Map<String, Object?> row) => row['name']?.toString() ?? '')
+      .toSet();
+
+  if (!names.contains('origin_app_name')) {
+    await db.execute(
+      'ALTER TABLE ${Tables.arrangements} ADD COLUMN origin_app_name TEXT',
+    );
+  }
+  if (!names.contains('capture_channel')) {
+    await db.execute(
+      'ALTER TABLE ${Tables.arrangements} '
+      "ADD COLUMN capture_channel TEXT NOT NULL DEFAULT 'manual'",
+    );
+  }
+
+  await db.execute(
+    'CREATE TABLE IF NOT EXISTS ${Tables.notificationReceipts} ('
+    'id TEXT PRIMARY KEY NOT NULL, '
+    'package_name TEXT NOT NULL, '
+    'notification_key TEXT, '
+    'posted_at INTEGER NOT NULL, '
+    'content_fingerprint TEXT NOT NULL, '
+    'message_id TEXT, '
+    'revisions INTEGER NOT NULL DEFAULT 0, '
+    'created_at TEXT NOT NULL, '
+    'updated_at TEXT NOT NULL)',
+  );
+  await db.execute(
+    'CREATE UNIQUE INDEX IF NOT EXISTS ux_receipts_key '
+    'ON ${Tables.notificationReceipts} (package_name, notification_key) '
+    'WHERE notification_key IS NOT NULL',
+  );
+  await db.execute(
+    'CREATE INDEX IF NOT EXISTS ix_receipts_fingerprint '
+    'ON ${Tables.notificationReceipts} (content_fingerprint, posted_at)',
+  );
+  await db.execute(
+    'CREATE INDEX IF NOT EXISTS ix_receipts_message '
+    'ON ${Tables.notificationReceipts} (message_id)',
+  );
+}
+
+/// 从 [from] 升到 [to]。由 sqflite 的 `onUpgrade` 调用，已在事务内。
+///
+/// [migrations] 默认用 [kMigrations]；测试可以注入自己的脚本，
+/// 用来验证"逐版执行 / 缺脚本报错 / 重复执行无副作用"这套机制本身。
+///
 /// 抛 [MigrationFailure] 时，sqflite 会回滚整个 `onUpgrade` 事务，
 /// 数据库停留在旧版本——不会出现"升了一半"的表结构。
 Future<void> runMigrations(

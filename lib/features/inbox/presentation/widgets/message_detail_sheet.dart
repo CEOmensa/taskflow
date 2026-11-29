@@ -61,7 +61,9 @@ class MessageDetailSheet extends StatelessWidget {
       context,
       title: '消息详情',
       // 副标题只写应用 + 接收时间：完整来源在下方的来源块里逐行列出。
-      subtitle: '${message.origin?.app?.label ?? '来源未知'}'
+      // 项目五起用 `appLabel`（优先显示由包名映射出的真名），
+      // 而不是只认枚举标签——系统通知可能来自枚举没覆盖的应用。
+      subtitle: '${message.origin?.appLabel ?? '来源未知'}'
           ' · ${_receivedLabel(message)}',
       child: MessageDetailSheet(message: message, draft: draft),
     );
@@ -134,6 +136,50 @@ class MessageDetailSheet extends StatelessWidget {
             ),
           ],
         ),
+        // 项目五：从系统通知收的消息必须交代"读到的是什么"。
+        // 这两行不是装饰——用户有权知道正文来自通知栏，而不是应用内部聊天。
+        if (message.captureChannel == CaptureChannel.notification) ...<Widget>[
+          const SizedBox(height: AppSpacing.s),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              SizedBox(
+                width: 64,
+                child: Text('接收方式', style: AppTypography.caption(context)),
+              ),
+              Expanded(
+                child: Text(
+                  'Android 系统通知（通知栏实际展示的内容）',
+                  style: AppTypography.body(context),
+                ),
+              ),
+            ],
+          ),
+          if (message.messageSummary.trim().isNotEmpty) ...<Widget>[
+            const SizedBox(height: AppSpacing.s),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                SizedBox(
+                  width: 64,
+                  child: Text('通知标题', style: AppTypography.caption(context)),
+                ),
+                Expanded(
+                  child: Text(
+                    message.messageSummary.trim(),
+                    style: AppTypography.body(context),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: AppSpacing.s),
+          Text(
+            '这条消息来自系统通知栏：正文、群名与发送人都按系统提供的内容保存，'
+            '拿不到的字段显示「未提供」。TaskFlow 不会读取应用内部的完整聊天记录。',
+            style: AppTypography.caption(context).copyWith(color: palette.textHint),
+          ),
+        ],
         const SizedBox(height: AppSpacing.l),
         // 处理结果：一行说清「它现在算什么」。
         Row(

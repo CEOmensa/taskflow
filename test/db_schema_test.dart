@@ -43,7 +43,7 @@ void main() {
       );
 
   group('结构', () {
-    test('空库初始化：五张表、版本号与元信息都写好了', () async {
+    test('空库初始化：六张表、版本号与元信息都写好了', () async {
       final AppDatabase database = await openDb();
 
       final List<Map<String, Object?>> tables = await database.db.rawQuery(
@@ -60,6 +60,8 @@ void main() {
           Tables.appSettings,
           Tables.operationLogs,
           Tables.schemaMetadata,
+          // v5（项目五）：通知去重回执，只存指纹不存正文。
+          Tables.notificationReceipts,
         ]),
       );
 

@@ -151,17 +151,20 @@ class AboutPage extends StatelessWidget {
                   '概览已并入清单（V2.10）：工作台只剩清单 / 消息两页，'
                   '清单 / 日历共用同一份数据、AI 接管（本地演示规则）、'
                   '本地加密数据库与持久化（SQLCipher + Android Keystore）、'
+                  'Android 系统通知收集（只读通知栏、需用户授权、默认不收任何来源）、'
                   'Android 适配、APK 构建。',
                   style: AppTypography.body(context),
                 ),
                 const SizedBox(height: AppSpacing.m),
                 Text(
-                  '未实现：真实任务与考试数据源、通知监听与系统分享接收、'
+                  '未实现：真实任务与考试数据源、系统分享接收、'
+                  '读取应用内部的完整聊天记录（系统通知里没有的内容，这里也没有）、'
                   '本地 AI 模型推理、后台提醒调度、'
                   '用户自助备份恢复与换机迁移。\n'
                   '已有：图片附件在本机加密保存（可添加 / 查看 / 删除），'
-                  '数据落在本地加密数据库；物理真机、断电、低内存与密钥异常等'
-                  '特殊条件尚未验证，请勿只用本内部测试包存放不可替代的照片。',
+                  '数据落在本地加密数据库；物理真机、断电、低内存、密钥异常与'
+                  '各厂商 ROM 的通知样式差异尚未验证，'
+                  '请勿只用本内部测试包存放不可替代的照片。',
                   style: AppTypography.body(context)
                       .copyWith(color: palette.textSecondary),
                 ),
@@ -178,9 +181,11 @@ class AboutPage extends StatelessWidget {
                 Text('AI 接管的边界', style: AppTypography.sectionTitle(context)),
                 const SizedBox(height: AppSpacing.m),
                 Text(
-                  '当前使用本地演示规则，不联网、不读取微信 / QQ 等应用的真实通知，'
-                  '也不会把预设规则说成模型推理。开关、模式与待确认草稿只在当前运行'
-                  '会话内有效，重启应用后恢复为「关闭 · 先确认」。',
+                  '当前使用本地演示规则，不联网、不调用任何模型。它只处理已经进入'
+                  '消息列表的内容（手动录入的或系统通知收来的），不会自己去读通知栏、'
+                  '更不会读应用内部的聊天记录，也不会把预设规则说成模型推理。'
+                  '开关、模式与待确认草稿只在当前运行会话内有效，'
+                  '重启应用后恢复为「关闭 · 先确认」。',
                   style: AppTypography.body(context)
                       .copyWith(color: palette.textSecondary),
                 ),

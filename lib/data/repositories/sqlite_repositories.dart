@@ -21,6 +21,7 @@ import 'package:sqflite_common/sqlite_api.dart';
 import '../../shared/models/arrangement.dart';
 import '../local/arrangement_dao.dart';
 import '../local/database_schema.dart';
+import '../models/notification_receipt.dart';
 import '../models/persistence_models.dart';
 import 'repositories.dart';
 
@@ -508,4 +509,76 @@ OperationLogEntry logFromRow(Map<String, Object?> row) {
     createdAt: DateTime.tryParse((row['created_at'] as String?) ?? '') ??
         DateTime.fromMillisecondsSinceEpoch(0),
   );
+}
+
+// ---------------------------------------------------------------------------
+// 通知去重回执（项目五）
+// ---------------------------------------------------------------------------
+
+/// 回执仓储。**只存指纹，不存正文**——正文永远只在 `arrangements` 里一份。
+class SqliteNotificationReceiptRepository
+    implements NotificationReceiptRepository {
+  SqliteNotificationReceiptRepository(this._context);
+
+  final SqliteDatabaseContext _context;
+
+  Database get _db => _context.db;
+
+  @override
+  Future<List<NotificationReceipt>> loadAll() async {
+    final List<Map<String, Object?>> rows = await _db.query(
+      NotificationReceipt.table,
+      orderBy: 'posted_at DESC',
+    );
+    return rows.map(NotificationReceipt.fromRow).toList(growable: false);
+  }
+
+  @override
+  Future<NotificationReceipt?> findByIdentity(
+    String packageName, {
+    String? notificationKey,
+  }) async {
+    final String? key = notificationKey?.trim();
+    // 没有 key 就没有稳定身份：同一个应用同时弹十条通知，
+    // 凭什么认定是"同一条"？所以这里直接放弃，让调用方走内容指纹。
+    if (key == null || key.isEmpty) {
+      return null;
+    }
+    final List<Map<String, Object?>> rows = await _db.query(
+      NotificationReceipt.table,
+      where: 'package_name = ? AND notification_key = ?',
+      whereArgs: <Object?>[packageName, key],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : NotificationReceipt.fromRow(rows.first);
+  }
+
+  @override
+  Future<NotificationReceipt?> findRecentByFingerprint(
+    String fingerprint, {
+    required DateTime since,
+  }) async {
+    final List<Map<String, Object?>> rows = await _db.query(
+      NotificationReceipt.table,
+      where: 'content_fingerprint = ? AND posted_at >= ?',
+      whereArgs: <Object?>[fingerprint, since.millisecondsSinceEpoch],
+      orderBy: 'posted_at DESC',
+      limit: 1,
+    );
+    return rows.isEmpty ? null : NotificationReceipt.fromRow(rows.first);
+  }
+
+  @override
+  Future<void> save(NotificationReceipt receipt) async {
+    await _db.insert(
+      NotificationReceipt.table,
+      receipt.toRow(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  @override
+  Future<int> deleteAll() async {
+    return _db.delete(NotificationReceipt.table);
+  }
 }

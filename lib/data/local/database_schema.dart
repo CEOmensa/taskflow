@@ -40,7 +40,10 @@ library;
 ///   "成对进站"还是"只归档消息"。
 /// - v4：`arrangements.recycle_policy`。把"保留期"从来源里拆出来：新版 7 天、
 ///   旧清单项沿用 30 天、旧消息项 7 天、来源不明不自动清理。见 `migrations.dart`。
-const int kSchemaVersion = 4;
+/// - v5（项目五）：`arrangements.origin_app_name` + `arrangements.capture_channel`，
+///   以及新表 [Tables.notificationReceipts]。前两列让「系统通知来的消息」
+///   能记住映射出的应用名与接收方式；新表只存**去重指纹**，不存正文。
+const int kSchemaVersion = 5;
 
 /// 表名常量。
 class Tables {
@@ -66,6 +69,21 @@ class Tables {
 
   /// 数据库自身的元信息（安装 id、种子版本、建库时间）。
   static const String schemaMetadata = 'schema_metadata';
+
+  /// 通知去重回执（项目五，v5）。
+  ///
+  /// 一条系统通知被收进来时，这里留一条**只含指纹**的回执：
+  /// 包名、`sbn.key`、`postTime`、内容哈希、以及它生成了哪条消息。
+  ///
+  /// ## 为什么单独一张表
+  ///
+  /// 1. 去重信息不属于「一条消息」，硬塞进 `arrangements` 会污染每条记录；
+  /// 2. 回执**不含正文**：正文只在 `arrangements.original_text` 存一份，
+  ///    这里只有哈希。这样"原文只有一份"这条规则不被破坏，表被翻出来
+  ///    也读不到用户的通知内容；
+  /// 3. 通知被系统移除、应用被卸载、消息被用户删掉之后，回执仍要留着——
+  ///    否则同一条通知会在下次重连时再生成一条新消息。
+  static const String notificationReceipts = 'notification_receipts';
 }
 
 /// 建表语句（v1）。
@@ -82,6 +100,11 @@ const List<String> kCreateTableStatements = <String>[
     origin_type TEXT,
     origin_group_name TEXT,
     origin_sender TEXT,
+    -- v5：由包名映射出的应用显示名。系统通知只给包名，枚举装不下任意应用。
+    origin_app_name TEXT,
+    -- v5：这条消息是怎么进来的（manual / notification）。
+    -- 详情页的「接收方式」读它，说明正文来自系统通知栏而不是应用内部聊天。
+    capture_channel TEXT NOT NULL DEFAULT 'manual',
     -- 四列全空时要区分两种含义：
     --   0 = 没有来源（null），不显示来源块
     --   1 = 有来源对象但字段全空（MessageOrigin.unknown），显示「来源未知」
@@ -141,6 +164,40 @@ const List<String> kCreateTableStatements = <String>[
   '''
   CREATE INDEX ix_arrangements_recycle_policy
     ON ${Tables.arrangements} (recycle_policy)
+  ''',
+  // v5：通知去重回执。**只存指纹，不存正文**——正文只在 arrangements 里一份。
+  //
+  // notification_key：Android 的 StatusBarNotification.key。同一通知被更新时
+  //   key 不变，所以 (package_name, notification_key) 是「同一条通知」的主证据。
+  //   允许为空：某些路径（例如用户主动同步当前通知）拿不到稳定 key。
+  // content_fingerprint：包名 + 标题 + 正文 + MessagingStyle 行 的归一化哈希。
+  //   用于「key 每次都变、但内容一样」的应用——只作为**短时间窗内**的辅助判断，
+  //   不当作永久身份（不同群发同一句话不该被合并）。
+  '''
+  CREATE TABLE ${Tables.notificationReceipts} (
+    id TEXT PRIMARY KEY NOT NULL,
+    package_name TEXT NOT NULL,
+    notification_key TEXT,
+    posted_at INTEGER NOT NULL,
+    content_fingerprint TEXT NOT NULL,
+    message_id TEXT,
+    revisions INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )
+  ''',
+  '''
+  CREATE UNIQUE INDEX ux_receipts_key
+    ON ${Tables.notificationReceipts} (package_name, notification_key)
+    WHERE notification_key IS NOT NULL
+  ''',
+  '''
+  CREATE INDEX ix_receipts_fingerprint
+    ON ${Tables.notificationReceipts} (content_fingerprint, posted_at)
+  ''',
+  '''
+  CREATE INDEX ix_receipts_message
+    ON ${Tables.notificationReceipts} (message_id)
   ''',
   '''
   CREATE TABLE ${Tables.attachments} (

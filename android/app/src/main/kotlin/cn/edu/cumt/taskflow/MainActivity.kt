@@ -28,6 +28,12 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             this,
         )
+        // 项目五：通知监听。服务本身由系统绑定，这里只挂"查询状态 / 开关来源 /
+        // 取走暂存队列"的通道——不持有服务实例，也不在这里收取通知。
+        NotificationBridge.register(
+            flutterEngine.dartExecutor.binaryMessenger,
+            this,
+        )
     }
 
     @Deprecated("FlutterActivity 不是 ComponentActivity，只能走这个入口")
@@ -41,6 +47,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         ImagePickerBridge.detach()
+        NotificationBridge.detach()
         super.onDestroy()
     }
 }

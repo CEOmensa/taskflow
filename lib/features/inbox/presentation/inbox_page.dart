@@ -15,6 +15,7 @@ import '../../../design_system/components/status_tag.dart';
 import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
 import '../../../navigation/navigation_config.dart';
+import '../../../data/notifications/notification_gateway.dart';
 import '../../../shared/data/arrangement_store.dart';
 import '../../../shared/models/arrangement.dart';
 import '../../../shared/models/inbox_message.dart';
@@ -80,11 +81,47 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
   /// 「模拟新消息」的序号：既是模板下标也是 id 的一部分。
   int _simulatedSeq = 0;
 
+  /// 通知监听的授权状态（项目五）。
+  ///
+  /// `null` 表示还没查到——这时**什么都不显示**。测试环境里没有原生通道，
+  /// 查回来是「不支持」，同样不显示：这条提示只在「用户需要做点什么」时出现。
+  NotificationAuthorization? _auth;
+  List<String> _enabledSources = const <String>[];
+
+  final NotificationListenerGateway _notificationGateway =
+      PlatformNotificationListenerGateway();
+
   @override
   void initState() {
     super.initState();
     _store.addListener(_onStoreChanged);
     _aiTakeover.addListener(_onStoreChanged);
+    unawaited(_loadNotificationState());
+  }
+
+  /// 查一次通知授权状态。不轮询：进页面查一次，从设置页回来再查一次。
+  Future<void> _loadNotificationState() async {
+    try {
+      final NotificationAuthorization auth = await _notificationGateway.status();
+      final List<String> sources = auth.supported
+          ? await _notificationGateway.enabledSources()
+          : const <String>[];
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _auth = auth;
+        _enabledSources = sources;
+      });
+    } catch (_) {
+      // 查不到就当作没有这条提示：通知不是消息页的主干，不能因为它报错。
+      if (mounted) {
+        setState(() {
+          _auth = null;
+          _enabledSources = const <String>[];
+        });
+      }
+    }
   }
 
   @override
@@ -227,6 +264,7 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
           _takeoverEntry(context, palette),
           const SizedBox(height: AppSpacing.xs),
           _simulateRow(context, palette),
+          ..._notificationHint(context, palette),
           const SizedBox(height: AppSpacing.l),
           SectionHeader(
             title: '待处理',
@@ -453,6 +491,103 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
         ),
       ],
     );
+  }
+
+  /// 通知监听的一行提示（项目五）。
+  ///
+  /// **只在需要用户做点什么时才出现**：
+  /// - 没授权 → 提示去开启；
+  /// - 授权了但服务还没连上 → 说明这是正常现象，别急着反复开关；
+  /// - 已连接但一个来源都没选 → 提示去选来源。
+  ///
+  /// 一切正常（已连接且有来源）或环境不支持时返回空列表，**页面保持干净**。
+  /// 这也是为什么它不弹窗：权限被撤销后每次进消息页都弹一次，用户会烦。
+  List<Widget> _notificationHint(BuildContext context, AppPalette palette) {
+    final NotificationAuthorization? auth = _auth;
+    if (auth == null) {
+      return const <Widget>[];
+    }
+    final NotificationAuthState state = auth.state;
+    if (state == NotificationAuthState.unsupported) {
+      return const <Widget>[];
+    }
+    if (state == NotificationAuthState.connected && _enabledSources.isNotEmpty) {
+      return const <Widget>[];
+    }
+
+    final (IconData icon, String title, String hint, StatusTone tone) =
+        switch (state) {
+      NotificationAuthState.revoked => (
+          Icons.notifications_off_outlined,
+          '通知收集未开启',
+          '开启后，你勾选的应用通知会自动进入待处理；不开启也能手动导入',
+          StatusTone.neutral,
+        ),
+      NotificationAuthState.grantedNotConnected => (
+          Icons.hourglass_empty_rounded,
+          '通知已授权，等待系统连接',
+          '刚授权或刚重启手机时常见，稍等片刻再进来看',
+          StatusTone.warning,
+        ),
+      NotificationAuthState.connected => (
+          Icons.tune_rounded,
+          '已开启收集，但还没选择来源',
+          '去选一下要收集哪些应用的通知',
+          StatusTone.brand,
+        ),
+      NotificationAuthState.unsupported => (
+          Icons.block_rounded,
+          '当前环境不支持通知监听',
+          '',
+          StatusTone.neutral,
+        ),
+    };
+
+    return <Widget>[
+      const SizedBox(height: AppSpacing.s),
+      AppCard(
+        key: const Key('inbox-notification-hint'),
+        onTap: () async {
+          await Navigator.of(context).pushNamed(AppRoutes.notificationSettings);
+          if (mounted) {
+            unawaited(_loadNotificationState());
+          }
+        },
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.l,
+          vertical: AppSpacing.m,
+        ),
+        child: Row(
+          children: <Widget>[
+            Icon(icon, size: 18, color: palette.textSecondary),
+            const SizedBox(width: AppSpacing.s),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.bodyStrong(context),
+                  ),
+                  if (hint.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 2),
+                    Text(
+                      hint,
+                      maxLines: 2,
+                      style: AppTypography.caption(context),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            StatusTag(label: '去设置', tone: tone, compact: true),
+          ],
+        ),
+      ),
+    ];
   }
 
   Widget _importButton(BuildContext context, AppPalette palette) {

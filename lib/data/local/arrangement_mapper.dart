@@ -139,10 +139,12 @@ Map<String, Object?> arrangementToRow(
     'original_text': arrangement.originalText,
     'message_summary': arrangement.messageSummary,
     'origin_app': origin?.app?.name,
+    'origin_app_name': origin?.appName,
     'origin_type': origin?.type?.name,
     'origin_group_name': origin?.groupName,
     'origin_sender': origin?.sender,
     'origin_present': origin == null ? 0 : 1,
+    'capture_channel': arrangement.captureChannel.name,
     'received_at': _isoOrNull(arrangement.receivedAt),
     'message_state': arrangement.messageState.name,
     'arrangement_type': arrangement.arrangementType?.name,
@@ -186,6 +188,13 @@ Arrangement arrangementFromRow(Map<String, Object?> row) {
     originalText: (row['original_text'] as String?) ?? '',
     messageSummary: (row['message_summary'] as String?) ?? '',
     origin: origin,
+    // 非核心字段：读不出来就按「手动录入」。历史数据确实都没经过通知监听，
+    // 所以这个默认值是事实，不是兜底猜测。
+    captureChannel: _optionalEnumByName(
+      CaptureChannel.values,
+      row['capture_channel'] as String?,
+      field: 'capture_channel',
+    ) ?? CaptureChannel.manual,
     receivedAt: _dateOrNull(row['received_at'], 'received_at'),
     messageState: _enumByName(
       MessageState.values,
@@ -263,14 +272,20 @@ MessageOrigin? _originFromRow(Map<String, Object?> row) {
   );
   final String? group = _textOrNull(row['origin_group_name']);
   final String? sender = _textOrNull(row['origin_sender']);
+  final String? appName = _textOrNull(row['origin_app_name']);
   final bool present = _intToBool(row['origin_present'], defaultValue: false);
 
-  if (app == null && type == null && group == null && sender == null) {
-    // 四列全空：靠 origin_present 区分「没有来源」和「来源未知」。
+  if (app == null &&
+      appName == null &&
+      type == null &&
+      group == null &&
+      sender == null) {
+    // 全部为空：靠 origin_present 区分「没有来源」和「来源未知」。
     return present ? MessageOrigin.unknown : null;
   }
   return MessageOrigin(
     app: app,
+    appName: appName,
     type: type,
     groupName: group,
     sender: sender,

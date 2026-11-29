@@ -8,6 +8,26 @@ import 'task_item.dart';
 /// 这里 re-export，调用方照旧 `import 'arrangement.dart'` 就能拿到它。
 export 'arrangement_type.dart';
 
+/// 一条消息是**怎么进来的**（项目五）。
+///
+/// 这一维回答的是「这条消息的来源可信度」：同一条微信消息，可能是用户
+/// 手动照着抄进来的，也可能是 Android 系统通知里抓到的。前者用户自己
+/// 负责，后者受系统通知内容限制（可能没有群名、没有发送人）。
+///
+/// 界面必须在详情里写出这一项，因为它是「我们到底读到了什么」的诚实交代：
+/// 系统通知 = 只能拿到通知栏那几行，**不是**应用内部的完整聊天记录。
+///
+/// - [manual]：手动录入 / 导入 / 历史演示数据 / 非消息类安排（默认值）；
+/// - [notification]：由 Android `NotificationListenerService` 收到的系统通知。
+enum CaptureChannel {
+  manual('手动录入'),
+  notification('系统通知');
+
+  const CaptureChannel(this.label);
+
+  final String label;
+}
+
 /// 消息状态（V2.7 三态，互斥）。
 ///
 /// 这是**消息这条轴**的状态，与 [ArrangementState] 是两个独立的维度：
@@ -127,6 +147,7 @@ class Arrangement {
     this.originalText = '',
     this.messageSummary = '',
     this.origin,
+    this.captureChannel = CaptureChannel.manual,
     this.receivedAt,
     required this.messageState,
     this.arrangementType,
@@ -173,6 +194,13 @@ class Arrangement {
 
   /// 来源（应用 / 类型 / 群名 / 发送人四件套，缺字段就留空，**不猜**）。
   final MessageOrigin? origin;
+
+  /// 这条消息是怎么进来的（项目五）。
+  ///
+  /// 只对消息有意义；手动创建的安排恒为 [CaptureChannel.manual]。
+  /// 详情页据此写出「接收方式」，让用户知道正文来自系统通知栏，
+  /// 而不是应用内部的聊天记录。
+  final CaptureChannel captureChannel;
 
   /// 消息接收时间。
   final DateTime? receivedAt;
@@ -493,6 +521,7 @@ class Arrangement {
     String? originalText,
     String? messageSummary,
     MessageOrigin? origin,
+    CaptureChannel? captureChannel,
     DateTime? receivedAt,
     MessageState? messageState,
     ArrangementType? arrangementType,
@@ -528,6 +557,10 @@ class Arrangement {
       originalText: clearMessage ? '' : (originalText ?? this.originalText),
       messageSummary: clearMessage ? '' : (messageSummary ?? this.messageSummary),
       origin: clearMessage ? null : (origin ?? this.origin),
+      // 消息部分被清掉之后就不再是「通知来的消息」了：这条记录只剩安排。
+      captureChannel: clearMessage
+          ? CaptureChannel.manual
+          : (captureChannel ?? this.captureChannel),
       receivedAt: clearMessage ? null : (receivedAt ?? this.receivedAt),
       messageState: clearMessage ? MessageState.processed : (messageState ?? this.messageState),
       arrangementType: clearArrangement ? null : (arrangementType ?? this.arrangementType),
