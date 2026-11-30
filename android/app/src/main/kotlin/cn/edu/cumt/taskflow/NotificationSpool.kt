@@ -670,6 +670,19 @@ object NotificationSpool {
 
         // 迁移要在读取之前完成；它自己会因为读不了而放弃并保留旧文件。
         val migration = migrateLegacySpool(context)
+        if (migration.fatal) {
+            // **进度本身坏掉时必须整批停下**。
+            //
+            // 这一批里可能已经有「刚写进暂存、还没记进度」的行；如果照常
+            // 返回给 Dart，Dart 会把它们写库并确认删除，而"搬过没有"没留下
+            // 任何记录——下次重试就会把同一行再搬一遍，用户看到重复消息。
+            // 宁可这一轮不收取，也不能让进度和事实脱节。
+            return emptyDrain(
+                pending = entries(context).size,
+                legacyPending = migration.pending,
+                error = migration.error ?: "drain_failed",
+            )
+        }
         cleanupTempFiles(context)
 
         val initial = entries(context)
@@ -693,39 +706,83 @@ object NotificationSpool {
         val items = ArrayList<Map<String, Any?>>()
         var corrupt = 0
         var quarantineFailed = 0
+        var readFailed = 0
+        var unknownFailed = 0
 
         for (file in entries(context)) {
+            // 1) **读文件**。读不出来是 I/O 问题，不是内容坏了：
+            //    旧实现把读失败和 Base64 解析失败一起当成 null，于是
+            //    一次临时性的文件错误就把可恢复的通知搬进了隔离目录。
+            val text = try {
+                file.readText(Charsets.UTF_8).trim()
+            } catch (error: Exception) {
+                when (SpoolRules.classifyFailure(error)) {
+                    SpoolRules.FailureKind.IoError,
+                    SpoolRules.FailureKind.KeyUnavailable,
+                    -> readFailed += 1
+
+                    else -> unknownFailed += 1
+                }
+                continue
+            }
+            // 2) 空文件里没有任何可恢复内容，按格式损坏处理。
+            if (text.isEmpty()) {
+                when (quarantine(context, file)) {
+                    QuarantineResult.Moved -> corrupt += 1
+                    else -> quarantineFailed += 1
+                }
+                continue
+            }
             val blob = try {
-                val text = file.readText(Charsets.UTF_8).trim()
-                if (text.isEmpty()) null else Base64.decode(text, Base64.NO_WRAP)
+                Base64.decode(text, Base64.NO_WRAP)
             } catch (_: Exception) {
                 null
             }
             if (blob == null) {
-                if (quarantine(context, file)) corrupt += 1 else quarantineFailed += 1
+                when (quarantine(context, file)) {
+                    QuarantineResult.Moved -> corrupt += 1
+                    else -> quarantineFailed += 1
+                }
                 continue
             }
+            // 3) 解密。只有「认证失败」才是确定损坏。
             val opened = openWithReason(blob)
-            if (opened is OpenResult.KeyUnavailable) {
-                // 中途密钥不可用：剩下的都不动，报错让 Dart 下次再试。
-                return emptyDrain(
-                    pending = entries(context).size,
-                    legacyPending = migration.pending,
-                    error = "keystore_unavailable",
-                )
-            }
-            val bytes = (opened as? OpenResult.Ok)?.bytes
-            val json = if (bytes == null) {
-                null
-            } else {
-                try {
-                    JSONObject(String(bytes, Charsets.UTF_8))
-                } catch (_: Exception) {
-                    null
+            if (opened is OpenResult.Failed) {
+                when (opened.kind) {
+                    SpoolRules.FailureKind.KeyUnavailable -> {
+                        // 中途密钥不可用：剩下的都不动，报错让 Dart 下次再试。
+                        return emptyDrain(
+                            pending = entries(context).size,
+                            legacyPending = migration.pending,
+                            error = "keystore_unavailable",
+                        )
+                    }
+
+                    SpoolRules.FailureKind.AuthFailed -> {
+                        when (quarantine(context, file)) {
+                            QuarantineResult.Moved -> corrupt += 1
+                            else -> quarantineFailed += 1
+                        }
+                    }
+
+                    // I/O 与未知异常：内容可能完好，**保留原文件**。
+                    SpoolRules.FailureKind.IoError -> readFailed += 1
+                    SpoolRules.FailureKind.Unknown -> unknownFailed += 1
                 }
+                continue
+            }
+            val bytes = (opened as OpenResult.Ok).bytes
+            val json = try {
+                JSONObject(String(bytes, Charsets.UTF_8))
+            } catch (_: Exception) {
+                null
             }
             if (json == null) {
-                if (quarantine(context, file)) corrupt += 1 else quarantineFailed += 1
+                // 解密成功但 JSON 明确无效：内容确定不可用，隔离。
+                when (quarantine(context, file)) {
+                    QuarantineResult.Moved -> corrupt += 1
+                    else -> quarantineFailed += 1
+                }
                 continue
             }
             // entryId 以文件名为主：JSON 里的那份只用于校验，防止文件被换过。
@@ -739,13 +796,20 @@ object NotificationSpool {
         if (corrupt > 0) {
             recordCorrupt(corrupt)
         }
+        // 隔离目录也要有上限：否则它只会越来越大，而里面的内容早已不可恢复。
+        pruneQuarantine(context)
 
         return mapOf(
             "items" to items,
             "corrupt" to corrupt,
             "quarantineFailed" to quarantineFailed,
+            "readFailed" to readFailed,
+            "unknownFailed" to unknownFailed,
             "pending" to entries(context).size,
             "legacyPending" to migration.pending,
+            // 迁移没完成但不是致命的（写盘失败、隔离失败、旧文件删不掉）：
+            // 内容都留在原地，如实告诉上层，别让它以为"已经搬完了"。
+            "legacyError" to migration.error,
         )
     }
 
@@ -757,6 +821,8 @@ object NotificationSpool {
         "items" to emptyList<Map<String, Any?>>(),
         "corrupt" to 0,
         "quarantineFailed" to 0,
+        "readFailed" to 0,
+        "unknownFailed" to 0,
         "pending" to pending,
         "legacyPending" to legacyPending,
         "error" to error,
@@ -815,218 +881,168 @@ object NotificationSpool {
         "failed" to failed,
     )
 
+    /** 隔离一条坏条目的结果。 */
+    private enum class QuarantineResult {
+        /** 已经移出 pending，原文件不在了。 */
+        Moved,
+
+        /** 坏目录里已有副本，但原文件删不掉——内容保住了，位置还没腾出来。 */
+        CopiedOriginalKept,
+
+        /** 连副本都没写成。原文件必须原样保留。 */
+        Failed,
+    }
+
     /**
      * 把一条读不出的条目移进 `bad/`，**保留密文**。
      *
-     * @return 是否成功移出。失败时**不删原文件**：能恢复的密文不该因为
-     *         一次目录操作失败就消失。
+     * 旧实现无论 `delete()` 成不成功都返回 true，于是「复制成功但删不掉」
+     * 会被当成已隔离：计数说搬走了，实际下一轮还会读到同一份，重复计数。
+     * 现在三态分开，只有原文件真的不在了才算 [QuarantineResult.Moved]。
      */
-    private fun quarantine(context: Context, file: File): Boolean {
+    private fun quarantine(context: Context, file: File): QuarantineResult {
         return try {
             val target = File(badDir(context), file.name)
             if (file.renameTo(target)) {
-                true
-            } else {
-                // 跨挂载点或目标已存在时 rename 会失败，退一步复制再删。
+                return QuarantineResult.Moved
+            }
+            // 跨挂载点或目标已存在时 rename 会失败，退一步复制再删。
+            // 上一轮已经复制过（内容长度一致）就不再重复写一遍。
+            if (!target.isFile || target.length() != file.length()) {
                 file.copyTo(target, overwrite = true)
-                file.delete()
+            }
+            if (!target.isFile || target.length() != file.length()) {
+                QuarantineResult.Failed
+            } else if (file.delete()) {
+                QuarantineResult.Moved
+            } else {
+                QuarantineResult.CopiedOriginalKept
             }
         } catch (_: Exception) {
-            false
+            QuarantineResult.Failed
         }
     }
 
-    /** 迁移结果：还有多少条没搬完、以及致命原因。 */
-    private class MigrationOutcome(val pending: Int, val error: String? = null)
+    /**
+     * 给隔离目录设上限：超了就从最旧的开始删。
+     *
+     * 隔离只保留密文，本来就已经不可恢复，删掉不影响用户能看到的任何东西；
+     * 反过来，不清理会让它随使用时间无限增长。规则在
+     * [SpoolRules.pruneCount] 里（纯函数，有 JVM 单测）。
+     *
+     * 只允许删「真正的隔离文件」（`.nentry` / `.legacy`），不碰临时文件以外
+     * 的任何东西——清理动作出错远比不上误删严重。
+     */
+    private fun pruneQuarantine(context: Context) {
+        try {
+            val dir = badDir(context)
+            val files = dir.listFiles { file: File ->
+                file.isFile &&
+                    (file.name.endsWith(ENTRY_SUFFIX) || file.name.endsWith(".legacy"))
+            } ?: return
+            if (files.size <= 1) {
+                return
+            }
+            val oldestFirst = files.sortedBy { it.lastModified() }
+            val remove = SpoolRules.pruneCount(oldestFirst.map { it.length() })
+            for (index in 0 until remove) {
+                oldestFirst[index].delete()
+            }
+        } catch (_: Exception) {
+            // 清理失败不影响这一轮收取。
+        }
+    }
+
+    /**
+     * 迁移结果。
+     *
+     * [fatal] 表示「进度不可信」：调用方必须整批停下，不能继续返回条目让
+     * Dart 去确认删除，否则会出现「已经 ack 掉、却不知道搬过没有」的行。
+     */
+    private class MigrationOutcome(
+        val pending: Int,
+        val error: String? = null,
+        val fatal: Boolean = false,
+    )
 
     /**
      * V2.17 的单文件队列 → 逐条文件。
      *
-     * ## 旧实现的三个缺陷（本轮修的就是它们）
+     * 编排本身在 [LegacySpoolMigrator]（只碰文件与进度文件，因此可以在 JVM
+     * 单测里跑真实文件），这里只提供 Keystore 与 Context：
      *
-     * 1. **身份不稳定**：每次重试都 `newEntryId()`，中途失败重跑就把同一批
-     *    通知再迁一遍，用户看到重复；反过来若拿内容哈希当身份，两行完全
-     *    相同的通知会被合成一条。现在身份 = 旧文件名 + 行位置 + 行内容哈希
-     *    （[SpoolRules.legacyEntryId]）。
-     * 2. **一失败就删旧文件**：解密失败、解析失败、超限都只是 `continue`，
-     *    循环末尾照样 `legacy.delete()`——那些内容永久消失。现在只有
-     *    「每一行都有了明确归宿」（已迁移 / 已隔离）才删。
-     * 3. **密钥不可用当成损坏**：直接 `continue` 后删文件。现在遇到密钥
-     *    不可用就**立刻中止**，旧文件原样保留，下轮再试。
+     * - 解码：Base64 → AES-GCM → JSON，并区分「密钥不可用 / 确定损坏 / 说不清」；
+     * - 加密：`seal` + Base64，写进 `.nentry` 的字节。
      *
-     * 旧文件里的一行坏掉不会阻塞其他行：坏的搬进 `bad/` 并计数，
-     * 搬不动就整体中止（宁可留着旧文件，也不丢内容）。
+     * 顺序与状态表见 [LegacySpoolMigrator] 的类注释；这里只做两件事：
+     * 把上下文喂进去、把损坏计数记到偏好里。
      */
     private fun migrateLegacySpool(context: Context): MigrationOutcome {
-        val legacy = File(spoolRoot(context), LEGACY_FILE)
-        if (!legacy.isFile) {
-            return MigrationOutcome(0)
-        }
-        val lines = try {
-            legacy.readLines(Charsets.UTF_8)
-        } catch (_: Exception) {
-            // 读不了旧文件：不改动它，报错让用户/下一轮处理。
-            noteError("legacy_read_failed")
-            return MigrationOutcome(1, "legacy_read_failed")
-        }
-
-        var quarantined = 0
-        for ((index, line) in lines.withIndex()) {
-            if (line.isBlank()) {
-                continue
-            }
-            val entryId = SpoolRules.legacyEntryId(
-                legacy.name,
-                index,
-                SpoolRules.fnv1a32(line),
-            )
-            val target = File(pendingDir(context), "$entryId$ENTRY_SUFFIX")
-            val decoded = try {
-                decodeLegacyLine(line)
-            } catch (_: Exception) {
-                // 密钥不可用：旧文件原样保留，一条都不搬。
-                return MigrationOutcome(
-                    pending = countPendingLegacy(lines, legacy, context),
-                    error = "keystore_unavailable",
-                )
-            }
-            when (SpoolRules.legacyAction(target.isFile, decoded != null)) {
-                SpoolRules.LegacyAction.AlreadyMigrated -> Unit
-
-                SpoolRules.LegacyAction.Quarantine -> {
-                    if (quarantineLegacyLine(context, entryId, line)) {
-                        quarantined += 1
-                    } else {
-                        // 隔离写不进去：保留旧文件，别把内容丢在半路。
-                        return MigrationOutcome(
-                            pending = countPendingLegacy(lines, legacy, context),
-                            error = "legacy_quarantine_failed",
-                        )
+        val root = spoolRoot(context)
+        val migrator = LegacySpoolMigrator(
+            legacyFile = File(root, LEGACY_FILE),
+            pendingDir = pendingDir(context),
+            badDir = badDir(context),
+            journal = LegacyProgressJournal(File(root, LegacyProgressJournal.FILE_NAME)),
+            codec = object : LegacySpoolMigrator.Codec {
+                override fun decode(line: String, entryId: String): LegacySpoolMigrator.Decoded {
+                    val blob = try {
+                        Base64.decode(line, Base64.NO_WRAP)
+                    } catch (_: Exception) {
+                        return LegacySpoolMigrator.Decoded.Corrupt
                     }
-                }
-
-                SpoolRules.LegacyAction.Write -> {
-                    val json = decoded!!
-                    // 单条超限：不截断、不硬写，隔离并计数（不阻塞其他条目）。
-                    if (SpoolRules.lineTooLarge(
-                            json.toString().toByteArray(Charsets.UTF_8).size,
-                            MAX_LINE_BYTES,
-                        )
-                    ) {
-                        if (quarantineLegacyLine(context, entryId, line)) {
-                            quarantined += 1
-                        } else {
-                            return MigrationOutcome(
-                                pending = countPendingLegacy(lines, legacy, context),
-                                error = "legacy_quarantine_failed",
+                    return when (val opened = openWithReason(blob)) {
+                        is OpenResult.Ok -> try {
+                            val json = JSONObject(String(opened.bytes, Charsets.UTF_8))
+                            json.put("entryId", entryId)
+                            LegacySpoolMigrator.Decoded.Ok(
+                                json.toString().toByteArray(Charsets.UTF_8),
                             )
+                        } catch (_: Exception) {
+                            // 解密成功、JSON 明确无效：内容确定不可用。
+                            LegacySpoolMigrator.Decoded.Corrupt
                         }
-                        continue
-                    }
-                    json.put("entryId", entryId)
-                    val sealed = seal(json.toString().toByteArray(Charsets.UTF_8))
-                        ?: return MigrationOutcome(
-                            // 密钥不可用：旧文件一个字都不动。
-                            pending = countPendingLegacy(lines, legacy, context),
-                            error = "keystore_unavailable",
-                        )
-                    val payload =
-                        Base64.encodeToString(sealed, Base64.NO_WRAP).toByteArray(Charsets.UTF_8)
-                    if (!writeSealed(context, entryId, payload)) {
-                        return MigrationOutcome(
-                            pending = countPendingLegacy(lines, legacy, context),
-                            error = "write_failed",
-                        )
+
+                        is OpenResult.Failed -> when (opened.kind) {
+                            SpoolRules.FailureKind.AuthFailed ->
+                                LegacySpoolMigrator.Decoded.Corrupt
+
+                            SpoolRules.FailureKind.KeyUnavailable ->
+                                LegacySpoolMigrator.Decoded.KeyUnavailable
+
+                            SpoolRules.FailureKind.IoError,
+                            SpoolRules.FailureKind.Unknown,
+                            -> LegacySpoolMigrator.Decoded.Retry
+                        }
                     }
                 }
-            }
-        }
 
-        if (quarantined > 0) {
-            recordCorrupt(quarantined)
-        }
-        // 走到这里说明每一行都有归宿（迁走或隔离），旧文件才可以删。
-        legacy.delete()
-        return MigrationOutcome(0)
-    }
-
-    /** 旧行解不出来时有多少条还压在旧文件里（用于如实上报）。 */
-    private fun countPendingLegacy(
-        lines: List<String>,
-        legacy: File,
-        context: Context,
-    ): Int {
-        var pending = 0
-        for ((index, line) in lines.withIndex()) {
-            if (line.isBlank()) {
-                continue
-            }
-            val entryId = SpoolRules.legacyEntryId(
-                legacy.name,
-                index,
-                SpoolRules.fnv1a32(line),
+                override fun encode(plain: ByteArray): ByteArray? {
+                    val sealed = seal(plain) ?: return null
+                    return Base64.encodeToString(sealed, Base64.NO_WRAP)
+                        .toByteArray(Charsets.UTF_8)
+                }
+            },
+            maxLineBytes = MAX_LINE_BYTES,
+        )
+        val result = try {
+            migrator.run()
+        } catch (_: Exception) {
+            // 迁移里出现没预料到的异常：一行都不确认，报错让下一轮重试。
+            noteError("legacy_migration_failed")
+            return MigrationOutcome(
+                pending = 1,
+                error = "legacy_migration_failed",
+                fatal = true,
             )
-            val migrated = File(pendingDir(context), "$entryId$ENTRY_SUFFIX").isFile
-            val quarantined = File(badDir(context), "$entryId.legacy").isFile
-            if (!migrated && !quarantined) {
-                pending += 1
-            }
         }
-        return pending
-    }
-
-    /**
-     * 解一条旧队列记录。
-     *
-     * 返回 null 表示这条内容**确定读不出来**（Base64 / 密文 / JSON 任一坏掉），
-     * 可以隔离。密钥不可用时不返回 null，而是抛出去——那不是内容的问题。
-     */
-    private fun decodeLegacyLine(line: String): JSONObject? {
-        val blob = try {
-            Base64.decode(line, Base64.NO_WRAP)
-        } catch (_: Exception) {
-            return null
+        if (result.quarantined > 0) {
+            recordCorrupt(result.quarantined)
         }
-        return when (val opened = openWithReason(blob)) {
-            is OpenResult.Ok -> try {
-                JSONObject(String(opened.bytes, Charsets.UTF_8))
-            } catch (_: Exception) {
-                null
-            }
-
-            // 密钥没了：**不能**记成损坏，否则旧队列会被整批搬进 bad/。
-            OpenResult.KeyUnavailable -> throw IllegalStateException("spool key missing")
-
-            OpenResult.Corrupt -> null
+        if (result.error != null) {
+            noteError(result.error)
         }
-    }
-
-    /**
-     * 把一条旧记录原样（密文那一行）写进 `bad/`，并保证可重复执行。
-     *
-     * 已经隔离过的直接算成功：重试时不该把同一行再搬一次，也不该重复计数。
-     */
-    private fun quarantineLegacyLine(
-        context: Context,
-        entryId: String,
-        line: String,
-    ): Boolean {
-        return try {
-            val target = File(badDir(context), "$entryId.legacy")
-            if (target.isFile) {
-                return true
-            }
-            val temp = File(badDir(context), "$entryId.tmp")
-            temp.writeText(line, Charsets.UTF_8)
-            if (temp.renameTo(target)) {
-                true
-            } else {
-                temp.delete()
-                false
-            }
-        } catch (_: Exception) {
-            false
-        }
+        return MigrationOutcome(result.pending, result.error, result.fatal)
     }
 
     private fun jsonToMap(json: JSONObject): Map<String, Any?> {
@@ -1068,32 +1084,39 @@ object NotificationSpool {
         }
     }
 
-    /** 解密结果：分得清「密钥没了」和「内容坏了」。 */
+    /** 解密结果：分得清「密钥没了」「内容坏了」「说不清」。 */
     private sealed class OpenResult {
         class Ok(val bytes: ByteArray) : OpenResult()
 
-        /** 密钥不存在 / Keystore 暂时不可用。内容可能完好，**不能**丢。 */
-        object KeyUnavailable : OpenResult()
-
-        /** 密文本身坏了（长度不对、GCM 校验不过、密钥不匹配）。 */
-        object Corrupt : OpenResult()
+        /** 失败，并带上分类。只有 [SpoolRules.FailureKind.AuthFailed] 可以隔离。 */
+        class Failed(val kind: SpoolRules.FailureKind) : OpenResult()
     }
 
     /**
      * 解密一条暂存记录。
      *
-     * 旧实现把任何异常都变成 null，于是「密钥暂时不可用」与「密文损坏」
-     * 在调用方看来完全一样——前者只要稍后再读就能恢复，后者才是真的没了。
-     * 两者的处置完全不同：一个原样等下轮，一个搬进 `bad/` 并计数。
+     * 旧实现把任何异常都变成 null，于是「密钥暂时不可用」「I/O 出错」
+     * 与「密文损坏」在调用方看来完全一样——前两者稍后再读就能恢复，
+     * 后者才是真的没了。处置完全不同：可恢复的原样等下轮，确定的才隔离。
+     *
+     * 这里的判据交给 [SpoolRules.classifyFailure]：按异常类型分，不按文案分。
      */
     private fun openWithReason(blob: ByteArray): OpenResult {
         if (blob.size <= IV_BYTES) {
-            return OpenResult.Corrupt
+            // 连 IV 都不够：这不是"暂时读不了"，是格式确定不对。
+            return OpenResult.Failed(SpoolRules.FailureKind.AuthFailed)
         }
         val key = try {
             getExistingKey()
-        } catch (_: Exception) {
-            return OpenResult.KeyUnavailable
+        } catch (error: Exception) {
+            val kind = SpoolRules.classifyFailure(error)
+            return OpenResult.Failed(
+                if (kind == SpoolRules.FailureKind.Unknown) {
+                    SpoolRules.FailureKind.KeyUnavailable
+                } else {
+                    kind
+                },
+            )
         }
         return try {
             val iv = blob.copyOfRange(0, IV_BYTES)
@@ -1101,8 +1124,8 @@ object NotificationSpool {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
             OpenResult.Ok(cipher.doFinal(cipherText))
-        } catch (_: Exception) {
-            OpenResult.Corrupt
+        } catch (error: Exception) {
+            OpenResult.Failed(SpoolRules.classifyFailure(error))
         }
     }
 

@@ -8,6 +8,7 @@ import 'package:taskflow/data/local/migrations.dart';
 import 'package:taskflow/data/models/persistence_models.dart';
 import 'package:taskflow/data/repositories/sqlite_repositories.dart';
 import 'package:taskflow/shared/models/arrangement.dart';
+import 'package:taskflow/shared/models/message_origin.dart';
 
 /// 迁移机制本身的验证（项目二，P1）。
 ///
@@ -366,6 +367,89 @@ void main() {
       isFalse,
       reason: '2026-11-01 删除的旧清单项到 11-30 仍未满 30 天',
     );
+  });
+
+  // ---------------------------------------------------------------------------
+  // 真实的 v7 → v8：补上来源包名，但不回填、不反推
+  // ---------------------------------------------------------------------------
+  test('真实 v7 → v8：补 origin_package，旧行留空且状态不变', () async {
+    final Directory dir = await Directory.systemTemp
+        .createTemp('taskflow_migrate_v8');
+    addTearDown(() async {
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    });
+    final String path = '${dir.path}/taskflow.db';
+
+    final AppDatabase created = await AppDatabase.open(
+      password: '',
+      path: path,
+      factory: databaseFactoryFfi,
+    );
+    final SqliteDatabaseContext ctx = SqliteDatabaseContext(created.db);
+    final SqliteArrangementRepository repo = SqliteArrangementRepository(ctx);
+    await repo.save(Arrangement(
+      id: 'msg-v7',
+      messageId: 'msg-v7',
+      originalText: '升级前收进来的一条通知',
+      messageSummary: '旧消息',
+      messageState: MessageState.processed,
+      arrangementState: ArrangementState.none,
+      arrangementType: ArrangementType.task,
+      arrangementTitle: '升级前就存在的安排',
+      notificationKey: 'k-v7',
+      origin: const MessageOrigin(
+        app: MessageSource.wechat,
+        appName: '微信',
+        type: MessageSourceType.group,
+        groupName: '测试群',
+      ),
+    ));
+    await created.db.execute(
+      'ALTER TABLE ${Tables.arrangements} DROP COLUMN origin_package',
+    );
+    await created.db.execute('PRAGMA user_version = 7');
+    await created.close();
+    await File('$path.schema').writeAsString('7', flush: true);
+
+    // 自证：确实是一份 v7 库。
+    final Database raw = await databaseFactoryFfi.openDatabase(path);
+    final int version =
+        (await raw.rawQuery('PRAGMA user_version')).first.values.first! as int;
+    final List<String> before = (await raw
+            .rawQuery('PRAGMA table_info(${Tables.arrangements})'))
+        .map((Map<String, Object?> r) => r['name']! as String)
+        .toList();
+    await raw.close();
+    expect(version, 7);
+    expect(before, isNot(contains('origin_package')));
+
+    final AppDatabase upgraded = await AppDatabase.open(
+      password: '',
+      path: path,
+      factory: databaseFactoryFfi,
+    );
+    addTearDown(() => upgraded.close());
+
+    final List<Map<String, Object?>> rows = await upgraded.db.query(
+      Tables.arrangements,
+      columns: <String>['id', 'origin_package', 'notification_key', 'origin_app'],
+      where: 'id = ?',
+      whereArgs: <Object?>['msg-v7'],
+    );
+    expect(rows, hasLength(1), reason: '旧数据一条不少');
+    expect(rows.single['origin_package'], isNull, reason: '不回填：旧行没有包名');
+    expect(rows.single['notification_key'], 'k-v7', reason: '已有列不受影响');
+    expect(rows.single['origin_app'], MessageSource.wechat.name);
+
+    final Arrangement? after = await SqliteArrangementRepository(
+      SqliteDatabaseContext(upgraded.db),
+    ).findById('msg-v7');
+    expect(after, isNotNull);
+    expect(after!.originPackage, '', reason: '读出来是空串 = 不知道来源');
+    expect(after.originalText, '升级前收进来的一条通知');
+    expect(after.messageState, MessageState.processed, reason: '用户处理过的状态不能被升级改写');
   });
 }
 

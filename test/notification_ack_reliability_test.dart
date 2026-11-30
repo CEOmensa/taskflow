@@ -144,7 +144,10 @@ void main() {
       expect(report.added, 1);
       expect(report.retryPending, 1, reason: '不可信的回执只能保守处理');
       expect(report.ackError, isNotNull);
-      expect(report.summary, contains('确认失败'));
+      // 口径：只能报「确认状态未知」。原生是删完之后才回结果的，结果不可信
+      // 不代表它没动手——所以既不能说"都删了"，也不能说"都还在"。
+      expect(report.summary, contains('确认状态未知'));
+      expect(report.summary, isNot(contains('都还在')));
       expect(store.messages.length, 1, reason: '消息已经落库，不能因为确认失败就回退');
     });
 

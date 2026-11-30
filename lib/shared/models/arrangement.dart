@@ -152,6 +152,7 @@ class Arrangement {
     this.notificationExtraText = '',
     this.notificationRevision = 0,
     this.notificationKey = '',
+    this.originPackage = '',
     this.bodyMerged = false,
     this.messageLinesUnknown = false,
     this.origin,
@@ -239,6 +240,13 @@ class Arrangement {
   ///
   /// **只用来把「同一条通知的更新」串起来**，不用来认定两条消息是同一句话。
   final String notificationKey;
+
+  /// 系统通知的来源应用包名（V2.18.2）。
+  ///
+  /// 只用于**判断身份**（这条新通知是不是那条旧消息），不用于展示：
+  /// 界面上显示的是 [MessageOrigin.appName]。空串 = 不知道来源包名，
+  /// 此时任何"同一条消息"的推断都必须保守，不能凭正文相近就合并。
+  final String originPackage;
 
   /// 正文是否由系统通知里的多个字段合并而成（V2.18）。
   ///
@@ -571,6 +579,7 @@ class Arrangement {
       notificationExtraText: notificationExtraText,
       notificationRevision: notificationRevision,
       notificationKey: notificationKey,
+      originPackage: originPackage,
       bodyMerged: bodyMerged,
       messageLinesUnknown: messageLinesUnknown,
     );
@@ -592,6 +601,7 @@ class Arrangement {
     String? notificationExtraText,
     int? notificationRevision,
     String? notificationKey,
+    String? originPackage,
     bool? bodyMerged,
     bool? messageLinesUnknown,
     MessageOrigin? origin,
@@ -641,6 +651,7 @@ class Arrangement {
           clearMessage ? 0 : (notificationRevision ?? this.notificationRevision),
       notificationKey:
           clearMessage ? '' : (notificationKey ?? this.notificationKey),
+      originPackage: clearMessage ? '' : (originPackage ?? this.originPackage),
       bodyMerged: clearMessage ? false : (bodyMerged ?? this.bodyMerged),
       messageLinesUnknown:
           clearMessage ? false : (messageLinesUnknown ?? this.messageLinesUnknown),

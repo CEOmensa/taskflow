@@ -2412,6 +2412,9 @@ class ArrangementStore extends ChangeNotifier {
       notificationExtraText: message.notificationExtraText,
       notificationRevision: message.notificationRevision,
       notificationKey: message.notificationKey,
+      // 来源包名是「这条通知是谁」的一部分，必须一起落库：不落的话
+      // 下一轮收取就分不清「同一应用再发一次」和「另一个应用发了同样的话」。
+      originPackage: message.originPackage,
       bodyMerged: message.bodyMerged,
       messageLinesUnknown: message.messageLinesUnknown,
       origin: message.origin,

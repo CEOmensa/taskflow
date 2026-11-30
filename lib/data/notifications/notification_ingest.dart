@@ -86,6 +86,8 @@ class NotificationIngestReport {
     this.failed = 0,
     this.corrupt = 0,
     this.stuck = 0,
+    this.readFailed = 0,
+    this.unknownFailed = 0,
     this.legacyPending = 0,
     this.retryPending = 0,
     this.ackError,
@@ -133,22 +135,38 @@ class NotificationIngestReport {
   /// 以为这轮已经收干净了。
   final int stuck;
 
+  /// 文件读不出来（I/O 或权限）的条数。**原文件还在**，恢复后还会再收。
+  ///
+  /// 与 [corrupt] 分开：那是"确定读不出、已隔离"，这一档是"这次没读到"。
+  /// 两者混在一起，用户会以为内容已经没了。
+  final int readFailed;
+
+  /// 处理时出现无法归类的异常的条数。
+  ///
+  /// 按"说不清"处理：**不当作损坏、不确认删除**，原文件留着等下一轮。
+  /// 单列出来是因为它不代表内容坏了，也不代表这条通知消失。
+  final int unknownFailed;
+
   /// 旧版本单文件队列里还没搬完的条数。
   ///
   /// 迁移遇到密钥不可用 / 写盘失败会停在原地保留旧文件：内容还在，
   /// 只是这一轮没进来。这一档必须显式报出来。
   final int legacyPending;
 
-  /// 「已经处理完，但确认删除暂存失败」的条数。
+  /// 「这轮没拿到确认结果」的条数：**确认状态未知或待核对**。
   ///
-  /// 这些项下次还会被读一遍，但消息 id / 回执会把它认成重复——**不会重复入库**，
-  /// 只是暂存要多留一轮。
+  /// 不能读成「这些项都还在暂存里」。原生可能已经删掉一部分才断的通道，
+  /// 也可能一条都没动——Dart 这一侧看不到，所以只能如实报"没确认上"。
+  ///
+  /// 不影响数据正确性：这些项下次会被再读一遍，消息 id 与回执会把它认成
+  /// 重复，**不会重复入库**。代价只是暂存多留一轮。
   final int retryPending;
 
   /// 确认环节的整体失败原因（通道异常、原生返回不合法）。
   ///
   /// 只写固定短语与异常类型，**不含任何通知内容**。非空时 [retryPending]
-  /// 等于本批全部条目：它们都还留在暂存里。
+  /// 表示"这一批没确认上"，实际删没删、删了几条都**无法从这一侧断定**。
+  /// 界面上写「确认状态未知」，不写「都还在」也不写「都删了」。
   final String? ackError;
 
   /// 整体失败原因（网关不可用、drain 抛错等）。非空时上面各档都为 0。
@@ -171,7 +189,9 @@ class NotificationIngestReport {
       skipped +
       failed +
       corrupt +
-      stuck;
+      stuck +
+      readFailed +
+      unknownFailed;
 
   /// 给用户看的一句话（界面直接用它，避免每处各写一套）。
   String get summary {
@@ -206,6 +226,12 @@ class NotificationIngestReport {
     if (stuck > 0) {
       parts.add('$stuck 条暂存内容读不出且未能移出，仍留在暂存里');
     }
+    if (readFailed > 0) {
+      parts.add('$readFailed 条暂存这次读不出来，已保留，稍后重试');
+    }
+    if (unknownFailed > 0) {
+      parts.add('$unknownFailed 条处理时出现异常，已保留，稍后重试');
+    }
     if (legacyPending > 0) {
       parts.add('旧版本暂存还有 $legacyPending 条没搬完，下次会再试');
     }
@@ -213,7 +239,8 @@ class NotificationIngestReport {
       parts.add('$failed 条保存失败，已留在暂存里等下次重试');
     }
     if (ackError != null) {
-      parts.add('暂存确认失败（$ackError），已保存的消息不会重复');
+      // 只陈述"没拿到确认结果"。删没删无法断定，所以不写"都还在"。
+      parts.add('暂存确认状态未知（$ackError），已保存的消息不会重复');
     } else if (retryPending > 0) {
       parts.add('$retryPending 条暂存没删干净，下次会重新核对（不会重复）');
     }
@@ -226,6 +253,8 @@ class NotificationIngestReport {
   NotificationIngestReport copyWith({
     int? corrupt,
     int? stuck,
+    int? readFailed,
+    int? unknownFailed,
     int? legacyPending,
     int? unparsable,
     int? retryPending,
@@ -241,6 +270,8 @@ class NotificationIngestReport {
       failed: failed,
       corrupt: corrupt ?? this.corrupt,
       stuck: stuck ?? this.stuck,
+      readFailed: readFailed ?? this.readFailed,
+      unknownFailed: unknownFailed ?? this.unknownFailed,
       legacyPending: legacyPending ?? this.legacyPending,
       retryPending: retryPending ?? this.retryPending,
       ackError: ackError ?? this.ackError,
@@ -338,6 +369,7 @@ class NotificationMessageDraft {
       notificationExtraText: extraText,
       notificationRevision: revision,
       notificationKey: notificationKey,
+      originPackage: packageName,
       bodyMerged: bodyMerged,
     );
   }
@@ -908,6 +940,8 @@ class NotificationIngest {
       return NotificationIngestReport(
         corrupt: drained.corrupt,
         stuck: drained.quarantineFailed,
+        readFailed: drained.readFailed,
+        unknownFailed: drained.unknownFailed,
         legacyPending: drained.legacyPending,
         unparsable: drained.invalid,
       );
@@ -917,6 +951,8 @@ class NotificationIngest {
       outcome,
       corrupt: drained.corrupt,
       stuck: drained.quarantineFailed,
+      readFailed: drained.readFailed,
+      unknownFailed: drained.unknownFailed,
       legacyPending: drained.legacyPending,
       invalid: drained.invalid,
       extraAckable: drained.invalidEntryIds,
@@ -960,14 +996,17 @@ class NotificationIngest {
   /// 本身就不可信。所以现在按**逐项结果**对账：
   ///
   /// - `deleted` / `missing` → 这一条处理完了；
-  /// - `invalid` / `failed` → 还在暂存里，下一轮会再读到；
+  /// - `invalid` / `failed` → 这一条没删掉，下一轮会再读到；
   /// - 回执里有请求名单之外的 ID、或删/缺自相矛盾 → 整体视为不可信，
-  ///   一律按「还在暂存里」处理，并在 [NotificationIngestReport.ackError]
-  ///   里说明，不假装清干净。
+  ///   按「确认状态未知」处理，并在 [NotificationIngestReport.ackError]
+  ///   里说明，**不假装清干净，也不倒推成"一条都没删"**：
+  ///   原生是删完之后才回结果的，结果不可信不代表没动手。
   Future<NotificationIngestReport> _acknowledge(
     _IngestOutcome outcome, {
     required int corrupt,
     int stuck = 0,
+    int readFailed = 0,
+    int unknownFailed = 0,
     int legacyPending = 0,
     int invalid = 0,
     List<String> extraAckable = const <String>[],
@@ -975,6 +1014,8 @@ class NotificationIngest {
     NotificationIngestReport report = outcome.report.copyWith(
       corrupt: corrupt,
       stuck: stuck,
+      readFailed: readFailed,
+      unknownFailed: unknownFailed,
       legacyPending: legacyPending,
       unparsable: outcome.report.unparsable + invalid,
     );
@@ -1251,8 +1292,11 @@ class NotificationIngest {
   /// 按新算法算不出来，所以「消息在库里、回执却丢了」时，新算法会认为这是
   /// 一段没见过的内容，再存一条——用户升级后看到两条一模一样的消息。
   ///
-  /// ## 两档判据，都要求正文逐字相同
+  /// ## 三档判据，每一档都先要求「来源相同」
   ///
+  /// 0. **来源应用先过一遍**（V2.18.2 补）：正文相同、时间相近都不足以
+  ///    证明是同一条——微信和 QQ 完全可以在同一分钟弹出同样一句话。来源
+  ///    不同或无法证明来源，一律不认回。
   /// 1. V2.18 首版及以后：`notification_key` 已落库，直接比 key。
   /// 2. V2.17 及更早：那一版**没有** `notification_key` 列（v7 才加），
   ///    只能退一步比「接收时间 + 群名 + 发送人」。这三样都是系统当时给的
@@ -1276,6 +1320,9 @@ class NotificationIngest {
       if (item.originalText != draft.body) {
         continue;
       }
+      if (!_sameSourceApp(item, draft)) {
+        continue;
+      }
       final bool sameKey = key != null &&
           key.isNotEmpty &&
           item.notificationKey == key;
@@ -1288,6 +1335,38 @@ class NotificationIngest {
       }
     }
     return null;
+  }
+
+  /// 旧消息与新通知是不是**同一个来源应用**。
+  ///
+  /// ## 判据
+  ///
+  /// - 老记录有包名（v8 之后落的）：必须**逐字相等**。这是系统实际给的身份。
+  /// - 老记录没有包名（v8 之前落的）：退回枚举比一层。枚举能区分
+  ///   微信 / QQ / 钉钉这些常见应用；但多个应用都会落到
+  ///   [MessageSource.other]，两边的 `other` **不能**当作"同一个应用"。
+  /// - 拿不到任何来源：不认。
+  ///
+  /// 退回枚举这一档是**有损的**：两款都归到 `other` 的应用之间无法区分，
+  /// 结果会是「多一条可见的重复」而不是「把别人的消息并进来」。这个取舍
+  /// 是有意的——少一条比错一条难发现得多。
+  static bool _sameSourceApp(
+    Arrangement item,
+    NotificationMessageDraft draft,
+  ) {
+    if (item.originPackage.isNotEmpty) {
+      return item.originPackage == draft.packageName;
+    }
+    final MessageSource? stored = item.origin?.app;
+    final MessageSource? incoming = draft.origin.app;
+    if (stored == null || incoming == null) {
+      return false;
+    }
+    if (stored == MessageSource.other || incoming == MessageSource.other) {
+      // 枚举装不下的应用：两边都是 `other` 不代表是同一款应用。
+      return false;
+    }
+    return stored == incoming;
   }
 
   /// 只有来自暂存、且处理结果已经确定的项才需要确认。
@@ -1317,6 +1396,13 @@ class NotificationIngest {
   /// 只要有一条对不上，就返回 false：走「另存一条新消息」那条路，
   /// **旧记录一个字不动**。宁可多一条消息，也不要覆盖用户可能已经读过的原文。
   bool _canExtendInPlace(Arrangement stored, NotificationMessageDraft draft) {
+    // 0) 来源必须对得上。回执身份本来已经带包名，这里是第二道闸：
+    //    旧数据 / 手工修过的库里，回执可能指向另一款应用的消息。
+    if (stored.originPackage.isNotEmpty &&
+        stored.originPackage != draft.packageName) {
+      return false;
+    }
+
     // 1) 旧消息必须是「用户还没处理过」的那一条。
     if (stored.messageState != MessageState.pending ||
         stored.arrangementState != ArrangementState.none ||

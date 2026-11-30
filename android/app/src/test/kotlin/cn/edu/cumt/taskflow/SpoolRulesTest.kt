@@ -1,6 +1,7 @@
 package cn.edu.cumt.taskflow
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -109,26 +110,167 @@ class SpoolRulesTest {
         )
     }
 
-    // ---------------------------------------------------------------- 迁移处置
+    // ---------------------------------------------------------------- 迁移状态
 
     @Test
-    fun `已经迁移过的行优先判为已迁移，不能因为解不开又被隔离一次`() {
+    fun `已迁移的记录即使暂存文件已被确认删除，也仍然算已迁移`() {
+        // 这是本轮的核心缺陷：只看目标文件会把「迁移成功并被 ack 删除」的行
+        // 当成没搬过，重试时再搬一遍。
         assertEquals(
-            SpoolRules.LegacyAction.AlreadyMigrated,
-            SpoolRules.legacyAction(targetExists = true, decoded = false),
+            SpoolRules.LegacyState.Migrated,
+            SpoolRules.legacyStateFor(
+                recorded = SpoolRules.LegacyState.Migrated,
+                pendingExists = false,
+                quarantinedExists = false,
+            ),
         )
     }
 
     @Test
-    fun `解不开的行去隔离，解开的行正常写`() {
+    fun `没有进度记录时，暂存文件或隔离文件是迁移过的证据`() {
+        assertEquals(
+            SpoolRules.LegacyState.Migrated,
+            SpoolRules.legacyStateFor(null, pendingExists = true, quarantinedExists = false),
+        )
+        assertEquals(
+            SpoolRules.LegacyState.Quarantined,
+            SpoolRules.legacyStateFor(null, pendingExists = false, quarantinedExists = true),
+        )
+        assertEquals(
+            SpoolRules.LegacyState.Pending,
+            SpoolRules.legacyStateFor(null, pendingExists = false, quarantinedExists = false),
+        )
+    }
+
+    @Test
+    fun `持久进度优先于文件证据`() {
+        // 进度说已隔离、暂存里却有一个同名文件（例如人为放回去的），
+        // 一律以进度为准：这一行不再重复处理。
+        assertEquals(
+            SpoolRules.LegacyState.Quarantined,
+            SpoolRules.legacyStateFor(
+                recorded = SpoolRules.LegacyState.Quarantined,
+                pendingExists = true,
+                quarantinedExists = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `已迁移或已隔离的行一律跳过，不再解码也不再搬运`() {
+        assertEquals(
+            SpoolRules.LegacyAction.Skip,
+            SpoolRules.legacyAction(SpoolRules.LegacyState.Migrated, decoded = false),
+        )
+        assertEquals(
+            SpoolRules.LegacyAction.Skip,
+            SpoolRules.legacyAction(SpoolRules.LegacyState.Quarantined, decoded = false),
+        )
+    }
+
+    @Test
+    fun `待处理的行：解不开去隔离，解开的正常写`() {
         assertEquals(
             SpoolRules.LegacyAction.Quarantine,
-            SpoolRules.legacyAction(targetExists = false, decoded = false),
+            SpoolRules.legacyAction(SpoolRules.LegacyState.Pending, decoded = false),
         )
         assertEquals(
             SpoolRules.LegacyAction.Write,
-            SpoolRules.legacyAction(targetExists = false, decoded = true),
+            SpoolRules.legacyAction(SpoolRules.LegacyState.Pending, decoded = true),
         )
+    }
+
+    @Test
+    fun `只有已迁移与已隔离算有归宿，待处理不算`() {
+        assertTrue(SpoolRules.legacySettled(SpoolRules.LegacyState.Migrated))
+        assertTrue(SpoolRules.legacySettled(SpoolRules.LegacyState.Quarantined))
+        assertFalse(SpoolRules.legacySettled(SpoolRules.LegacyState.Pending))
+    }
+
+    // ---------------------------------------------------------------- 失败分类
+
+    @Test
+    fun `认证失败才算内容损坏`() {
+        assertEquals(
+            SpoolRules.FailureKind.AuthFailed,
+            SpoolRules.classifyFailure(javax.crypto.AEADBadTagException("tag")),
+        )
+        assertEquals(
+            SpoolRules.FailureKind.AuthFailed,
+            SpoolRules.classifyFailure(javax.crypto.IllegalBlockSizeException("size")),
+        )
+    }
+
+    @Test
+    fun `密钥不可用不等于内容损坏`() {
+        assertEquals(
+            SpoolRules.FailureKind.KeyUnavailable,
+            SpoolRules.classifyFailure(java.security.KeyStoreException("locked")),
+        )
+        assertEquals(
+            SpoolRules.FailureKind.KeyUnavailable,
+            SpoolRules.classifyFailure(java.security.UnrecoverableKeyException("gone")),
+        )
+        // getExistingKey() 在密钥缺失时抛的就是这个。
+        assertEquals(
+            SpoolRules.FailureKind.KeyUnavailable,
+            SpoolRules.classifyFailure(IllegalStateException("spool key missing")),
+        )
+    }
+
+    @Test
+    fun `I O 异常与未知异常都不当作损坏`() {
+        assertEquals(
+            SpoolRules.FailureKind.IoError,
+            SpoolRules.classifyFailure(java.io.IOException("disk")),
+        )
+        assertEquals(
+            SpoolRules.FailureKind.IoError,
+            SpoolRules.classifyFailure(java.io.FileNotFoundException("gone")),
+        )
+        // 说不清的异常：保留并上报，绝不确认删除、也不搬进隔离目录。
+        assertEquals(
+            SpoolRules.FailureKind.Unknown,
+            SpoolRules.classifyFailure(RuntimeException("???")),
+        )
+        assertEquals(SpoolRules.FailureKind.Unknown, SpoolRules.classifyFailure(null))
+    }
+
+    // ---------------------------------------------------------- 隔离目录上限
+
+    @Test
+    fun `隔离目录没超限时一条都不删`() {
+        assertEquals(0, SpoolRules.pruneCount(List(10) { 100L }))
+    }
+
+    @Test
+    fun `隔条数超过上限时从最旧的开始删`() {
+        val sizes = List(60) { 10L }
+
+        val remove = SpoolRules.pruneCount(sizes, maxEntries = 50)
+
+        assertEquals(10, remove)
+    }
+
+    @Test
+    fun `隔离字节超过上限时按最旧的删到装得下`() {
+        // 5 条各 1 MiB，上限 2 MiB：删 3 条才够。
+        val sizes = List(5) { 1024L * 1024L }
+
+        val remove = SpoolRules.pruneCount(sizes, maxBytes = 2L * 1024L * 1024L)
+
+        assertEquals(3, remove)
+    }
+
+    @Test
+    fun `最后一条不管多大都留着，不能把隔离变成删除`() {
+        val remove = SpoolRules.pruneCount(
+            listOf(100L),
+            maxEntries = 0,
+            maxBytes = 0,
+        )
+
+        assertEquals(0, remove)
     }
 
     // ---------------------------------------------------------------- 确认 ID

@@ -44,6 +44,7 @@ class InboxMessage {
     this.notificationExtraText = '',
     this.notificationRevision = 0,
     this.notificationKey = '',
+    this.originPackage = '',
     this.bodyMerged = false,
     this.messageLinesUnknown = false,
   });
@@ -100,6 +101,19 @@ class InboxMessage {
 
   /// `StatusBarNotification.key`，只用于串联同一条通知的更新（V2.18）。
   final String notificationKey;
+
+  /// 系统通知的来源应用包名（V2.18.2）。
+  ///
+  /// ## 为什么来源里已经有 app，还要单独存包名
+  ///
+  /// [MessageOrigin.app] 是枚举，多个应用会落到同一个 `other`。判断
+  /// 「这条新通知是不是那条旧消息」时，只凭正文 / 时间 / 通知 key 相等是
+  /// 不够的：不同应用完全可以弹出正文相同、时间相近的通知。包名是系统
+  /// 实际给的身份，必须原样留下来。
+  ///
+  /// 空串 = 这条记录没有包名（V2.18.2 之前的消息、或手动录入）。
+  /// **绝不根据应用名反推包名**：反推出来的身份比没有更危险。
+  final String originPackage;
 
   /// 正文是否由多个系统字段合并而成（V2.18）。
   final bool bodyMerged;
@@ -178,6 +192,7 @@ class InboxMessage {
     String? notificationExtraText,
     int? notificationRevision,
     String? notificationKey,
+    String? originPackage,
     bool? bodyMerged,
     bool? messageLinesUnknown,
     // 撤销转化要把状态和关联一起退回，光靠 `?? this.x` 表达不了「置空」。
@@ -200,6 +215,7 @@ class InboxMessage {
           notificationExtraText ?? this.notificationExtraText,
       notificationRevision: notificationRevision ?? this.notificationRevision,
       notificationKey: notificationKey ?? this.notificationKey,
+      originPackage: originPackage ?? this.originPackage,
       bodyMerged: bodyMerged ?? this.bodyMerged,
       messageLinesUnknown: messageLinesUnknown ?? this.messageLinesUnknown,
     );

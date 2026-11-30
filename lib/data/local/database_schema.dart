@@ -53,7 +53,7 @@ library;
 ///   `notification_key` 把同一条通知的多次投递串起来；`body_merged` 说明正文
 ///   是否由多个系统字段合并。旧行 `notification_messages` 为 NULL，表示
 ///   「历史数据未记录逐条消息」——**不回填、不反推**。
-const int kSchemaVersion = 7;
+const int kSchemaVersion = 8;
 
 /// 表名常量。
 class Tables {
@@ -120,6 +120,10 @@ const List<String> kCreateTableStatements = <String>[
     notification_revision INTEGER NOT NULL DEFAULT 0,
     -- v7：StatusBarNotification.key，只用于串联同一条通知的更新。
     notification_key TEXT,
+    -- v8：系统通知的来源应用包名。判断「这条新通知是不是那条旧消息」时
+    -- 必须带上它：不同应用可以弹出正文相同、时间相近的通知。
+    -- NULL = 这条记录没有包名（v8 之前收的 / 手动录入），不能反推。
+    origin_package TEXT,
     -- v7：正文是否由多个系统字段合并而成。
     body_merged INTEGER NOT NULL DEFAULT 0,
     origin_app TEXT,

@@ -166,22 +166,33 @@ class NotificationDrainResult {
     this.invalid = 0,
     this.invalidEntryIds = const <String>[],
     this.quarantineFailed = 0,
+    this.readFailed = 0,
+    this.unknownFailed = 0,
     this.legacyPending = 0,
+    this.legacyError,
     this.pending = 0,
     this.errorMessage,
   });
 
   final List<CapturedNotification> items;
 
-  /// 暂存里读不出（密钥不可用 / 密文损坏 / JSON 坏了）的条数。
+  /// 确认读不出、已经移入隔离目录的条数。
   ///
-  /// 这些项已被移到隔离目录，不再阻塞后续收取，内容无法恢复。
+  /// 只有**能确认错误性质**的才计这里：Base64 / 密文认证失败 / JSON 明确无效。
+  /// 密钥不可用、文件 I/O 失败、说不清的异常都**不算**——那三类在
+  /// [readFailed] / [unknownFailed] 里，原文件还在。
   final int corrupt;
 
   /// 读不出**又没能隔离**的条数：它们还留在暂存里，下一轮会再试。
   ///
   /// 与 [corrupt] 分开：那不是"已放弃"，而是"这轮没处理成"。
   final int quarantineFailed;
+
+  /// 文件读不出来（I/O / 权限）的条数。**原文件保留**，恢复后还能收。
+  final int readFailed;
+
+  /// 处理时出现无法归类的异常的条数。**不当作损坏**，原文件保留。
+  final int unknownFailed;
 
   /// 结构上不合格、`fromMap` 拒收的条数（缺包名 / 缺发布时间）。
   ///
@@ -194,9 +205,14 @@ class NotificationDrainResult {
 
   /// 旧版本单文件队列里**还没搬完**的条数。
   ///
-  /// 迁移中途遇到密钥不可用 / 写盘失败时会停在原地并保留下旧文件，
+  /// 迁移中途遇到密钥不可用 / 写盘失败时会停在原地并保留旧文件，
   /// 这些内容还在，只是这一轮没搬进来。不能让用户以为它们丢了。
   final int legacyPending;
+
+  /// 迁移没走完的原因（`legacy_delete_failed` / `write_failed` / …）。
+  ///
+  /// 非空不等于内容丢了：旧文件与进度都留着，下一轮会重试。
+  final String? legacyError;
 
   /// 原生暂存里还剩下的条目数（含本批与坏项之外的）。
   final int pending;
@@ -493,9 +509,12 @@ class PlatformNotificationListenerGateway
           items: batch.items,
           corrupt: _intOf(raw['corrupt']),
           quarantineFailed: _intOf(raw['quarantineFailed']),
+          readFailed: _intOf(raw['readFailed']),
+          unknownFailed: _intOf(raw['unknownFailed']),
           invalid: batch.invalid,
           invalidEntryIds: batch.invalidEntryIds,
           legacyPending: _intOf(raw['legacyPending']),
+          legacyError: _textOrNull(raw['legacyError']),
           pending: _intOf(raw['pending']),
         );
       }

@@ -128,20 +128,154 @@ object SpoolRules {
     }
 
     /** 迁移时对一行的处置。 */
-    enum class LegacyAction { Write, AlreadyMigrated, Quarantine }
+    enum class LegacyAction { Write, Skip, Quarantine }
+
+    /** 一条旧记录当前处在哪个状态。 */
+    enum class LegacyState { Pending, Migrated, Quarantined }
 
     /**
-     * 决定这一行要怎么处理。
+     * 这一行现在处于什么状态。
      *
-     * 顺序是有意的：**先看目标是否已经存在**。上一轮已经写成功的行，
-     * 这一轮哪怕解不开也不能再隔离一次，否则重试会把好好的条目搬进坏项目录。
+     * ## 为什么必须传 `recorded`（持久进度）
+     *
+     * 只看「目标文件还在不在」是不够的：一条记录迁移成功、被 Dart 侧写库并
+     * **确认删除**之后，目标文件就没了。下一轮迁移如果只看文件，就会把这一行
+     * 当成「还没搬」再搬一遍——用户看到重复消息。所以进度必须单独持久化：
+     * 只要记过「已迁移」，哪怕目标文件已经确认删除，也不再搬。
+     *
+     * 优先级：持久进度 > 目标文件 > 隔离文件 > 待处理。
+     * 文件只是**证据之一**，不是判据本身。
      */
-    fun legacyAction(
-        targetExists: Boolean,
-        decoded: Boolean,
-    ): LegacyAction = when {
-        targetExists -> LegacyAction.AlreadyMigrated
-        !decoded -> LegacyAction.Quarantine
-        else -> LegacyAction.Write
+    fun legacyStateFor(
+        recorded: LegacyState?,
+        pendingExists: Boolean,
+        quarantinedExists: Boolean,
+    ): LegacyState = when {
+        recorded != null -> recorded
+        pendingExists -> LegacyState.Migrated
+        quarantinedExists -> LegacyState.Quarantined
+        else -> LegacyState.Pending
     }
+
+    /** 根据状态与解密结果决定动作。已迁移 / 已隔离的行一律跳过，不再碰。 */
+    fun legacyAction(state: LegacyState, decoded: Boolean): LegacyAction = when (state) {
+        LegacyState.Migrated, LegacyState.Quarantined -> LegacyAction.Skip
+        LegacyState.Pending -> if (decoded) LegacyAction.Write else LegacyAction.Quarantine
+    }
+
+    /** 隔离目录的保留条数上限。 */
+    const val MAX_QUARANTINE_ENTRIES = 50
+
+    /** 隔离目录的保留总字节上限：2 MiB。 */
+    const val MAX_QUARANTINE_BYTES = 2L * 1024L * 1024L
+
+    /**
+     * 隔离目录该删掉多少个**最旧的**文件。
+     *
+     * 隔离目录同样会无界增长：每次读到确定损坏的条目就往里放一份，从来不清理。
+     * 长期下来它会把应用的私有空间吃掉，而且这些内容早就不可恢复了。
+     *
+     * 所以给一个保留上限（条数 + 字节数），超出就按「最旧优先」删。
+     * 传入的 [sizesOldestFirst] 必须**按修改时间从旧到新**排好；返回要删掉
+     * 的前几个。留最新的而不是最旧的，是因为最近的更可能与用户正在排查的
+     * 问题相关。
+     *
+     * 一条都不删的情形：没有超限。全部删光的情形不会发生——最后一条无论
+     * 多大都会留着（否则"隔离"就等于"删除"，那是对用户的欺骗）。
+     */
+    fun pruneCount(
+        sizesOldestFirst: List<Long>,
+        maxEntries: Int = MAX_QUARANTINE_ENTRIES,
+        maxBytes: Long = MAX_QUARANTINE_BYTES,
+    ): Int {
+        if (sizesOldestFirst.isEmpty()) {
+            return 0
+        }
+        var count = sizesOldestFirst.size
+        var bytes = sizesOldestFirst.sum()
+        var removed = 0
+        // 至少留一条：见上面的说明。
+        while (count > 1 && (count > maxEntries || bytes > maxBytes)) {
+            bytes -= sizesOldestFirst[removed]
+            count -= 1
+            removed += 1
+        }
+        return removed
+    }
+
+    /** 读暂存 / 解密的失败分类。**决定保留还是隔离**，所以必须分得开。 */
+    enum class FailureKind {
+        /** 密钥暂时取不到（Keystore 锁着、条目暂时不可用）。内容可能完好。 */
+        KeyUnavailable,
+
+        /** 密文认证失败或格式确定不对。内容不可恢复，可以隔离。 */
+        AuthFailed,
+
+        /** 文件读不出来（I/O）。数据可能还在，保留重试。 */
+        IoError,
+
+        /** 说不清是什么。**不当作损坏**，保留并上报。 */
+        Unknown,
+    }
+
+    /**
+     * 把解密/读取时抛出的异常归类。
+     *
+     * ## 为什么不能一律当损坏
+     *
+     * 旧实现把 `Cipher` 之后的任何异常都当成「密文坏了」，于是用户刚重启、
+     * Keystore 还没就绪时的 `KeyStoreException`、甚至临时性的 I/O 异常，
+     * 都会把好好的暂存内容搬进隔离目录——内容从此不再参与收取。
+     *
+     * 判据是异常类型，不是消息文本：
+     *
+     * - 认证失败类（`AEADBadTagException` 等）：GCM 校验不过，密文确实坏了；
+     * - 密钥类（`KeyStoreException` / `UnrecoverableKeyException` /
+     *   `InvalidKeyException`）：这把钥匙现在用不了，不代表内容坏了；
+     * - I/O 与安全异常：读不到，不代表没有；
+     * - 其他：未知，保留并让调用方上报，绝不确认删除。
+     */
+    fun classifyFailure(error: Throwable?): FailureKind {
+        if (error == null) {
+            return FailureKind.Unknown
+        }
+        // 按类型名判断而不是 import：android.security.keystore 的异常在 JVM
+        // 单测里不存在，但它们都继承自下面这些 java.* 类型。
+        var type: Class<*>? = error.javaClass
+        while (type != null) {
+            when (type.name) {
+                "javax.crypto.AEADBadTagException",
+                "javax.crypto.BadPaddingException",
+                "javax.crypto.IllegalBlockSizeException",
+                -> return FailureKind.AuthFailed
+
+                "java.security.KeyStoreException",
+                "java.security.UnrecoverableKeyException",
+                "java.security.InvalidKeyException",
+                "java.security.InvalidAlgorithmParameterException",
+                "java.security.ProviderException",
+                "java.security.NoSuchAlgorithmException",
+                -> return FailureKind.KeyUnavailable
+
+                "java.io.IOException",
+                "java.io.FileNotFoundException",
+                "java.lang.SecurityException",
+                -> return FailureKind.IoError
+            }
+            type = type.superclass
+        }
+        if (error is IllegalStateException) {
+            // `getExistingKey` 在密钥不存在时抛这个；内容是好的，只是钥匙没了。
+            return FailureKind.KeyUnavailable
+        }
+        return FailureKind.Unknown
+    }
+
+    /**
+     * 记录的状态是否表示「这一行已经有归宿」。
+     *
+     * 只有**每一行**都有归宿，旧文件才可以删——这是「不丢内容」的最后一道闸。
+     */
+    fun legacySettled(state: LegacyState?): Boolean =
+        state == LegacyState.Migrated || state == LegacyState.Quarantined
 }

@@ -43,6 +43,18 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
   /// 读不出又没能隔离的条数（仍留在暂存里）。
   int quarantineFailed = 0;
 
+  /// 文件 I/O 读失败的条数（原文件还在）。
+  int readFailed = 0;
+
+  /// 处理时出现无法归类异常的条数（原文件还在）。
+  int unknownFailed = 0;
+
+  /// 旧队列迁移没走完的原因码。
+  String? legacyError;
+
+  /// 旧队列还没搬完的条数（内容仍在旧文件里）。
+  int legacyPending = 0;
+
   /// 结构不合格、`fromMap` 会拒收的条目（模拟坏字段）。
   ///
   /// 它们会出现在 drain 结果之外，但带 entryId：验证「坏项不静默消失、
@@ -126,8 +138,12 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
       items: items,
       corrupt: corrupt,
       quarantineFailed: quarantineFailed,
+      readFailed: readFailed,
+      unknownFailed: unknownFailed,
       invalid: invalidEntryIds.length,
       invalidEntryIds: List<String>.of(invalidEntryIds),
+      legacyPending: legacyPending,
+      legacyError: legacyError,
       pending: items.length + invalidEntryIds.length,
     );
   }

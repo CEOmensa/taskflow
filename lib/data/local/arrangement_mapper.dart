@@ -147,6 +147,11 @@ Map<String, Object?> arrangementToRow(
     'notification_key': arrangement.notificationKey.isEmpty
         ? null
         : arrangement.notificationKey,
+    // 空串写 NULL：这一列只用来判断「这条新通知是不是那条旧消息」，
+    // 没有包名就是"无法证明来源"，和空字符串不是一个含义。
+    'origin_package': arrangement.originPackage.isEmpty
+        ? null
+        : arrangement.originPackage,
     'body_merged': arrangement.bodyMerged ? 1 : 0,
     'origin_app': origin?.app?.name,
     'origin_app_name': origin?.appName,
@@ -220,6 +225,7 @@ Arrangement arrangementFromRow(Map<String, Object?> row) {
         (row['notification_extra_text'] as String?) ?? '',
     notificationRevision: _intOrNull(row['notification_revision']) ?? 0,
     notificationKey: (row['notification_key'] as String?) ?? '',
+    originPackage: (row['origin_package'] as String?) ?? '',
     bodyMerged: _intToBool(row['body_merged'], defaultValue: false),
     messageLinesUnknown: linesUnknown,
     origin: origin,

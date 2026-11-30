@@ -39,7 +39,38 @@ const Map<int, MigrationScript> kMigrations = <int, MigrationScript>{
   5: _migrateToV5,
   6: _migrateToV6,
   7: _migrateToV7,
+  8: _migrateToV8,
 };
+
+/// v7 → v8（通知来源隔离）：给安排表补 `origin_package`。
+///
+/// ## 为什么需要这一列
+///
+/// 「升级后认回旧消息」原来只比正文、时间、通知 key 和群名/发送人。
+/// 但两个不同应用完全可以弹出正文相同、时间相近的通知——只凭这些就把
+/// 新通知认成旧消息，等于把别人的消息吞进另一条记录里。
+/// 包名是系统实际给的身份，必须原样留下来当判据。
+///
+/// ## 旧数据不回填
+///
+/// 老行没有包名。**不从 `origin_app` 或应用显示名反推**：枚举多个应用会落到
+/// `other`，反推出来的身份比没有更危险。没有包名的行在认回时走保守分支
+/// （见 `notification_ingest.dart`），宁可多一条可见的重复，也不并错。
+///
+/// 可重复执行：先查 `PRAGMA table_info` 再加列。
+Future<void> _migrateToV8(DatabaseExecutor db) async {
+  final List<Map<String, Object?>> columns = await db.rawQuery(
+    'PRAGMA table_info(${Tables.arrangements})',
+  );
+  final bool hasColumn = columns.any(
+    (Map<String, Object?> row) => row['name'] == 'origin_package',
+  );
+  if (!hasColumn) {
+    await db.execute(
+      'ALTER TABLE ${Tables.arrangements} ADD COLUMN origin_package TEXT',
+    );
+  }
+}
 
 /// v1 → v2：给附件表补 `orphaned_at`，让清理器能区分两种"没有关联安排"。
 ///
