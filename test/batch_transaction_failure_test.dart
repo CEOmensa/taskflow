@@ -7,6 +7,7 @@ import 'package:taskflow/app/app_theme.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/data/local/app_database.dart';
 import 'package:taskflow/data/local/database_schema.dart';
+import 'package:taskflow/data/models/notification_receipt.dart';
 import 'package:taskflow/data/models/persistence_models.dart';
 import 'package:taskflow/data/repositories/repositories.dart';
 import 'package:taskflow/data/repositories/sqlite_repositories.dart';
@@ -319,4 +320,8 @@ class _InterceptingTransaction implements DataTransaction {
   @override
   Future<void> putSetting(String key, String value) =>
       _inner.putSetting(key, value);
+
+  @override
+  Future<void> saveNotificationReceipt(NotificationReceipt receipt) =>
+      _inner.saveNotificationReceipt(receipt);
 }

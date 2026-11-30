@@ -47,6 +47,31 @@ import 'notification_title.dart';
 /// **只在 key 缺失时启用**：key 存在时那个才是通知的身份。
 const Duration kDuplicateContentWindow = Duration(minutes: 10);
 
+/// 这条通知**确定**读不懂。
+///
+/// ## 只有它才能触发「确认删除暂存」
+///
+/// 收取分两段：
+///
+/// 1. **解析段**：只读已经拿在手里的字段，不碰任何 I/O。
+///    这一段抛 [NotificationParseException]，说明这份内容本身自相矛盾
+///    （例如没有来源包名），**再读一遍还是一样**，所以可以确认删除暂存。
+/// 2. **处理段**：查回执、写回执、写消息，全都会碰数据库。
+///    这一段出任何错（含未知异常）都**不能**确认删除暂存——项留在原地，
+///    下次重试。
+///
+/// 解析段抛出**别的**异常时同样按处理失败处理：我们分不清是数据的问题
+/// 还是代码的问题，不能拿「不确定」当「确定」去删数据。
+class NotificationParseException implements Exception {
+  const NotificationParseException(this.reason);
+
+  /// 判定理由。**不含通知内容**，只写「哪一项不对」。
+  final String reason;
+
+  @override
+  String toString() => 'NotificationParseException($reason)';
+}
+
 /// 一次收取的结果。
 ///
 /// 每一档都要能单独回答「为什么我的消息没多 / 没变」。
@@ -60,7 +85,10 @@ class NotificationIngestReport {
     this.skipped = 0,
     this.failed = 0,
     this.corrupt = 0,
+    this.stuck = 0,
+    this.legacyPending = 0,
     this.retryPending = 0,
+    this.ackError,
     this.error,
   });
 
@@ -76,13 +104,21 @@ class NotificationIngestReport {
   /// 完全重复、跳过的条数。
   final int duplicated;
 
-  /// 字段残缺到无法解析的条数。
+  /// **明确**无法解析的条数。
+  ///
+  /// 只有「这份内容本身自相矛盾」（例如没有来源包名）才算这一档：
+  /// 再读一遍还是一样，所以可以确认删除暂存项。
+  /// 数据库查询、回执读写、消息写入、未知异常**都不算**——
+  /// 它们一律进 [failed]，暂存项留在原地等重试。
   final int unparsable;
 
   /// 解析出来但没有可保存文本的条数。
   final int skipped;
 
   /// 写库失败条数。**这些通知不会被丢弃**：暂存项没被确认删除，下次会重试。
+  ///
+  /// 这一档包括：数据库查询失败、回执读写失败、消息写入失败、未知异常。
+  /// 只有「内容本身读不懂」才进 [unparsable]。
   final int failed;
 
   /// 原生暂存里读不出（密钥不可用 / 密文损坏 / JSON 坏了）的条数。
@@ -90,11 +126,30 @@ class NotificationIngestReport {
   /// 它们已被移到坏项目录，不会反复阻塞收取；内容无法恢复。
   final int corrupt;
 
+  /// 读不出、**也没能移出**暂存目录的条数。
+  ///
+  /// 与 [corrupt] 分开：这些内容还在暂存里（没被删掉），下一轮会再试。
+  /// 隔离失败不能被报成「已处理」或「已放弃」——那两种说法都会让用户
+  /// 以为这轮已经收干净了。
+  final int stuck;
+
+  /// 旧版本单文件队列里还没搬完的条数。
+  ///
+  /// 迁移遇到密钥不可用 / 写盘失败会停在原地保留旧文件：内容还在，
+  /// 只是这一轮没进来。这一档必须显式报出来。
+  final int legacyPending;
+
   /// 「已经处理完，但确认删除暂存失败」的条数。
   ///
   /// 这些项下次还会被读一遍，但消息 id / 回执会把它认成重复——**不会重复入库**，
   /// 只是暂存要多留一轮。
   final int retryPending;
+
+  /// 确认环节的整体失败原因（通道异常、原生返回不合法）。
+  ///
+  /// 只写固定短语与异常类型，**不含任何通知内容**。非空时 [retryPending]
+  /// 等于本批全部条目：它们都还留在暂存里。
+  final String? ackError;
 
   /// 整体失败原因（网关不可用、drain 抛错等）。非空时上面各档都为 0。
   final String? error;
@@ -115,14 +170,15 @@ class NotificationIngestReport {
       unparsable +
       skipped +
       failed +
-      corrupt;
+      corrupt +
+      stuck;
 
   /// 给用户看的一句话（界面直接用它，避免每处各写一套）。
   String get summary {
     if (error != null) {
       return error!;
     }
-    if (total == 0) {
+    if (total == 0 && ackError == null && legacyPending == 0) {
       return '没有新的系统通知';
     }
     final List<String> parts = <String>[];
@@ -147,11 +203,19 @@ class NotificationIngestReport {
     if (corrupt > 0) {
       parts.add('$corrupt 条暂存内容无法读取，已跳过');
     }
+    if (stuck > 0) {
+      parts.add('$stuck 条暂存内容读不出且未能移出，仍留在暂存里');
+    }
+    if (legacyPending > 0) {
+      parts.add('旧版本暂存还有 $legacyPending 条没搬完，下次会再试');
+    }
     if (failed > 0) {
       parts.add('$failed 条保存失败，已留在暂存里等下次重试');
     }
-    if (retryPending > 0) {
-      parts.add('$retryPending 条暂存清理未完成，下次会重新核对（不会重复）');
+    if (ackError != null) {
+      parts.add('暂存确认失败（$ackError），已保存的消息不会重复');
+    } else if (retryPending > 0) {
+      parts.add('$retryPending 条暂存没删干净，下次会重新核对（不会重复）');
     }
     if (parts.isEmpty) {
       return '没有新的系统通知';
@@ -161,18 +225,25 @@ class NotificationIngestReport {
 
   NotificationIngestReport copyWith({
     int? corrupt,
+    int? stuck,
+    int? legacyPending,
+    int? unparsable,
     int? retryPending,
+    String? ackError,
   }) {
     return NotificationIngestReport(
       added: added,
       extended: extended,
       superseded: superseded,
       duplicated: duplicated,
-      unparsable: unparsable,
+      unparsable: unparsable ?? this.unparsable,
       skipped: skipped,
       failed: failed,
       corrupt: corrupt ?? this.corrupt,
+      stuck: stuck ?? this.stuck,
+      legacyPending: legacyPending ?? this.legacyPending,
       retryPending: retryPending ?? this.retryPending,
+      ackError: ackError ?? this.ackError,
       error: error,
     );
   }
@@ -294,15 +365,26 @@ class NotificationBody {
 ///
 /// [systemAppLabel] 是系统给的应用名（可能为空）。返回 null 表示这条通知
 /// 没有任何可以保存的文本——不是错误，是系统本来就只发了一个空壳。
+///
+/// 抛出 [NotificationParseException] 表示这份内容**确定**读不懂
+/// （见该异常的说明）：只有这种情况才可以确认删除暂存项。
 NotificationMessageDraft? draftOf(
   CapturedNotification captured, {
   String? systemAppLabel,
 }) {
+  // 没有来源包名，这条通知就永远说不清是谁发来的——也就永远对不上
+  // 任何一次去重。**这不是猜不猜的问题，是根本没法归属**，
+  // 再读一遍还是这样，所以属于「明确不可解析」。
+  if (captured.packageName.trim().isEmpty) {
+    throw const NotificationParseException('通知没有来源包名');
+  }
+
   final NotificationBody composition = bodyCompositionOf(captured);
   if (composition.text.trim().isEmpty) {
     return null;
   }
 
+  final String fingerprint = fingerprintOf(captured);
   final _SenderSummary senders = _sendersOf(composition.lines);
   final String? group = _groupOf(captured);
   final String appName = appDisplayNameOf(captured.packageName, systemAppLabel);
@@ -315,7 +397,7 @@ NotificationMessageDraft? draftOf(
   );
 
   return NotificationMessageDraft(
-    id: messageIdOf(captured),
+    id: contentMessageIdOf(captured, fingerprint),
     body: composition.text,
     summary: title.text,
     summarySource: title.source,
@@ -340,7 +422,7 @@ NotificationMessageDraft? draftOf(
       multipleSenders: senders.multiple,
     ),
     receivedAt: captured.postedAt,
-    fingerprint: fingerprintOf(captured),
+    fingerprint: fingerprint,
     packageName: captured.packageName,
   );
 }
@@ -666,6 +748,10 @@ String? _lastSenderOf(CapturedNotification captured) {
 ///
 /// - 有 `key`：身份 = 包名 + key。同一通知的更新都落在这一条上。
 /// - 没有 `key`：身份 = 包名 + 内容指纹 + 发布时间。
+///
+/// **注意**：这是「这条通知是谁」的稳定身份，用作**回执的主键**。
+/// 消息行用的 id 是 [contentMessageIdOf]（带内容指纹）——
+/// 两者分开，是为了让「同一标识的新内容」永远不会撞上旧内容的 id。
 String messageIdOf(CapturedNotification captured) {
   final String? key = captured.key;
   final String identity = (key != null && key.isNotEmpty)
@@ -675,14 +761,42 @@ String messageIdOf(CapturedNotification captured) {
   return 'notif-${_hash64(identity)}';
 }
 
+/// 消息行用的 id：**通知身份 + 内容指纹**。
+///
+/// ## 为什么必须带内容指纹
+///
+/// 旧实现里，有 key 的通知第一条消息用的是 [messageIdOf]（只有包名 + key）。
+/// 于是「同 key 的新内容」和「同 key 的旧内容」撞同一个 id：
+/// 一旦回执没写成（写失败、库被清、升级前的老数据），
+/// 新内容会被 `_insert` 判成「已存在」而**静默吞掉**——用户看到的是
+/// 「新内容根本没进来」。
+///
+/// 带上内容指纹之后：
+///
+/// - 同一份内容重放 → 同一个 id → 被认成重复，**不会多出一条**；
+/// - 同一标识的**新内容** → 不同的 id → 另存一条，**新内容一定可见**。
+///
+/// 于是「消息行」自己就是「这份内容有没有存过」的真相源，
+/// 不再依赖回执表是否完好。
+///
+/// 没有 key 时额外带上发布时间：否则「上午说过一次、下午又说一次」
+/// 会被并成一条。
+String contentMessageIdOf(CapturedNotification captured, String fingerprint) {
+  final String? key = captured.key;
+  final String identity = (key != null && key.isNotEmpty)
+      ? '${captured.packageName}\u0001content\u0001$key\u0001$fingerprint'
+      : '${captured.packageName}\u0001content\u0001$fingerprint'
+          '\u0001${captured.postedAt.millisecondsSinceEpoch}';
+  return 'notif-${_hash64(identity)}';
+}
+
 /// 同一通知的「后续更新」消息 id。
 ///
-/// 由「包名 + key + 内容指纹」决定：同一段内容无论重放多少次都是同一个 id，
-/// 所以「写库成功但还没来得及确认暂存」时重试，只会被判成重复，不会多出一条。
+/// 与 [contentMessageIdOf] 是同一个函数：同一段内容无论重放多少次、
+/// 走哪条路径（首次入库 / 另存更新），都必须是同一个 id，
+/// 否则重试就会多出一条消息。
 String revisionMessageIdOf(CapturedNotification captured, String fingerprint) {
-  final String identity =
-      '${captured.packageName}\u0001rev\u0001${captured.key ?? ''}\u0001$fingerprint';
-  return 'notif-${_hash64(identity)}';
+  return contentMessageIdOf(captured, fingerprint);
 }
 
 /// 64 位稳定哈希（两路 FNV-1a 32 拼接）。
@@ -700,6 +814,24 @@ String _fnv1a32(String input) {
 // ---------------------------------------------------------------------------
 // 收取与入库
 // ---------------------------------------------------------------------------
+
+/// 一次收取里，一条通知落在哪一档。
+///
+/// **必须放在文件顶层**：Dart 不允许在类体里声明 enum（上一轮草稿的编译
+/// 阻断就出在这里，14 条 error 全由它引起）。
+enum _IngestKind {
+  /// 新的消息。
+  added,
+
+  /// 同一通知追加了内容，就地扩展了原消息。
+  extended,
+
+  /// 同一通知内容被替换，旧记录保留、另存为新消息。
+  superseded,
+
+  /// 完全重复，不产生新记录。
+  duplicated,
+}
 
 /// 一次收取的内部结果：给用户看的报告 + 可以确认删除的暂存项。
 class _IngestOutcome {
@@ -764,11 +896,31 @@ class NotificationIngest {
         error: '读取通知队列失败：${error.runtimeType}',
       );
     }
-    if (drained.items.isEmpty) {
-      return NotificationIngestReport(corrupt: drained.corrupt);
+    if (!drained.ok) {
+      // 原生读队列本身失败：**不能**当成"没有新通知"。项还在暂存里，
+      // 用户需要知道这一轮什么都没收到是故障，不是清空了。
+      return NotificationIngestReport(
+        error: drained.errorMessage ?? '读取通知队列失败',
+      );
+    }
+    if (drained.items.isEmpty && drained.invalidEntryIds.isEmpty) {
+      // 这一轮没有可处理的内容，但坏项/隔离失败/旧队列的条数照样要报。
+      return NotificationIngestReport(
+        corrupt: drained.corrupt,
+        stuck: drained.quarantineFailed,
+        legacyPending: drained.legacyPending,
+        unparsable: drained.invalid,
+      );
     }
     final _IngestOutcome outcome = await _ingest(drained.items);
-    return _acknowledge(outcome, corrupt: drained.corrupt);
+    return _acknowledge(
+      outcome,
+      corrupt: drained.corrupt,
+      stuck: drained.quarantineFailed,
+      legacyPending: drained.legacyPending,
+      invalid: drained.invalid,
+      extraAckable: drained.invalidEntryIds,
+    );
   }
 
   /// 用户主动点「同步当前通知」。**只有用户点了才会走这里**。
@@ -799,22 +951,75 @@ class NotificationIngest {
     return outcome.report;
   }
 
+  /// 逐条确认暂存项，并把结果如实写进报告。
+  ///
+  /// ## 为什么不再只看「删了几条」
+  ///
+  /// 一个数字回答不了一件事：这次到底清干净没有。原生回 2，可能是两条都删了，
+  /// 也可能只是一条删了、另一条本来就不在；回一个比请求数大的值，说明回执
+  /// 本身就不可信。所以现在按**逐项结果**对账：
+  ///
+  /// - `deleted` / `missing` → 这一条处理完了；
+  /// - `invalid` / `failed` → 还在暂存里，下一轮会再读到；
+  /// - 回执里有请求名单之外的 ID、或删/缺自相矛盾 → 整体视为不可信，
+  ///   一律按「还在暂存里」处理，并在 [NotificationIngestReport.ackError]
+  ///   里说明，不假装清干净。
   Future<NotificationIngestReport> _acknowledge(
     _IngestOutcome outcome, {
     required int corrupt,
+    int stuck = 0,
+    int legacyPending = 0,
+    int invalid = 0,
+    List<String> extraAckable = const <String>[],
   }) async {
-    NotificationIngestReport report = outcome.report.copyWith(corrupt: corrupt);
-    if (outcome.ackable.isEmpty) {
+    NotificationIngestReport report = outcome.report.copyWith(
+      corrupt: corrupt,
+      stuck: stuck,
+      legacyPending: legacyPending,
+      unparsable: outcome.report.unparsable + invalid,
+    );
+    final List<String> ackable = <String>[
+      ...outcome.ackable,
+      ...extraAckable,
+    ];
+    if (ackable.isEmpty) {
       return report;
     }
+    final NotificationAckResult result;
     try {
-      await _gateway.ack(outcome.ackable);
+      result = await _gateway.ack(ackable);
     } catch (_) {
       // 确认失败不是数据丢失：项还在暂存里，下次会再读一遍，
       // 消息 id 与回执会把它认成重复。如实告诉用户，不假装清干净了。
-      report = report.copyWith(retryPending: outcome.ackable.length);
+      return report.copyWith(
+        retryPending: ackable.length,
+        ackError: '通道异常',
+      );
     }
-    return report;
+    final AckReconciliation reconciled = result.reconcile(ackable);
+    if (result.error != null) {
+      return report.copyWith(
+        retryPending: ackable.length,
+        ackError: _safeAckReason(result.error!),
+      );
+    }
+    return report.copyWith(
+      retryPending: reconciled.unconfirmed,
+      ackError: reconciled.consistent ? null : '原生的逐项结果与请求对不上',
+    );
+  }
+
+  /// 原生错误码转一句给用户看的话。**只认固定短语**，不把原始字符串拼进去，
+  /// 避免哪天原生把文件路径或包名塞进错误码。
+  static String _safeAckReason(String code) {
+    switch (code) {
+      case 'ack_unsupported':
+        return '当前环境不支持';
+      case 'ack_unexpected':
+        return '原生返回了无法识别的结果';
+      default:
+        return '确认操作失败';
+    }
   }
 
   Future<_IngestOutcome> _ingest(List<CapturedNotification> items) async {
@@ -831,116 +1036,63 @@ class NotificationIngest {
     final List<String> ackable = <String>[];
 
     for (final CapturedNotification captured in items) {
+      // ---- 第一段：解析 ------------------------------------------------------
+      // 这一段**不碰任何 I/O**（只读已经拿在手里的字段），所以它抛出的
+      // [NotificationParseException] 一定来自内容本身，再读一遍还是一样，
+      // 可以确认删除暂存项。其余异常一律按「处理失败」处理。
+      NotificationMessageDraft? draft;
       try {
-        final NotificationMessageDraft? draft = draftOf(
+        draft = draftOf(
           captured,
           systemAppLabel: labels[captured.packageName],
         );
-        if (draft == null) {
-          // 系统只给了个空壳：这一条处理完了，确认删掉，不必下次再读。
-          skipped += 1;
-          _markAckable(ackable, captured);
-          continue;
-        }
+      } on NotificationParseException {
+        unparsable += 1;
+        _markAckable(ackable, captured);
+        continue;
+      } on FormatException {
+        // 数据结构不对（字段类型错位）——同样确定，重读不会变好。
+        unparsable += 1;
+        _markAckable(ackable, captured);
+        continue;
+      } catch (_) {
+        // 解析阶段的**未知**异常：分不清是数据的问题还是代码的问题，
+        // 不能拿「不确定」当「确定」去删暂存。留着，下次重试。
+        failed += 1;
+        continue;
+      }
+      if (draft == null) {
+        // 系统只给了个空壳：这一条处理完了，确认删掉，不必下次再读。
+        skipped += 1;
+        _markAckable(ackable, captured);
+        continue;
+      }
 
-        // 1) 先按通知身份找回执（包名 + 系统 key）。
-        final NotificationReceipt? existing = await _receipts.findByIdentity(
-          captured.packageName,
-          notificationKey: captured.key,
-        );
-        if (existing != null) {
-          if (existing.contentFingerprint == draft.fingerprint) {
-            duplicated += 1;
-            _markAckable(ackable, captured);
-            continue;
-          }
-
-          final Arrangement? stored = existing.messageId == null
-              ? null
-              : _store.byMessageId(existing.messageId!);
-          if (stored != null && _canExtendInPlace(stored, draft)) {
-            // 新旧内容是「包含关系」：新内容没有丢掉任何旧行。
-            // 就地扩展不覆盖任何东西——旧文本仍然完整地留在新正文里。
-            final bool updated = await _store.applyMessage(
-              draft
-                  .revised(id: stored.id, revision: stored.notificationRevision)
-                  .toInboxMessage(),
-            );
-            if (updated) {
-              extended += 1;
-              _markAckable(ackable, captured);
-              await _safeSaveReceipt(
-                draft,
-                captured,
-                messageId: stored.id,
-                revisions: existing.revisions + 1,
-              );
-              continue;
-            }
-            // 返回 false 说明这条消息刚刚被处理 / 转成清单了：
-            // 不能覆盖它，往下走「另存」那条路。
-          }
-
-          // 内容被替换 / 重新组织 / 旧消息已经处理过：**旧记录一个字不动**，
-          // 新内容另存一条，用户两边都能看到。
-          final NotificationMessageDraft revised = draft.revised(
-            id: revisionMessageIdOf(captured, draft.fingerprint),
-            revision: existing.revisions + 1,
-          );
-          final bool inserted = await _insert(revised);
-          if (inserted) {
+      // ---- 第二段：处理 ------------------------------------------------------
+      // 数据库查询、回执读写、消息写入、未知异常都在这里。
+      // **任何一种失败都不确认删除暂存**：项留在原地，下次重试。
+      try {
+        final _IngestKind kind = await _process(captured, draft);
+        switch (kind) {
+          case _IngestKind.added:
+            added += 1;
+            break;
+          case _IngestKind.extended:
+            extended += 1;
+            break;
+          case _IngestKind.superseded:
             added += 1;
             superseded += 1;
-          } else {
-            // 同一个 id 已经在库里：说明这一段内容之前就存过（重试 / 重放）。
+            break;
+          case _IngestKind.duplicated:
             duplicated += 1;
-          }
-          _markAckable(ackable, captured);
-          await _safeSaveReceipt(
-            draft,
-            captured,
-            messageId: revised.id,
-            revisions: existing.revisions + 1,
-          );
-          continue;
+            break;
         }
-
-        // 2) 没有 key（或没查到）：用内容指纹 + 时间窗兜一层。
-        //    只在这一档启用时间窗，避免把"隔天又说一遍"吞掉。
-        if (captured.key == null || captured.key!.isEmpty) {
-          final NotificationReceipt? sameContent =
-              await _receipts.findRecentByFingerprint(
-            draft.fingerprint,
-            since: captured.postedAt.subtract(kDuplicateContentWindow),
-          );
-          if (sameContent != null) {
-            duplicated += 1;
-            _markAckable(ackable, captured);
-            continue;
-          }
-        }
-
-        // 3) 新建消息。
-        final bool inserted = await _insert(draft);
-        if (!inserted) {
-          // id 已存在（理论上第 1 步会拦下，这里是最后一道闸）。
-          duplicated += 1;
-          _markAckable(ackable, captured);
-          await _safeSaveReceipt(draft, captured);
-          continue;
-        }
-        added += 1;
+        // **全部写成功才确认删除**。回执写失败也算失败：
+        // 那时消息与回执没有同时落地，暂存项必须留着重试。
         _markAckable(ackable, captured);
-        await _safeSaveReceipt(draft, captured);
-      } catch (error) {
-        if (error is LocalWriteException) {
-          // 写库失败：**不确认暂存**，下次收取会重试。
-          failed += 1;
-        } else {
-          unparsable += 1;
-          // 内容解析不了是确定结果，再读一遍还是一样：确认删掉，别反复卡住。
-          _markAckable(ackable, captured);
-        }
+      } catch (_) {
+        failed += 1;
       }
     }
 
@@ -958,6 +1110,186 @@ class NotificationIngest {
     );
   }
 
+  /// 处理一条通知（第二段）。返回它落在哪一档。
+  ///
+  /// **任何异常都往外抛**：调用方据此判定「处理失败」，
+  /// 保留暂存项、等下次重试。这里绝不能自己吞异常。
+  Future<_IngestKind> _process(
+    CapturedNotification captured,
+    NotificationMessageDraft draft,
+  ) async {
+    // 1) 先按通知身份找回执（包名 + 系统 key）。
+    final NotificationReceipt? existing = await _receipts.findByIdentity(
+      captured.packageName,
+      notificationKey: captured.key,
+    );
+    if (existing != null) {
+      if (existing.contentFingerprint == draft.fingerprint) {
+        // 完全一样：重复，不产生第二条。
+        //
+        // ## 已知边界（不要说得比这更多）
+        //
+        // Android 的 notification key 会被应用复用，所以「同一 key、同一内容」
+        // 在新事件里也可能再次出现。本版本**没有**按时间再切一刀：切成两条的
+        // 代价是应用每次重发同一条通知都会多出一条消息，那比偶尔少一条更烦人，
+        // 而且同样无法证明"这次真的是新的一条"。所以这里选择「视为同一条」，
+        // 并在报告与文档里如实说明这条限制，不宣称所有相同内容都被区分开了。
+        return _IngestKind.duplicated;
+      }
+
+      final Arrangement? stored = existing.messageId == null
+          ? null
+          : _store.byMessageId(existing.messageId!);
+      if (stored != null) {
+        // 新旧内容是「包含关系」：新内容没有丢掉任何旧行。
+        // 就地扩展不覆盖任何东西——旧文本仍然完整地留在新正文里。
+        //
+        // **能不能扩展必须在一个串行边界里判**：这里看到的 [stored] 是快照，
+        // 排队等写库的这段时间里用户可能已经处理、转清单或删掉这条消息。
+        // 所以把判据交给 Store，在它执行 stage 的那一刻重新判一次。
+        final NotificationReceipt receipt = _receiptFor(
+          draft,
+          captured,
+          messageId: stored.id,
+          revisions: existing.revisions + 1,
+          existing: existing,
+        );
+        final bool updated = await _store.applyMessage(
+          draft
+              .revised(id: stored.id, revision: stored.notificationRevision)
+              .toInboxMessage(),
+          // 有数据库时，回执与消息在**同一个事务**里落库。
+          receipt: _store.isPersistent ? receipt : null,
+          guard: (Arrangement current) => _canExtendInPlace(current, draft),
+        );
+        if (updated) {
+          if (!_store.isPersistent) {
+            // 纯内存模式：没有库可写，回执退回单独写。
+            await _writeReceipt(receipt);
+          }
+          return _IngestKind.extended;
+        }
+        // 返回 false：这条消息已被用户处理 / 转成清单 / 删除，或内容对不上。
+        // 不能覆盖它，往下走「另存」那条路。
+      }
+
+      // 内容被替换 / 重新组织 / 旧消息已经处理过：**旧记录一个字不动**，
+      // 新内容另存一条，用户两边都能看到。
+      final NotificationMessageDraft revised = draft.revised(
+        id: revisionMessageIdOf(captured, draft.fingerprint),
+        revision: existing.revisions + 1,
+      );
+      final bool inserted = await _insert(
+        revised,
+        receipt: _receiptFor(
+          draft,
+          captured,
+          messageId: revised.id,
+          revisions: existing.revisions + 1,
+          existing: existing,
+        ),
+      );
+      // 同一个 id 已经在库里：说明这一段内容之前就存过（重试 / 重放）。
+      return inserted ? _IngestKind.superseded : _IngestKind.duplicated;
+    }
+
+    // 2) 没有 key（或没查到）：用内容指纹 + 时间窗兜一层。
+    //    只在这一档启用时间窗，避免把"隔天又说一遍"吞掉。
+    if (captured.key == null || captured.key!.isEmpty) {
+      final NotificationReceipt? sameContent =
+          await _receipts.findRecentByFingerprint(
+        draft.fingerprint,
+        since: captured.postedAt.subtract(kDuplicateContentWindow),
+      );
+      if (sameContent != null && _withinContentWindow(captured, sameContent)) {
+        return _IngestKind.duplicated;
+      }
+    }
+
+    // 3) 旧版本留下的消息（id 口径不同）+ 回执丢了：按「同一通知 + 同一正文」
+    //    认出来，补一条回执，不把同一段内容再存一遍。
+    final Arrangement? legacy = _findSameNotificationContent(draft, captured);
+    if (legacy != null) {
+      await _repairReceipt(
+        _receiptFor(draft, captured, messageId: legacy.id),
+      );
+      return _IngestKind.duplicated;
+    }
+
+    // 4) 新建消息。
+    final bool inserted = await _insert(
+      draft,
+      receipt: _receiptFor(draft, captured),
+    );
+    if (inserted) {
+      return _IngestKind.added;
+    }
+    // id 已存在：这份内容之前就存过（重试 / 重放 / 回执丢了）。
+    // **内容没丢，只是去重索引没建好**——补写一条回执。
+    await _repairReceipt(_receiptFor(draft, captured));
+    return _IngestKind.duplicated;
+  }
+
+  /// 无 key 时的时间窗是否真的覆盖这一次。
+  ///
+  /// 仓储只按 `posted_at >= since` 过滤，没有再管上限；如果库里存着一条
+  /// **比这次更晚**的同指纹回执（例如用户改了系统时间），直接判重就会
+  /// 把一条新消息吞掉。这里把窗口两侧都卡住。
+  static bool _withinContentWindow(
+    CapturedNotification captured,
+    NotificationReceipt receipt,
+  ) {
+    final Duration gap = receipt.postedAt.difference(captured.postedAt).abs();
+    return gap <= kDuplicateContentWindow;
+  }
+
+  /// 找一条「同一通知、同一正文」的旧消息（V2.17 / V2.18 首版留下的 id 口径）。
+  ///
+  /// ## 为什么需要它
+  ///
+  /// 本轮把消息 id 从「包名 + key」改成「包名 + key + 内容指纹」。老消息的 id
+  /// 按新算法算不出来，所以「消息在库里、回执却丢了」时，新算法会认为这是
+  /// 一段没见过的内容，再存一条——用户升级后看到两条一模一样的消息。
+  ///
+  /// ## 两档判据，都要求正文逐字相同
+  ///
+  /// 1. V2.18 首版及以后：`notification_key` 已落库，直接比 key。
+  /// 2. V2.17 及更早：那一版**没有** `notification_key` 列（v7 才加），
+  ///    只能退一步比「接收时间 + 群名 + 发送人」。这三样都是系统当时给的
+  ///    事实，且与正文一起逐字相等时，才认为确实是同一条通知；
+  ///    不同群发同一句话时群名不同，不会被并掉。
+  ///
+  /// 任何一条对不上就不合并：宁可多一条可见的重复，也不把不同内容并成
+  /// 一条、更不覆盖用户已经改过的正文。
+  ///
+  /// 只读快照，与后续写入之间没有锁。最坏情况是并发下多出一条可见的重复，
+  /// 不会丢内容，也不会覆盖用户操作。
+  Arrangement? _findSameNotificationContent(
+    NotificationMessageDraft draft,
+    CapturedNotification captured,
+  ) {
+    final String? key = captured.key;
+    for (final Arrangement item in _store.messages) {
+      if (item.messageId == draft.id) {
+        continue;
+      }
+      if (item.originalText != draft.body) {
+        continue;
+      }
+      final bool sameKey = key != null &&
+          key.isNotEmpty &&
+          item.notificationKey == key;
+      final bool legacyShape = item.notificationKey.isEmpty &&
+          item.receivedAt == captured.postedAt &&
+          item.origin?.groupName == draft.origin.groupName &&
+          item.origin?.sender == draft.origin.sender;
+      if (sameKey || legacyShape) {
+        return item;
+      }
+    }
+    return null;
+  }
+
   /// 只有来自暂存、且处理结果已经确定的项才需要确认。
   void _markAckable(List<String> ackable, CapturedNotification captured) {
     final String? entryId = captured.entryId;
@@ -968,11 +1300,24 @@ class NotificationIngest {
 
   /// 新内容是否**完全包含**旧内容（可以就地扩展而不丢任何一行）。
   ///
-  /// 三条硬条件：
-  /// 1. 旧消息仍在待处理、没有安排、不在回收站——用户已经处理过的一律不动；
-  /// 2. 旧正文的每一行都能在新正文里找到（逐行比较，忽略空白与发送人前缀）；
-  /// 3. 新旧都带结构化消息时，旧消息的每一条（发送人 + 正文）都还在。
+  /// ## 判据：有序子序列 + 逐条严格相等
+  ///
+  /// 旧正文按行拆开，必须是**新正文按行拆开**的一个**有序子序列**：
+  ///
+  /// - **顺序**：旧行必须按原顺序出现在新正文里。顺序变了就说明
+  ///   系统重排过内容，我们无法证明旧内容被完整保留 → 保守处理；
+  /// - **次数**：同一句话出现两次，旧内容里两次，新内容里也得有两次
+  ///   （子序列匹配天然满足：每个旧行只能配一个还没用过的新行）；
+  /// - **空白与段落**：逐字比较。「你好」与「你好 」「A\nB」与「A\n\nB」
+  ///   都不算同一个——排版变了就是内容变了，不能悄悄覆盖；
+  /// - **发送人与时间**：旧记录有逐条信息时，新内容必须**也有**逐条信息，
+  ///   且每一条的正文、发送人、时间都严格相等。缺发送人/缺时间也算
+  ///   「无法证明」（旧数据没记的东西，不能靠新数据补着覆盖）。
+  ///
+  /// 只要有一条对不上，就返回 false：走「另存一条新消息」那条路，
+  /// **旧记录一个字不动**。宁可多一条消息，也不要覆盖用户可能已经读过的原文。
   bool _canExtendInPlace(Arrangement stored, NotificationMessageDraft draft) {
+    // 1) 旧消息必须是「用户还没处理过」的那一条。
     if (stored.messageState != MessageState.pending ||
         stored.arrangementState != ArrangementState.none ||
         stored.isRecycled) {
@@ -982,96 +1327,159 @@ class NotificationIngest {
       return false;
     }
 
-    final Set<String> senders = <String>{
-      for (final MessageLine line in draft.messageLines)
-        if (line.hasSender) line.sender!,
-      if (stored.origin?.sender != null) stored.origin!.sender!,
-    };
-    final Set<String> newLines = <String>{
-      for (final String line in '${draft.body}\n${draft.extraText}'.split('\n'))
-        if (line.trim().isNotEmpty) _canonicalLine(line, senders),
-    };
-
-    if (stored.messageLines.isEmpty) {
-      for (final String line in stored.originalText.split('\n')) {
-        if (line.trim().isEmpty) {
-          continue;
-        }
-        if (!newLines.contains(_canonicalLine(line, senders))) {
-          return false;
-        }
+    // 2) 旧记录有逐条信息 → 新内容也必须有，且逐条严格相等。
+    if (stored.messageLines.isNotEmpty) {
+      if (draft.messageLines.isEmpty) {
+        // 结构化字段缺失：无法证明发送人与时间被保留下来。
+        return false;
       }
-      return true;
+      if (!_isOrderedSubsequence(
+        stored.messageLines,
+        draft.messageLines,
+        _sameMessageLine,
+      )) {
+        return false;
+      }
     }
 
-    // 旧消息有逐条记录：新内容必须逐条包含（发送人可空，正文必须一致）。
-    for (final MessageLine old in stored.messageLines) {
-      if (!_containsLine(draft.messageLines, old, senders)) {
+    // 3) 正文层面：旧正文必须被新正文**按顺序**完整包含。
+    //    这一条同时守住「旧正文里系统额外给的那几行」不会丢。
+    final List<String> oldLines = _bodyLines(stored.originalText);
+    final List<String> newLines = _bodyLines(draft.body);
+    if (oldLines.isEmpty) {
+      return false;
+    }
+    return _isOrderedSubsequence(oldLines, newLines, _sameText);
+  }
+
+  /// 旧行是否是新行的一个**有序子序列**。
+  ///
+  /// 每个旧行只能配一个还没用过的��行 → 重复次数天然被守住。
+  static bool _isOrderedSubsequence<T>(
+    List<T> older,
+    List<T> newer,
+    bool Function(T a, T b) same,
+  ) {
+    int cursor = 0;
+    for (final T old in older) {
+      bool matched = false;
+      while (cursor < newer.length) {
+        final T candidate = newer[cursor];
+        cursor += 1;
+        if (same(old, candidate)) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
         return false;
       }
     }
     return true;
   }
 
-  bool _containsLine(
-    List<MessageLine> candidates,
-    MessageLine old,
-    Set<String> senders,
-  ) {
-    final String target = _canonicalLine(old.text, senders);
-    for (final MessageLine candidate in candidates) {
-      if (_canonicalLine(candidate.text, senders) != target) {
-        continue;
-      }
-      if (old.hasSender && candidate.sender != old.sender) {
-        continue;
-      }
-      return true;
-    }
-    return false;
-  }
-
-  Future<bool> _insert(NotificationMessageDraft draft) async {
-    if (_store.byMessageId(draft.id) != null) {
+  /// 两条消息行是否**严格**相等。
+  ///
+  /// 发送人只在一侧有的时候**不算相等**：旧记录有发送人、新内容没有，
+  /// 覆盖过去就等于把发送人抹了。时间同理。
+  static bool _sameMessageLine(MessageLine a, MessageLine b) {
+    if (a.text != b.text) {
       return false;
     }
-    await _store.insertMessage(
-      0,
-      draft.toInboxMessage(),
-      captureChannel: CaptureChannel.notification,
-    );
+    if (a.hasSender != b.hasSender) {
+      return false;
+    }
+    if (a.hasSender && a.sender != b.sender) {
+      return false;
+    }
+    if (a.hasSentAt != b.hasSentAt) {
+      return false;
+    }
+    if (a.hasSentAt && a.sentAt != b.sentAt) {
+      return false;
+    }
     return true;
   }
 
-  /// 回执写失败不该让"消息已经收进来了"变成一个失败操作：
-  /// 最坏结果是同一条通知下次多核对一次（消息 id 是确定性的，不会多一条）。
-  Future<void> _safeSaveReceipt(
+  static bool _sameText(String a, String b) => a == b;
+
+  /// 正文按行拆开。**空行也保留**：段落结构变了就是内容变了。
+  static List<String> _bodyLines(String body) {
+    if (body.isEmpty) {
+      return const <String>[];
+    }
+    return body.split('\n');
+  }
+
+  Future<bool> _insert(
+    NotificationMessageDraft draft, {
+    NotificationReceipt? receipt,
+  }) async {
+    if (receipt != null && !_store.isPersistent) {
+      // 纯内存模式：没有库可写、也就没有事务可谈。
+      // 消息先落，再写回执；写失败会抛出去，暂存项留着，下次重试时
+      // 因为消息 id 已经在内存里，会走「补回执」而不是再存一条。
+      if (_store.byMessageId(draft.id) != null) {
+        return false;
+      }
+      await _store.insertMessage(
+        0,
+        draft.toInboxMessage(),
+        captureChannel: CaptureChannel.notification,
+      );
+      await _writeReceipt(receipt);
+      return true;
+    }
+    // 有数据库：**在 Store 的串行 stage 里**判「这条消息是不是已经有了」，
+    // 再与回执在同一个事务里写。放在外面先查一次只能当快路，不能当依据：
+    // 两次并发 pull 会各自查到「没有」，各插一条。
+    return _store.insertNotificationMessage(
+      draft.toInboxMessage(),
+      receipt: receipt,
+    );
+  }
+
+  /// 造一条回执。
+  ///
+  /// 回执的**主键**是通知的稳定身份（[messageIdOf]），不是消息 id：
+  /// 同一条通知的多次更新共用一行回执，`revisions` 记它改了几次。
+  /// [existing] 是这一条通知之前的回执（没有就是第一次收到），
+  /// 它的创建时间要沿用——回执的年龄是「这条通知什么时候第一次到」的证据。
+  NotificationReceipt _receiptFor(
     NotificationMessageDraft draft,
     CapturedNotification captured, {
     String? messageId,
     int? revisions,
-  }) async {
-    try {
-      final NotificationReceipt? existing = await _receipts.findByIdentity(
-        captured.packageName,
-        notificationKey: captured.key,
-      );
-      await _receipts.save(
-        NotificationReceipt(
-          id: draft.id,
-          packageName: captured.packageName,
-          notificationKey: captured.key,
-          postedAt: captured.postedAt,
-          contentFingerprint: draft.fingerprint,
-          messageId: messageId ?? draft.id,
-          revisions: revisions ?? existing?.revisions ?? 0,
-          createdAt: existing?.createdAt ?? _clock(),
-          updatedAt: _clock(),
-        ),
-      );
-    } catch (_) {
-      // 有意吞掉：回执是"优化"，不是"事实"。
-    }
+    NotificationReceipt? existing,
+  }) {
+    return NotificationReceipt(
+      id: messageIdOf(captured),
+      packageName: captured.packageName,
+      notificationKey: captured.key,
+      postedAt: captured.postedAt,
+      contentFingerprint: draft.fingerprint,
+      messageId: messageId ?? draft.id,
+      revisions: revisions ?? existing?.revisions ?? 0,
+      createdAt: existing?.createdAt ?? _clock(),
+      updatedAt: _clock(),
+    );
+  }
+
+  /// 单独写一条回执（没有消息要一起写）。
+  ///
+  /// 只在**纯内存模式**下用得上：有数据库时回执已经随消息在同一个事务里
+  /// 写掉了。纯内存模式没有库可写、也就没有事务可谈，回执只能直接写
+  /// 回执仓储——这时本来也没有持久化的一致性可谈。
+  ///
+  /// 写失败一律往外抛：调用方据此判定「处理失败」，
+  /// **保留暂存项**、如实上报，不假装收到了。
+  Future<void> _writeReceipt(NotificationReceipt receipt) async {
+    await _receipts.save(receipt);
+  }
+
+  /// 修补丢失的回执（内容在库里、索引没建好）。
+  Future<void> _repairReceipt(NotificationReceipt receipt) async {
+    await _receipts.save(receipt);
   }
 
   /// 批量取应用名。拿不到就返回空表，由内置清单兜底。

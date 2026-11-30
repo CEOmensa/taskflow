@@ -57,7 +57,9 @@ void main() {
   setUp(() {
     gateway = FakeNotificationListenerGateway();
     receipts = InMemoryNotificationReceiptRepository();
-    repository = FailingArrangementRepository();
+    // 生产中安排仓储与回执仓储是同一个 SQLite 库：事务里写进去的回执，
+    // 下一次去重查询必须读得到。测试里两个对象要显式接上。
+    repository = FailingArrangementRepository(receiptTarget: receipts);
     store.resetForTest();
     NotificationIngest.detachForTest();
   });
@@ -517,8 +519,9 @@ void main() {
       final String oldId = drained.items.first.entryId!;
       final String newId = drained.items.last.entryId!;
 
-      await fake.ack(<String>[oldId]);
+      final NotificationAckResult ackResult = await fake.ack(<String>[oldId]);
 
+      expect(ackResult.deleted, <String>[oldId]);
       expect(fake.queue.map((CapturedNotification c) => c.key), <String>['new']);
       expect(fake.ackedIds, <String>[oldId]);
       expect(newId, isNot(oldId));
@@ -587,10 +590,17 @@ void main() {
       final String spool = File(
         'android/app/src/main/kotlin/cn/edu/cumt/taskflow/NotificationSpool.kt',
       ).readAsStringSync();
+      // 容量判定的常量与算法搬到了 SpoolRules.kt（纯逻辑，能在 JVM 上测）。
+      // 这里仍然逐项确认数值没被悄悄改大。
+      final String rules = File(
+        'android/app/src/main/kotlin/cn/edu/cumt/taskflow/SpoolRules.kt',
+      ).readAsStringSync();
 
       // 64 KiB 单条 / 4 MiB 总量：超限丢弃并计数，不截断。
-      expect(spool.contains('MAX_LINE_BYTES = 64 * 1024'), isTrue);
-      expect(spool.contains('MAX_SPOOL_BYTES = 4L * 1024L * 1024L'), isTrue);
+      expect(rules.contains('MAX_LINE_BYTES = 64 * 1024'), isTrue);
+      expect(rules.contains('MAX_SPOOL_BYTES = 4L * 1024L * 1024L'), isTrue);
+      expect(rules.contains('MAX_ENTRIES = 512'), isTrue);
+      expect(spool.contains('SpoolRules.MAX_LINE_BYTES'), isTrue);
       // 每条一个文件 + 逐条确认，才可能「写库失败不丢、确认失败不重复」。
       expect(spool.contains('ENTRY_SUFFIX'), isTrue);
       expect(spool.contains('fun ack('), isTrue);

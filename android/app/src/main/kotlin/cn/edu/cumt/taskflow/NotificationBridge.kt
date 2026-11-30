@@ -207,11 +207,14 @@ object NotificationBridge : MethodChannel.MethodCallHandler {
      *
      * 只删名单里的 entryId：处理旧批次时新到达的通知有自己的 id，
      * 不在这份名单里，不会被顺手删掉。
+     *
+     * 回给 Dart 的是**逐项结果**（deleted / missing / invalid / failed）：
+     * 一个数量区分不了"删了""本来就不在""ID 非法""删不掉"。
      */
     private fun handleAck(call: MethodCall, result: MethodChannel.Result) {
         val ids = call.argument<List<String>>("entryIds") ?: emptyList()
-        NotificationSpool.ackAsync(ids) { removed ->
-            result.success(removed)
+        NotificationSpool.ackAsync(ids) { payload ->
+            result.success(payload)
         }
     }
 

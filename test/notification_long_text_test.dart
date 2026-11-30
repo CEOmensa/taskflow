@@ -461,7 +461,8 @@ void main() {
     setUp(() async {
       gateway = FakeNotificationListenerGateway();
       receipts = InMemoryNotificationReceiptRepository();
-      repository = FailingArrangementRepository();
+      // 同库语义：事务里写的回执，下一次去重查询必须读得到。
+      repository = FailingArrangementRepository(receiptTarget: receipts);
       ArrangementStore.instance.resetForTest();
       NotificationIngest.detachForTest();
       await ArrangementStore.instance.loadFromRepository(

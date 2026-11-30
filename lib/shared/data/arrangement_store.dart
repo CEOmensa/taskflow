@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../../core/utils/app_clock.dart';
+import '../../data/models/notification_receipt.dart';
 import '../../data/models/persistence_models.dart';
 import '../../data/repositories/repositories.dart';
 import '../../features/calendar/data/demo_calendar_seed.dart';
@@ -292,11 +293,16 @@ class ArrangementStore extends ChangeNotifier {
   ///
   /// [detail] 只写状态迁移（`pending+none -> processed+active`），
   /// 不写标题、原文、群名。
+  ///
+  /// [receipt] 是通知去重回执（项目五）。给了它就**在同一个事务里**
+  /// 一起写：消息行与回执必须同时成功或同时失败，否则「消息写进去了、
+  /// 回执没写进去」会让下一次同标识的新通知被当成重复吞掉。
   Future<void> Function()? _commitSave(
     Arrangement saved,
     String action, {
     String detail = '',
     List<Arrangement>? reorderTo,
+    NotificationReceipt? receipt,
   }) {
     // 纯内存模式：没有库可写，返回 null 表示「这一步跳过」。
     // **不能在这里写 `_repository!`**：stage 在判断模式之前就会被调用，
@@ -308,6 +314,9 @@ class ArrangementStore extends ChangeNotifier {
     final OperationLogEntry log = _log(saved.id, action, detail);
     return () => repository.runInTransaction((DataTransaction txn) async {
           await txn.saveArrangement(saved);
+          if (receipt != null) {
+            await txn.saveNotificationReceipt(receipt);
+          }
           await txn.appendLog(log);
           if (reorderTo != null) {
             await txn.reorder(_idsOf(reorderTo));
@@ -2029,7 +2038,20 @@ class ArrangementStore extends ChangeNotifier {
   ///
   /// 这是兼容层的唯一入口——旧 API 是 `setAt(index, message)`，
   /// 语义是"把这条消息换成新版本"，安排侧不能被顺手抹掉。
-  Future<bool> applyMessage(InboxMessage message) {
+  ///
+  /// [receipt] 非空时，去重回执与消息**在同一个事务里**写。
+  /// 「消息更新了但回执没更新」会让下一次同标识的新通知找不到比对基准，
+  /// 旧内容可能被覆盖。
+  ///
+  /// [guard] 是**提交前**的最后一道判断，在写队列的 stage 里执行：
+  /// 调用方用它表达「只有这条消息此刻仍然满足某条件时，才允许改写」。
+  /// 判断必须放在这里而不是调用方：从「看了一眼」到「真正写入」之间，
+  /// 用户可能已经处理、转清单或删掉这条消息。
+  Future<bool> applyMessage(
+    InboxMessage message, {
+    NotificationReceipt? receipt,
+    bool Function(Arrangement current)? guard,
+  }) {
     _ensureSeeded();
     final int found = _indexOfMessage(message.id);
     if (found < 0) {
@@ -2054,6 +2076,11 @@ class ArrangementStore extends ChangeNotifier {
           return _Staged<bool>(next: next, result: false);
         }
         final Arrangement a = next[index];
+        if (guard != null && !guard(a)) {
+          // 排队期间状态变了（被处理 / 转了清单 / 进了回收站 / 内容对不上）：
+          // 一个字都不改，把判断结果如实交给调用方。
+          return _Staged<bool>(next: next, result: false);
+        }
         Arrangement updated = a.copyWith(
           originalText: message.detail,
           messageSummary: message.summary,
@@ -2093,7 +2120,11 @@ class ArrangementStore extends ChangeNotifier {
         return _Staged<bool>(
           next: next,
           result: true,
-          commit: _commitSave(updated, 'message_updated'),
+          commit: _commitSave(
+            updated,
+            'message_updated',
+            receipt: receipt,
+          ),
         );
       },
     );
@@ -2106,6 +2137,9 @@ class ArrangementStore extends ChangeNotifier {
     // 项目五：这条消息是用户手动录的，还是从 Android 系统通知里收的。
     // 默认 manual —— 除通知收取外所有调用方都不用改，也不会被误标。
     CaptureChannel captureChannel = CaptureChannel.manual,
+    // 项目五：通知去重回执。给了它就与消息**在同一个事务里**写，
+    // 保证「消息写进去了、回执没写进去」这种半截状态不会出现。
+    NotificationReceipt? receipt,
   }) {
     _ensureSeeded();
     return _run<void>(
@@ -2124,6 +2158,47 @@ class ArrangementStore extends ChangeNotifier {
             arrangement,
             'message_inserted',
             reorderTo: next,
+            receipt: receipt,
+          ),
+        );
+      },
+    );
+  }
+
+  /// 通知收取专用：插入一条系统通知消息，**同 messageId 已存在就跳过**。
+  ///
+  /// 与 [insertMessage] 的区别只有一个，但很关键：判重发生在写队列的 stage
+  /// 里，与真正的写入是同一个同步片段。放在外面先 `byMessageId` 再插入，
+  /// 两次并发 pull（启动时一次、回到前台一次）会各自查到「没有」，
+  /// 于是同一段内容被存两条。
+  ///
+  /// 返回 `false` 表示这条消息已经在库里（重试 / 重放 / 两次并发），
+  /// 调用方应当把它当成重复处理，**不要**再写第二条。
+  Future<bool> insertNotificationMessage(
+    InboxMessage message, {
+    NotificationReceipt? receipt,
+  }) {
+    _ensureSeeded();
+    return _run<bool>(
+      id: message.id,
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        if (_indexOfMessageIn(next, message.id) >= 0) {
+          return _Staged<bool>(next: next, result: false);
+        }
+        final Arrangement arrangement = _fromMessage(
+          message,
+          captureChannel: CaptureChannel.notification,
+        );
+        next.insert(_centralIndexOfMessageSlotIn(next, 0), arrangement);
+        return _Staged<bool>(
+          next: next,
+          result: true,
+          commit: _commitSave(
+            arrangement,
+            'message_inserted',
+            reorderTo: next,
+            receipt: receipt,
           ),
         );
       },

@@ -45,6 +45,20 @@ abstract class DataTransaction {
   Future<void> appendLog(OperationLogEntry entry);
 
   Future<void> putSetting(String key, String value);
+
+  /// 在同一个事务里写一条通知去重回执。
+  ///
+  /// ## 为什么它必须和消息写在一起
+  ///
+  /// 回执是「这条系统通知我收过了、对应哪条消息」的**唯一索引**。
+  /// 如果它和消息分两次提交，就会出现「消息写进去了、回执没写进去」
+  /// 的半截状态——下一次同一个 key 的通知来了，因为查不到回执，
+  /// 会被当成新内容再存一次，用户看到两条几乎一样的消息；
+  /// 更糟的是同标识的**新内容**也可能因此被误判成重复而吞掉。
+  ///
+  /// 所以：**消息行与回执要么都成功，要么都不成功。**
+  /// 实现方必须把它写进调用方正在用的那个事务，不允许另开事务。
+  Future<void> saveNotificationReceipt(NotificationReceipt receipt);
 }
 
 /// 安排域。

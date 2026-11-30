@@ -257,6 +257,18 @@ class SqliteDataTransaction implements DataTransaction {
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
   }
+
+  @override
+  Future<void> saveNotificationReceipt(NotificationReceipt receipt) {
+    // **必须用调用方的事务**（`_txn`），不能另开 `_db.insert`：
+    // 消息行与回执要一起成功或一起失败，否则下一次同标识的新通知
+    // 会因为查不到回执而被当成重复吞掉。
+    return _txn.insert(
+      NotificationReceipt.table,
+      receipt.toRow(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------

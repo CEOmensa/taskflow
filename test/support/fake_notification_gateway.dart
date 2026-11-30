@@ -40,11 +40,33 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
   /// 暂存里读不出的条数（模拟损坏密文）。
   int corrupt = 0;
 
+  /// 读不出又没能隔离的条数（仍留在暂存里）。
+  int quarantineFailed = 0;
+
+  /// 结构不合格、`fromMap` 会拒收的条目（模拟坏字段）。
+  ///
+  /// 它们会出现在 drain 结果之外，但带 entryId：验证「坏项不静默消失、
+  /// 被报成无法解析并确认删除」。
+  final List<String> invalidEntryIds = <String>[];
+
   /// 非空时 drain 抛出它（模拟原生通道故障）。
   Object? drainError;
 
+  /// 非空时 drain 直接报错（模拟原生 `drainAsync` 捕获异常后回错误码）。
+  String? drainErrorCode;
+
   /// 非空时 ack 抛出它（模拟确认失败）。
   Object? ackError;
+
+  /// ack 时**只删前 N 个**（模拟原生只删掉一部分）。
+  ///
+  /// 0 = 全部删掉。这是「原生返回的实际删除数少于请求数」那类情况的开关。
+  int ackDeleteLimit = 0;
+
+  /// 强制 ack 只回一个数量（不回明细），模拟老原生。
+  ///
+  /// 数量超出请求数就是「原生回执不可信」那一档。
+  int? ackReturnOverride;
 
   int _entrySeq = 0;
 
@@ -94,29 +116,82 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
     if (error != null) {
       throw error;
     }
+    final String? code = drainErrorCode;
+    if (code != null) {
+      return NotificationDrainResult(errorMessage: '读取通知队列失败（$code）');
+    }
     // **不删除**：模拟 V2.18「读不删、ack 才删」。
     final List<CapturedNotification> items = _withEntryIds();
     return NotificationDrainResult(
       items: items,
       corrupt: corrupt,
-      pending: items.length,
+      quarantineFailed: quarantineFailed,
+      invalid: invalidEntryIds.length,
+      invalidEntryIds: List<String>.of(invalidEntryIds),
+      pending: items.length + invalidEntryIds.length,
     );
   }
 
+  /// 逐项确认，与原生语义一致：
+  /// - 非法 ID（含路径片段、空串）拒绝执行；
+  /// - 已经不存在的记 missing（重复确认是正常情况）；
+  /// - [ackDeleteLimit] 限制这一轮真正删掉的条数，其余记 failed；
+  /// - [ackReturnOverride] 非空时只回数量，模拟老原生 / 不可信回执。
   @override
-  Future<int> ack(List<String> entryIds) async {
+  Future<NotificationAckResult> ack(List<String> entryIds) async {
     ackCalls += 1;
     final Object? error = ackError;
     if (error != null) {
       throw error;
     }
-    final int before = queue.length;
-    queue.removeWhere(
-      (CapturedNotification item) =>
-          item.entryId != null && entryIds.contains(item.entryId),
-    );
     ackedIds.addAll(entryIds);
-    return before - queue.length;
+    final int? forced = ackReturnOverride;
+    if (forced != null) {
+      // 先按真实语义删一次，再只把数量报给调用方。
+      _removeUpTo(entryIds);
+      return NotificationAckResult(unverifiedCount: forced);
+    }
+    final _FakeAckOutcome outcome = _removeUpTo(entryIds);
+    return NotificationAckResult(
+      deleted: outcome.deleted,
+      missing: outcome.missing,
+      invalid: outcome.invalid,
+      failed: outcome.failed,
+    );
+  }
+
+  _FakeAckOutcome _removeUpTo(List<String> entryIds) {
+    final List<String> deleted = <String>[];
+    final List<String> missing = <String>[];
+    final List<String> invalid = <String>[];
+    final List<String> failed = <String>[];
+    int budget = ackDeleteLimit <= 0 ? entryIds.length : ackDeleteLimit;
+    for (final String id in entryIds) {
+      if (!RegExp(r'^[A-Za-z0-9_]+$').hasMatch(id)) {
+        invalid.add(id);
+        continue;
+      }
+      final int at = queue.indexWhere(
+        (CapturedNotification item) => item.entryId == id,
+      );
+      if (at < 0) {
+        missing.add(id);
+        continue;
+      }
+      if (budget <= 0) {
+        failed.add(id);
+        continue;
+      }
+      queue.removeAt(at);
+      deleted.add(id);
+      budget -= 1;
+    }
+    return _FakeAckOutcome(
+      deleted: deleted,
+      missing: missing,
+      invalid: invalid,
+      failed: failed,
+    );
   }
 
   @override
@@ -131,10 +206,27 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
   }
 }
 
+class _FakeAckOutcome {
+  const _FakeAckOutcome({
+    required this.deleted,
+    required this.missing,
+    required this.invalid,
+    required this.failed,
+  });
+
+  final List<String> deleted;
+  final List<String> missing;
+  final List<String> invalid;
+  final List<String> failed;
+}
+
 /// 内存版回执仓储。
 ///
-/// 与 SQLite 实现的关键差别：这里**故意不做唯一约束**，
-/// 好让测试暴露"业务层没查重就写"的问题。
+/// 与 SQLite 实现保持**同一套约束**：`(package_name, notification_key)`
+/// 唯一（key 非空时）。真实库里这条约束由 `ux_receipts_key` 保证，写入用
+/// `ConflictAlgorithm.replace`；内存版如果放任两行同 key 的回执共存，
+/// 测试就会看到生产上不可能出现的状态（同一通知两条回执），
+/// 从而对「回执被替换」这件事得出错误结论。
 class InMemoryNotificationReceiptRepository
     implements NotificationReceiptRepository {
   final Map<String, NotificationReceipt> rows = <String, NotificationReceipt>{};
@@ -191,6 +283,16 @@ class InMemoryNotificationReceiptRepository
       throw StateError('receipt write blocked');
     }
     saveCount += 1;
+    // 模拟 ux_receipts_key + ConflictAlgorithm.replace：同 key 的旧行被替换。
+    final String? key = receipt.notificationKey?.trim();
+    if (key != null && key.isNotEmpty) {
+      rows.removeWhere(
+        (String _, NotificationReceipt row) =>
+            row.packageName == receipt.packageName &&
+            row.notificationKey == key &&
+            row.id != receipt.id,
+      );
+    }
     rows[receipt.id] = receipt;
   }
 

@@ -43,7 +43,9 @@ void main() {
   setUp(() {
     gateway = FakeNotificationListenerGateway();
     receipts = InMemoryNotificationReceiptRepository();
-    repository = FailingArrangementRepository();
+    // 生产中回执仓储与安排仓储是同一个 SQLite 库：事务里写的回执，
+    // 下一次去重查询必须读得到。测试里两个对象要显式接上。
+    repository = FailingArrangementRepository(receiptTarget: receipts);
     store.resetForTest();
     NotificationIngest.detachForTest();
   });
@@ -646,7 +648,7 @@ void main() {
       expect(store.messages.length, 1);
     });
 
-    test('回执写失败：消息已经进库，不因此报失败', () async {
+    test('回执写失败：消息不单独落库，整条留待重试（V2.18 补修口径）', () async {
       final NotificationIngest ingest = await boot();
       gateway.queue = <CapturedNotification>[
         capturedNotification(key: 'k-receipt-fail'),
@@ -655,10 +657,23 @@ void main() {
 
       final NotificationIngestReport report = await ingest.pull();
 
-      // 消息确实收进来了，就不能说"失败"——回执只是优化。
-      expect(report.added, 1);
-      expect(report.failed, 0);
+      // 旧口径是「回执只是优化，消息进库就算成功」。那条规则会留下
+      // 「有消息、没回执」的半截状态：下一次同一 key 的通知来了查不到回执，
+      // 同一段内容会被再存一遍。V2.18 补修把两者定义成同一笔事务，
+      // 所以回执写不进去 = 这条没处理成功 = 暂存项留着、下次重试。
+      expect(report.failed, 1);
+      expect(report.added, 0);
+      expect(store.messages, isEmpty);
+      expect(gateway.queue, hasLength(1), reason: '失败不能确认删除暂存');
+      expect(await receipts.loadAll(), isEmpty);
+
+      // 恢复后重试：一条不差地进来，且只进来一条。
+      receipts.failWrites = false;
+      final NotificationIngestReport retried = await ingest.pull();
+      expect(retried.added, 1);
       expect(store.messages.length, 1);
+      expect(await receipts.loadAll(), hasLength(1));
+      expect(gateway.queue, isEmpty);
     });
 
     test('一条通知只生成一条消息：同一批里重复出现也不翻倍', () async {

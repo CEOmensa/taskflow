@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:taskflow/data/local/app_database.dart';
+import 'package:taskflow/data/models/notification_receipt.dart';
 import 'package:taskflow/data/models/persistence_models.dart';
 import 'package:taskflow/data/repositories/repositories.dart';
 import 'package:taskflow/data/repositories/sqlite_repositories.dart';
@@ -427,4 +428,12 @@ class _FakeTransaction implements DataTransaction {
 
   @override
   Future<void> putSetting(String key, String value) async {}
+
+  @override
+  Future<void> saveNotificationReceipt(NotificationReceipt receipt) {
+    // 这个替身只服务「安排写入」的契约测试，从来没有通知回执要写。
+    // **明确抛未实现**而不是静默 no-op：将来真有调用方走到这里时，
+    // 必须立刻暴露，而不是伪造一次成功的事务。
+    throw UnimplementedError('_FakeTransaction 不支持通知回执');
+  }
 }

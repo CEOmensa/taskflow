@@ -163,6 +163,10 @@ class NotificationDrainResult {
   const NotificationDrainResult({
     this.items = const <CapturedNotification>[],
     this.corrupt = 0,
+    this.invalid = 0,
+    this.invalidEntryIds = const <String>[],
+    this.quarantineFailed = 0,
+    this.legacyPending = 0,
     this.pending = 0,
     this.errorMessage,
   });
@@ -170,8 +174,29 @@ class NotificationDrainResult {
   final List<CapturedNotification> items;
 
   /// 暂存里读不出（密钥不可用 / 密文损坏 / JSON 坏了）的条数。
+  ///
   /// 这些项已被移到隔离目录，不再阻塞后续收取，内容无法恢复。
   final int corrupt;
+
+  /// 读不出**又没能隔离**的条数：它们还留在暂存里，下一轮会再试。
+  ///
+  /// 与 [corrupt] 分开：那不是"已放弃"，而是"这轮没处理成"。
+  final int quarantineFailed;
+
+  /// 结构上不合格、`fromMap` 拒收的条数（缺包名 / 缺发布时间）。
+  ///
+  /// 这些内容再读一遍也是同一个结果，所以会被确认删除并计入报告，
+  /// 而不是像以前那样在 [items] 之外**静默消失**、永远留在暂存里。
+  final int invalid;
+
+  /// 上面那些不合格条目的 entryId，用于逐条确认。
+  final List<String> invalidEntryIds;
+
+  /// 旧版本单文件队列里**还没搬完**的条数。
+  ///
+  /// 迁移中途遇到密钥不可用 / 写盘失败时会停在原地并保留下旧文件，
+  /// 这些内容还在，只是这一轮没搬进来。不能让用户以为它们丢了。
+  final int legacyPending;
 
   /// 原生暂存里还剩下的条目数（含本批与坏项之外的）。
   final int pending;
@@ -179,6 +204,108 @@ class NotificationDrainResult {
   final String? errorMessage;
 
   bool get ok => errorMessage == null;
+}
+
+/// 一次逐条确认的结果。
+///
+/// ## 为什么不能只回一个数字
+///
+/// 「删掉了 2 条」这一句话里藏着四种完全不同的情况：真的删了、本来就不在、
+/// ID 非法被拒、文件删不掉。只回数量时调用方没法区分，只能把差额一律当成
+/// 「还在暂存里」——那会把"本来就不存在"也报成待处理，也会把"删失败"
+/// 当成已清干净（原生回一个比请求数大的值时尤其危险）。
+class NotificationAckResult {
+  const NotificationAckResult({
+    this.deleted = const <String>[],
+    this.missing = const <String>[],
+    this.invalid = const <String>[],
+    this.failed = const <String>[],
+    this.unverifiedCount,
+    this.error,
+  });
+
+  /// 真正删掉的条目。
+  final List<String> deleted;
+
+  /// 请求里已经不在暂存里的条目（重复确认 / 上一轮已删）。这算处理完成。
+  final List<String> missing;
+
+  /// 非法 ID（路径片段、空串等），原生拒绝执行。
+  final List<String> invalid;
+
+  /// 文件存在但删除失败（被占用、权限）。
+  final List<String> failed;
+
+  /// 老原生只回了一个数量时的兜底值。
+  ///
+  /// 这个数字**不能**用来判断具体是哪几条，只能用来算"还差几条"；
+  /// 一旦超出合法范围就整体视为不可信。
+  final int? unverifiedCount;
+
+  /// 整体失败（通道异常）。非空时上面几项不含信息。
+  final String? error;
+
+  bool get ok => error == null;
+
+  /// 与请求名单对账。
+  ///
+  /// 返回值里 [AckReconciliation.unconfirmed] 是**只能留待下一轮**的条数：
+  /// 既没删除成功、也没确认"本来就不在"。只有它为 0 才能说暂存清干净了。
+  AckReconciliation reconcile(List<String> requested) {
+    final Set<String> asked = requested.toSet();
+    if (error != null) {
+      return AckReconciliation(unconfirmed: asked.length, consistent: false);
+    }
+    if (unverifiedCount != null) {
+      final int count = unverifiedCount!;
+      // 数量必须落在 [0, 请求数] 内，否则这条回执本身不可信。
+      if (count < 0 || count > asked.length) {
+        return AckReconciliation(unconfirmed: asked.length, consistent: false);
+      }
+      return AckReconciliation(
+        unconfirmed: asked.length - count,
+        consistent: true,
+        confirmed: <String>{},
+      );
+    }
+    final Set<String> confirmed = <String>{};
+    bool consistent = true;
+    for (final String id in <String>[...deleted, ...missing]) {
+      if (!asked.contains(id)) {
+        // 回了一个我们没请求的 ID：说明回执与请求对不上，整体不可信。
+        consistent = false;
+        continue;
+      }
+      confirmed.add(id);
+    }
+    // 同一个 ID 既算删除又算缺失，同样是对不上的信号。
+    if (deleted.toSet().intersection(missing.toSet()).isNotEmpty) {
+      consistent = false;
+    }
+    return AckReconciliation(
+      confirmed: confirmed,
+      unconfirmed: asked.length - confirmed.length,
+      consistent: consistent,
+    );
+  }
+}
+
+/// 请求名单与逐项结果的对账。
+class AckReconciliation {
+  const AckReconciliation({
+    required this.unconfirmed,
+    required this.consistent,
+    this.confirmed = const <String>{},
+  });
+
+  /// 既没删除成功、也没确认本来就不在的条数。
+  final int unconfirmed;
+
+  /// 回执本身是否自洽（没有多余 ID、没有自相矛盾）。
+  final bool consistent;
+
+  /// 确认已处理完的条目。
+  final Set<String> confirmed;
 }
 
 /// 「同步当前通知」的结果。
@@ -234,7 +361,10 @@ abstract class NotificationListenerGateway {
   ///
   /// 传的是 [CapturedNotification.entryId]。只删列出的这些——处理旧批次时
   /// 新到达的通知不在名单里，不会被误删。
-  Future<int> ack(List<String> entryIds);
+  ///
+  /// 返回**逐项结果**：只有 [NotificationAckResult.deleted] 与
+  /// [NotificationAckResult.missing] 覆盖到的条目才算处理完。
+  Future<NotificationAckResult> ack(List<String> entryIds);
 
   /// 用户主动点「同步当前通知」：把通知栏里现存的收一遍。
   Future<NotificationSyncResult> syncActive();
@@ -350,14 +480,27 @@ class PlatformNotificationListenerGateway
     try {
       final Object? raw = await _channel.invokeMethod<Object?>('drain');
       if (raw is Map) {
+        final String? failure = _textOrNull(raw['error']);
+        if (failure != null) {
+          // 原生读队列失败：**不能**当成"没有新通知"。项还在暂存里，
+          // 用户需要知道这一轮什么都没收到是故障，不是清空。
+          return NotificationDrainResult(
+            errorMessage: '读取通知队列失败（$failure）',
+          );
+        }
+        final _CapturedBatch batch = _capturedOf(raw['items']);
         return NotificationDrainResult(
-          items: _capturedOf(raw['items']),
+          items: batch.items,
           corrupt: _intOf(raw['corrupt']),
+          quarantineFailed: _intOf(raw['quarantineFailed']),
+          invalid: batch.invalid,
+          invalidEntryIds: batch.invalidEntryIds,
+          legacyPending: _intOf(raw['legacyPending']),
           pending: _intOf(raw['pending']),
         );
       }
       // 老原生实现直接返回数组：当成「没有坏项」处理，不要让整批失败。
-      return NotificationDrainResult(items: _capturedOf(raw));
+      return NotificationDrainResult(items: _capturedOf(raw).items);
     } on MissingPluginException {
       return const NotificationDrainResult();
     } on PlatformException catch (error) {
@@ -366,18 +509,34 @@ class PlatformNotificationListenerGateway
   }
 
   @override
-  Future<int> ack(List<String> entryIds) async {
+  Future<NotificationAckResult> ack(List<String> entryIds) async {
     if (entryIds.isEmpty) {
-      return 0;
+      return const NotificationAckResult();
     }
     try {
       final Object? raw = await _channel.invokeMethod<Object?>(
         'ack',
         <String, Object?>{'entryIds': entryIds},
       );
-      return _intOf(raw);
+      if (raw is Map) {
+        final String? failure = _textOrNull(raw['error']);
+        if (failure != null) {
+          return NotificationAckResult(error: failure);
+        }
+        return NotificationAckResult(
+          deleted: _stringsOf(raw['deleted']),
+          missing: _stringsOf(raw['missing']),
+          invalid: _stringsOf(raw['invalid']),
+          failed: _stringsOf(raw['failed']),
+        );
+      }
+      // 只有数量、没有明细（老原生）：如实标成"未核实"，不假装知道是哪几条。
+      if (raw is int || raw is num) {
+        return NotificationAckResult(unverifiedCount: _intOf(raw));
+      }
+      return const NotificationAckResult(error: 'ack_unexpected');
     } on MissingPluginException {
-      return 0;
+      return const NotificationAckResult(error: 'ack_unsupported');
     } on PlatformException catch (error) {
       throw NotificationBridgeException(error.code, error.message ?? '');
     }
@@ -388,12 +547,17 @@ class PlatformNotificationListenerGateway
     try {
       final Object? raw = await _channel.invokeMethod<Object?>('syncActive');
       if (raw is Map) {
+        final String? failure = _textOrNull(raw['error']);
+        if (failure != null) {
+          return NotificationSyncResult(errorMessage: '同步当前通知失败（$failure）');
+        }
+        final _CapturedBatch batch = _capturedOf(raw['items']);
         return NotificationSyncResult(
-          items: _capturedOf(raw['items']),
+          items: batch.items,
           corrupt: _intOf(raw['corrupt']),
         );
       }
-      return NotificationSyncResult(items: _capturedOf(raw));
+      return NotificationSyncResult(items: _capturedOf(raw).items);
     } on MissingPluginException {
       return const NotificationSyncResult(
         errorMessage: '当前环境不支持通知监听。',
@@ -406,18 +570,50 @@ class PlatformNotificationListenerGateway
   }
 }
 
-List<CapturedNotification> _capturedOf(Object? raw) {
+/// 一批从通道里解出来的通知，附带被拒收的条目。
+class _CapturedBatch {
+  const _CapturedBatch({
+    required this.items,
+    required this.invalid,
+    required this.invalidEntryIds,
+  });
+
+  final List<CapturedNotification> items;
+  final int invalid;
+  final List<String> invalidEntryIds;
+}
+
+_CapturedBatch _capturedOf(Object? raw) {
   if (raw is! List) {
-    return const <CapturedNotification>[];
+    return const _CapturedBatch(
+      items: <CapturedNotification>[],
+      invalid: 0,
+      invalidEntryIds: <String>[],
+    );
   }
   final List<CapturedNotification> out = <CapturedNotification>[];
+  final List<String> invalidIds = <String>[];
   for (final Object? item in raw) {
     final CapturedNotification? parsed = CapturedNotification.fromMap(item);
     if (parsed != null) {
       out.add(parsed);
+      continue;
+    }
+    // 解不出来的条目**不能默默消失**：它在暂存里占着一个文件，
+    // 不确认就永远读不完、永远占容量。把 entryId 留下来，交给上面
+    // 报成「无法解析」并确认删除。
+    if (item is Map) {
+      final String? id = _textOrNull(item['entryId']);
+      if (id != null) {
+        invalidIds.add(id);
+      }
     }
   }
-  return out;
+  return _CapturedBatch(
+    items: out,
+    invalid: invalidIds.length,
+    invalidEntryIds: invalidIds,
+  );
 }
 
 List<String> _stringsOf(Object? raw) {

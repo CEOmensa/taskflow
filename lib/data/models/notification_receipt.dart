@@ -30,7 +30,10 @@ class NotificationReceipt {
     required this.updatedAt,
   });
 
-  /// 主键。等于这条通知生成的消息 id（`notif-xxxx`）。
+  /// 主键。等于这条**通知**的稳定身份（`notif-xxxx`，由包名 + 系统 key 决定）。
+  ///
+  /// 不是消息 id：同一条通知的多次更新共用一行回执，`revisions` 记它改了几次，
+  /// [messageId] 指向当前对应的那条消息。
   final String id;
 
   final String packageName;
