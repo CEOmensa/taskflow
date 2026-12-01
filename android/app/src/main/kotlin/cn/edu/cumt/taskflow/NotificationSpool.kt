@@ -101,6 +101,14 @@ object NotificationSpool {
      * 会以为那一批内容凭空消失了。数字只存**条数**，不存任何内容。
      */
     private const val KEY_LEGACY_HELD = "legacy_held_back"
+
+    /**
+     * 上一轮迁移是否**停住且不会自己恢复**。
+     *
+     * 界面要按它决定措辞：停住时不能说"等补记进度后就会收取"，那是保证不了
+     * 的承诺。只存一个布尔，不含任何内容。
+     */
+    private const val KEY_LEGACY_HALTED = "legacy_halted"
     private const val KEY_ACCEPTED = "total_accepted"
     private const val KEY_DROPPED = "total_dropped"
     private const val KEY_CORRUPT = "total_corrupt"
@@ -244,6 +252,13 @@ object NotificationSpool {
     }
 
     fun legacyHeldBack(): Long = requirePrefs().getLong(KEY_LEGACY_HELD, 0L)
+
+    /** 记下这一轮迁移是否停住；每轮都要写，免得界面一直显示上一轮的状态。 */
+    fun noteLegacyHalted(halted: Boolean) {
+        requirePrefs().edit().putBoolean(KEY_LEGACY_HALTED, halted).apply()
+    }
+
+    fun legacyHalted(): Boolean = requirePrefs().getBoolean(KEY_LEGACY_HALTED, false)
 
     fun acceptedTotal(): Long = requirePrefs().getLong(KEY_ACCEPTED, 0L)
 
@@ -688,154 +703,75 @@ object NotificationSpool {
         cleanupTempFiles(context)
         // 迁移这一轮的隔离结果也要算进**这一轮**的报告：只搬旧队列里的坏
         // 条目时，用户以前只能看到"没有新的系统通知"，而实际上有一条内容
-        // 已经确认读不出来。它不加进下面的读取循环，所以不会重复计数。
-        var migratedQuarantined = migration.quarantined
+        // 已经确认读不出来。它不加进读取循环，所以不会重复计数。
+        val migratedQuarantined = migration.quarantined
 
-        val initial = entries(context)
-        if (initial.isNotEmpty()) {
-            // 先确认密钥可用：不可用时一条都别碰。
-            val keyUsable = try {
-                getExistingKey()
-                true
-            } catch (_: Exception) {
-                false
-            }
-            if (!keyUsable) {
-                return emptyDrain(
-                    pending = initial.size,
-                    legacyPending = migration.pending,
-                    error = "keystore_unavailable",
-                    corrupt = migratedQuarantined,
-                    legacyError = migration.error,
-                    legacyHeldBack = migration.unproven.size,
-                )
-            }
-        }
-
-        val items = ArrayList<Map<String, Any?>>()
-        var corrupt = 0
-        var quarantineFailed = 0
-        var readFailed = 0
-        var unknownFailed = 0
-
-        for (file in entries(context)) {
-            val fileId = file.name.removeSuffix(ENTRY_SUFFIX)
-            // 迁移把内容写进了暂存，但**证明不了它记过进度**（进度文件写不进去，
-            // 或者写完后撤销副本也没成功）。这一条不能交出去：上层写库成功就会
-            // 确认删除，而同一行还躺在旧文件里、进度里又没有它——下一轮进度恢复
-            // 可写时会再搬一遍，用户看到重复消息。
+        val before = entries(context)
+        if (before.isNotEmpty() && !keyUsable()) {
+            // 密钥不可用：一条都别碰（碰了就可能把好内容搬进 bad/）。
             //
-            // 留在原地、这一轮跳过，等下一次迁移把进度补记上；补记成功后它会自动
-            // 从 unproven 里消失，下一轮正常收取。**只跳过这一条**，同一批里
-            // 与旧迁移无关的新通知照常处理。
-            if (migration.unproven.contains(fileId)) {
-                continue
-            }
-            // 1) **读文件**。读不出来是 I/O 问题，不是内容坏了：
-            //    旧实现把读失败和 Base64 解析失败一起当成 null，于是
-            //    一次临时性的文件错误就把可恢复的通知搬进了隔离目录。
-            val text = try {
-                file.readText(Charsets.UTF_8).trim()
-            } catch (error: Exception) {
-                when (SpoolRules.classifyFailure(error)) {
-                    SpoolRules.FailureKind.IoError,
-                    SpoolRules.FailureKind.KeyUnavailable,
-                    -> readFailed += 1
-
-                    else -> unknownFailed += 1
-                }
-                continue
-            }
-            // 2) 空文件里没有任何可恢复内容，按格式损坏处理。
-            if (text.isEmpty()) {
-                when (quarantine(context, file)) {
-                    QuarantineResult.Moved -> corrupt += 1
-                    else -> quarantineFailed += 1
-                }
-                continue
-            }
-            val blob = try {
-                Base64.decode(text, Base64.NO_WRAP)
-            } catch (_: Exception) {
-                null
-            }
-            if (blob == null) {
-                when (quarantine(context, file)) {
-                    QuarantineResult.Moved -> corrupt += 1
-                    else -> quarantineFailed += 1
-                }
-                continue
-            }
-            // 3) 解密。只有「认证失败」才是确定损坏。
-            val opened = openWithReason(blob)
-            if (opened is OpenResult.Failed) {
-                when (opened.kind) {
-                    SpoolRules.FailureKind.KeyUnavailable -> {
-                        // 中途密钥不可用：剩下的都不动，报错让 Dart 下次再试。
-                        return emptyDrain(
-                            pending = entries(context).size,
-                            legacyPending = migration.pending,
-                            error = "keystore_unavailable",
-                            corrupt = migratedQuarantined + corrupt,
-                            legacyError = migration.error,
-                            legacyHeldBack = migration.unproven.size,
-                        )
-                    }
-
-                    SpoolRules.FailureKind.AuthFailed -> {
-                        when (quarantine(context, file)) {
-                            QuarantineResult.Moved -> corrupt += 1
-                            else -> quarantineFailed += 1
-                        }
-                    }
-
-                    // I/O 与未知异常：内容可能完好，**保留原文件**。
-                    SpoolRules.FailureKind.IoError -> readFailed += 1
-                    SpoolRules.FailureKind.Unknown -> unknownFailed += 1
-                }
-                continue
-            }
-            val bytes = (opened as OpenResult.Ok).bytes
-            val json = try {
-                JSONObject(String(bytes, Charsets.UTF_8))
-            } catch (_: Exception) {
-                null
-            }
-            if (json == null) {
-                // 解密成功但 JSON 明确无效：内容确定不可用，隔离。
-                when (quarantine(context, file)) {
-                    QuarantineResult.Moved -> corrupt += 1
-                    else -> quarantineFailed += 1
-                }
-                continue
-            }
-            // entryId 以文件名为主：JSON 里的那份只用于校验，防止文件被换过。
-            if (json.optString("entryId").isEmpty()) {
-                json.put("entryId", fileId)
-            }
-            items.add(jsonToMap(json))
+            // 但**这一轮已经发生的事实**必须一起带出去：迁移隔离了几条、
+            // 是否已经停住、挡住了几条副本。提前返回不等于什么都没发生。
+            return DrainReport.earlyReturn(
+                pending = before.size,
+                legacyPending = migration.pending,
+                error = "keystore_unavailable",
+                corrupt = migratedQuarantined,
+                legacyError = migration.error,
+                legacyHalted = migration.halted,
+                legacyHeldBack = migration.unproven.size,
+            )
         }
 
-        if (corrupt > 0) {
-            recordCorrupt(corrupt)
+        // 逐条读取（含跳过被挡下的旧迁移副本）。这段循环只用 File，
+        // 所以它在 JVM 单测里跑的是同一条生产代码。
+        val report = SpoolDrainLoop(
+            pendingDir = pendingDir(context),
+            badDir = badDir(context),
+            decoder = { text, fileId -> decodeEntry(text, fileId) },
+        ).run(migration.unproven)
+
+        // 读循环里隔离掉的条目要累加进"累计损坏"。迁移阶段隔离的那部分
+        // 已经在 migrateLegacySpool 里记过，这里只记读循环的，避免重复累加。
+        if (report.corrupt > 0) {
+            recordCorrupt(report.corrupt)
         }
         // 隔离目录也要有上限：否则它只会越来越大，而里面的内容早已不可恢复。
         pruneQuarantine(context)
 
+        if (report.keyUnavailable) {
+            // 中途密钥不可用：剩下的条目一条都没动，报错让 Dart 下次再试。
+            // **已经发生的计数原样带走**——隔离了几条、几条读失败，都不能
+            // 因为这次提前返回清零。
+            noteError(migration.error ?: "keystore_unavailable")
+            return DrainReport.earlyReturn(
+                pending = entries(context).size,
+                legacyPending = migration.pending,
+                error = "keystore_unavailable",
+                corrupt = migratedQuarantined + report.corrupt,
+                quarantineFailed = report.quarantineFailed,
+                readFailed = report.readFailed,
+                unknownFailed = report.unknownFailed,
+                legacyError = migration.error,
+                legacyHalted = migration.halted,
+                legacyHeldBack = migration.unproven.size,
+            )
+        }
+
         return mapOf(
-            "items" to items,
+            "items" to report.items,
             // 迁移中本轮隔离的 + 读取暂存时隔离的：两处都计入当轮，
             // 迁移那部分只在本轮新隔离时才算，不会跨轮重复。
-            "corrupt" to (migratedQuarantined + corrupt),
-            "quarantineFailed" to quarantineFailed,
-            "readFailed" to readFailed,
-            "unknownFailed" to unknownFailed,
+            "corrupt" to (migratedQuarantined + report.corrupt),
+            "quarantineFailed" to report.quarantineFailed,
+            "readFailed" to report.readFailed,
+            "unknownFailed" to report.unknownFailed,
             "pending" to entries(context).size,
             "legacyPending" to migration.pending,
             // 迁移没完成但不是致命的（写盘失败、隔离失败、旧文件删不掉、暂存满）：
             // 内容都留在原地，如实告诉上层，别让它以为"已经搬完了"。
             "legacyError" to migration.error,
-            // 进度不可信（被截断 / 无校验的旧格式 / 读不出）：这一轮一行都没搬。
+            // 进度不可信 / 丢失：这一轮一行都没搬，而且不会自己恢复。
             // 与"迁移没搬完"分开报，界面才能说清"停下来了"而不是"下次会再试"。
             "legacyHalted" to migration.halted,
             // 被挡下、这一轮不交给上层的旧迁移条目有几条。它们**确实在暂存里**
@@ -845,28 +781,48 @@ object NotificationSpool {
         )
     }
 
-    private fun emptyDrain(
-        pending: Int,
-        legacyPending: Int,
-        error: String,
-        corrupt: Int = 0,
-        legacyError: String? = null,
-        legacyHeldBack: Int = 0,
-    ): Map<String, Any?> = mapOf(
-        "items" to emptyList<Map<String, Any?>>(),
-        // 这一轮在迁移里已经隔离的条目不能因为后面读取失败就"消失"：
-        // 它们确实被搬进了 bad/，报告里必须照样算上。
-        "corrupt" to corrupt,
-        "quarantineFailed" to 0,
-        "readFailed" to 0,
-        "unknownFailed" to 0,
-        "pending" to pending,
-        "legacyPending" to legacyPending,
-        "legacyError" to legacyError,
-        "legacyHalted" to false,
-        "legacyHeldBack" to legacyHeldBack,
-        "error" to error,
-    )
+    /** 现有密钥能不能用；只做检查，**绝不新建**。 */
+    private fun keyUsable(): Boolean = try {
+        getExistingKey()
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * 解密 + 解析一条暂存条目：Base64 → AES-GCM → JSON。
+     *
+     * 分类交给 [SpoolRules.classifyFailure]（按异常类型，不按文案）。只有
+     * 「认证失败」才是确定损坏；密钥不可用与 I/O 都要原样留着。
+     */
+    private fun decodeEntry(text: String, fileId: String): SpoolDrainLoop.Decoded {
+        val blob = try {
+            Base64.decode(text, Base64.NO_WRAP)
+        } catch (_: Exception) {
+            return SpoolDrainLoop.Decoded.Corrupt
+        }
+        return when (val opened = openWithReason(blob)) {
+            is OpenResult.Ok -> {
+                val json = try {
+                    JSONObject(String(opened.bytes, Charsets.UTF_8))
+                } catch (_: Exception) {
+                    null
+                } ?: return SpoolDrainLoop.Decoded.Corrupt
+                // entryId 以文件名为主：JSON 里的那份只用于校验，防止文件被换过。
+                if (json.optString("entryId").isEmpty()) {
+                    json.put("entryId", fileId)
+                }
+                SpoolDrainLoop.Decoded.Ok(jsonToMap(json))
+            }
+
+            is OpenResult.Failed -> when (opened.kind) {
+                SpoolRules.FailureKind.AuthFailed -> SpoolDrainLoop.Decoded.Corrupt
+                SpoolRules.FailureKind.KeyUnavailable -> SpoolDrainLoop.Decoded.KeyUnavailable
+                SpoolRules.FailureKind.IoError -> SpoolDrainLoop.Decoded.IoError
+                SpoolRules.FailureKind.Unknown -> SpoolDrainLoop.Decoded.Unknown
+            }
+        }
+    }
 
     /**
      * 逐条确认删除，返回**逐项结果**。
@@ -920,48 +876,6 @@ object NotificationSpool {
         "invalid" to invalid,
         "failed" to failed,
     )
-
-    /** 隔离一条坏条目的结果。 */
-    private enum class QuarantineResult {
-        /** 已经移出 pending，原文件不在了。 */
-        Moved,
-
-        /** 坏目录里已有副本，但原文件删不掉——内容保住了，位置还没腾出来。 */
-        CopiedOriginalKept,
-
-        /** 连副本都没写成。原文件必须原样保留。 */
-        Failed,
-    }
-
-    /**
-     * 把一条读不出的条目移进 `bad/`，**保留密文**。
-     *
-     * 旧实现无论 `delete()` 成不成功都返回 true，于是「复制成功但删不掉」
-     * 会被当成已隔离：计数说搬走了，实际下一轮还会读到同一份，重复计数。
-     * 现在三态分开，只有原文件真的不在了才算 [QuarantineResult.Moved]。
-     */
-    private fun quarantine(context: Context, file: File): QuarantineResult {
-        return try {
-            val target = File(badDir(context), file.name)
-            if (file.renameTo(target)) {
-                return QuarantineResult.Moved
-            }
-            // 跨挂载点或目标已存在时 rename 会失败，退一步复制再删。
-            // 上一轮已经复制过（内容长度一致）就不再重复写一遍。
-            if (!target.isFile || target.length() != file.length()) {
-                file.copyTo(target, overwrite = true)
-            }
-            if (!target.isFile || target.length() != file.length()) {
-                QuarantineResult.Failed
-            } else if (file.delete()) {
-                QuarantineResult.Moved
-            } else {
-                QuarantineResult.CopiedOriginalKept
-            }
-        } catch (_: Exception) {
-            QuarantineResult.Failed
-        }
-    }
 
     /**
      * 给隔离目录设上限：超了就从最旧的开始删。
@@ -1087,6 +1001,7 @@ object NotificationSpool {
             noteError("legacy_migration_failed")
             val held = legacyPendingIds(context)
             noteLegacyHeld(held.size)
+            noteLegacyHalted(true)
             return MigrationOutcome(
                 pending = 1,
                 error = "legacy_migration_failed",
@@ -1102,6 +1017,7 @@ object NotificationSpool {
         }
         // 挡住几条也要落盘：界面要能说清"这些内容没被丢，只是这一轮不收取"。
         noteLegacyHeld(result.unproven.size)
+        noteLegacyHalted(result.halted)
         return MigrationOutcome(
             pending = result.pending,
             error = result.error,
@@ -1238,7 +1154,11 @@ object NotificationSpool {
             } catch (_: Exception) {
                 // **不能**返回一个空列表：那会让 Dart 侧把"读失败"显示成
                 // "没有新的系统通知"。项还在暂存里，如实报错。
-                emptyDrain(pending = 0, legacyPending = 0, error = "drain_failed")
+                DrainReport.earlyReturn(
+                    pending = 0,
+                    legacyPending = 0,
+                    error = "drain_failed",
+                )
             }
             mainHandler.post { callback(result) }
         }

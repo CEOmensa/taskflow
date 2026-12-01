@@ -116,6 +116,7 @@ void main() {
     int droppedInSession = 0,
     String? lastError,
     int legacyHeldBack = 0,
+    bool legacyHalted = false,
   }) {
     final FakeNotificationListenerGateway gateway =
         FakeNotificationListenerGateway();
@@ -128,6 +129,7 @@ void main() {
       droppedInSession: droppedInSession,
       lastError: lastError,
       legacyHeldBack: legacyHeldBack,
+      legacyHalted: legacyHalted,
     );
     gateway.sources = List<String>.of(sources);
     gateway.installed = installed;
@@ -168,6 +170,7 @@ void main() {
         connected: true,
         lastError: 'legacy_progress_unreadable',
         legacyHeldBack: 2,
+        legacyHalted: true,
       );
 
       await pumpSettings(tester, gateway);
@@ -178,6 +181,27 @@ void main() {
       expect(find.textContaining('暂不收取'), findsOneWidget);
       expect(find.textContaining('内容未丢失'), findsOneWidget);
       expect(find.textContaining('最近一次异常'), findsOneWidget);
+      // 停住的那几种不会自己恢复，不能写"等补记之后就会收取"。
+      expect(find.textContaining('等迁移把进度补记上'), findsNothing);
+    });
+
+    testWidgets('进度本身可信、只是没记上：措辞是"等补记之后才会收取"',
+        (WidgetTester tester) async {
+      final FakeNotificationListenerGateway gateway = gatewayWith(
+        granted: true,
+        connected: true,
+        lastError: 'legacy_progress_unwritable',
+        legacyHeldBack: 1,
+      );
+
+      await pumpSettings(tester, gateway);
+
+      expect(find.textContaining('等迁移把进度补记上之后才会收取'), findsOneWidget);
+      expect(
+        find.textContaining('因迁移进度无法验证完整性'),
+        findsNothing,
+        reason: '这一档进度是完整的，说"无法验证"与事实不符',
+      );
     });
 
     testWidgets('没有被挡的条目：不多写一句', (WidgetTester tester) async {

@@ -333,4 +333,109 @@ class LegacyProgressJournalTest {
         assertEquals(LegacyProgressJournal.State.Migrated, entries[ids[0]]?.state)
         assertEquals(LegacyProgressJournal.State.Quarantined, entries[ids[1]]?.state)
     }
+
+    // -------------------------------------- V2.18.6：完整性证据与"开始过"标记
+
+    @Test
+    fun `尾部三种损坏各自可辨，而且都不算可信证据`() {
+        // (1) 尾部缺失
+        seedThenMutate { text ->
+            text.lines().filterNot { it.startsWith(LegacyProgressJournal.FOOTER_PREFIX) }
+                .joinToString("\n")
+        }
+        var snapshot = journal(journalFile()).load()
+        assertTrue(snapshot is LegacyProgressJournal.Snapshot.Truncated)
+        assertEquals(
+            LegacyProgressJournal.Damage.FooterMissing,
+            (snapshot as LegacyProgressJournal.Snapshot.Truncated).reason,
+        )
+        assertFalse("格式能解析不等于内容可信", snapshot.trusted)
+
+        // (2) 尾部条数不符
+        journalFile().delete()
+        seedThenMutate { text -> text.replace("\t2\t", "\t3\t") }
+        snapshot = journal(journalFile()).load()
+        assertEquals(
+            LegacyProgressJournal.Damage.CountMismatch,
+            (snapshot as LegacyProgressJournal.Snapshot.Truncated).reason,
+        )
+        assertFalse(snapshot.trusted)
+
+        // (3) 校验和不符：记录区内容被改过
+        journalFile().delete()
+        seedThenMutate { text ->
+            val lines = text.trim().lines().toMutableList()
+            val parts = lines.last().split('\t')
+            lines[lines.lastIndex] = parts[0] + "\t" + parts[1] + "\tdeadbeef"
+            lines.joinToString("\n") + "\n"
+        }
+        snapshot = journal(journalFile()).load()
+        assertEquals(
+            LegacyProgressJournal.Damage.ChecksumMismatch,
+            (snapshot as LegacyProgressJournal.Snapshot.Truncated).reason,
+        )
+        assertFalse(
+            "校验和对不上时，记录里的 ID 可能已经被换掉，绝不能当证据",
+            snapshot.trusted,
+        )
+    }
+
+    @Test
+    fun `v1 与读不出的进度都不是可信证据`() {
+        val v1 = journalFile()
+        v1.writeText(
+            LegacyProgressJournal.HEADER_V1 + "\n" +
+                "mig_aaaa0001_00000\tmigrated\t1000\n",
+            Charsets.UTF_8,
+        )
+        val v1Snapshot = journal(v1).load()
+        assertTrue(v1Snapshot is LegacyProgressJournal.Snapshot.Unverified)
+        assertFalse("v1 结构上没有任何完整性证据", v1Snapshot.trusted)
+
+        v1.writeText("", Charsets.UTF_8)
+        val empty = journal(v1).load()
+        assertTrue(empty is LegacyProgressJournal.Snapshot.Unreadable)
+        assertFalse(empty.trusted)
+    }
+
+    @Test
+    fun `进度路径被目录占住时判为不可读，不当成没有进度`() {
+        val path = journalFile()
+        path.mkdirs()
+
+        val snapshot = journal(path).load()
+
+        assertTrue(
+            "路径上不是普通文件，就不能读成「还没开始搬」",
+            snapshot is LegacyProgressJournal.Snapshot.Unreadable,
+        )
+        assertFalse(snapshot.trusted)
+    }
+
+    @Test
+    fun `第一次成功写入后留下「开始过」标记，彻底清掉时一起消失`() {
+        val journal = journal()
+        assertFalse("还没写过进度时不该有标记", journal.migrationStarted())
+
+        assertTrue(journal.mark("mig_aaaa0001_00000", LegacyProgressJournal.State.Migrated))
+        assertTrue("写过进度就要留痕，否则进度丢了也看不出来", journal.migrationStarted())
+
+        assertTrue(journal.forget())
+        assertFalse(journal.isPresent())
+        assertFalse("整批结束，标记也要清掉", journal.migrationStarted())
+    }
+
+    @Test
+    fun `写进度失败时不留「开始过」标记`() {
+        // 用同名目录占住临时文件路径：写一定失败，也就没有"开始过"这回事。
+        val temp = File(folder.root, "${LegacyProgressJournal.FILE_NAME}.tmp")
+        temp.mkdirs()
+        File(temp, "keep").writeText("x", Charsets.UTF_8)
+
+        assertFalse(journal().mark("mig_aaaa0001_00000", LegacyProgressJournal.State.Migrated))
+        assertFalse(
+            "没写成功却留下标记，会让下次判断成「进度丢过」，白白停住",
+            journal().migrationStarted(),
+        )
+    }
 }

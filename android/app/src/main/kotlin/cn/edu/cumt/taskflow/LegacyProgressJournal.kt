@@ -29,46 +29,65 @@ import java.io.FileOutputStream
  *   进程在写入途中被杀不会留下半行；
  * - 文件尾记下**记录条数**与**记录区的 FNV-1a 校验和**。
  *
- * ## 为什么必须有尾部（V2.18.3 补）
+ * ## 只有「完整性被证明」的记录才能当证据（V2.18.6 收紧）
  *
- * V2.18.2 的进度文件没有尾部，于是「文件被截断」与「文件本来就是这么长」
- * 在读取时完全一样。危险的不是解析失败，而是**截断点正好落在一条完整记录
- * 的末尾**：读出来是一份语法完全合法、只是少了几行的进度，调用方会认为
- * 那几行从没搬过，于是再搬一遍——而这些行可能已经被确认删除，用户看到重复。
+ * V2.18.5 及以前把 `Truncated`（尾部缺失 / 条数不符 / 校验和不符）与 v1
+ * `Unverified` 里**能解析出来的 ID** 当成「这一行记过进度」的证据，理由是
+ * 「追加写 + 整份重写，读得出来就是写过」。这条推理只对「文件末尾被截掉」
+ * 成立，对「字节被改过」不成立：
  *
- * 有了尾部就能证明完整性：
+ * - 校验和不符意味着记录区**内容**与写出时不一致，ID 完全可能已经被换成
+ *   另一条同样合法的 `mig_` ID。此时「解析得出的 ID 集合」描述的不是当初
+ *   写下的那份进度，拿它放行等于用一个错误的事实去删数据。
+ * - 条数不符同理：尾部说 3 条、只读出 2 条，说明不了少的是一条还是两条，
+ *   也说明不了剩下的两条是不是原来那两条。
  *
- * | 读到的内容 | 结论 | 调用方该做什么 |
+ * 所以现在只认一种证据：[Snapshot.trusted] == true，也就是**尾部存在、
+ * 条数一致、校验和一致**。其余一切（v1、尾部缺失、条数不符、校验和不符、
+ * 空文件、认不出、读不出）都不放行，调用方保守挡住暂存里的旧迁移副本。
+ *
+ * ## 故障模型（说清楚它在防什么、不防什么）
+ *
+ * 尾部校验用的是 32 位 FNV-1a，**不是密码学摘要**。它能发现的是：
+ * 进程被杀 / 掉电造成的截断、写了一半的文件、单字节或少量字节的意外翻转、
+ * 以及「改了一处却没重算校验和」的手工编辑。它**不能**证明文件没被恶意
+ * 篡改，也不能排除碰撞（攻击者可以构造内容不同而校验和相同的记录区）。
+ * 本项目的威胁模型是「本机应用私有目录里的意外损坏与中断」，不是「攻破
+ * 应用沙箱的对手」；后者一旦成立，暂存密文与数据库本身也已经在威胁范围内，
+ * 不是这一层能兜住的。
+ *
+ * ## 与「首次迁移」的区分
+ *
+ * 进度文件不存在有两种含义：**还没开始搬**，或者**曾经有、后来丢了**。
+ * 只靠这个文件分不出来，所以另写一个不随进度重写的标记文件
+ * `legacy_progress.seen`：第一次成功写入进度时创建，整批迁移彻底完成
+ * （旧文件已删）时与进度一起删除。于是：
+ *
+ * | 进度 | 标记 | 结论 |
  * |---|---|---|
- * | 文件不存在 | 还没开始 | 正常迁移 |
- * | v2 头 + 记录 + 尾部对得上 | 完整，可信 | 正常迁移 |
- * | v2 头 + 记录，尾部缺失/对不上 | **被截断**，不可信 | 停止迁移，保留旧队列 |
- * | v1 头（V2.18.2 写的，无尾部） | 结构上无法证明完整 | 停止迁移，保留旧队列 |
- * | 空文件 / 只有头 / 头不认识 / 行解析不了 | 不可读 | 停止迁移，保留旧队列 |
+ * | 在 | 任意 | 按进度本身的完整性判断 |
+ * | 不在 | 在 | **进度曾存在后丢失** → 停止迁移 |
+ * | 不在 | 不在 | 首次迁移（仍要再看暂存/隔离目录有没有旧队列留下的东西） |
  *
- * 注意「空文件」不能当成「空进度」：一份真正空着的进度根本不会被写出来
- * （[mark] 至少会写一条记录），空文件只能说明文件被动过。
- *
- * ## v1 的安全兼容
- *
- * V2.18.2 写出的 v1 文件没有尾部，**结构上就无法证明完整**：[Snapshot.Unverified]
- * 会把读到的记录交出来，但「有没有少几行」无从判断。既然证明不了，就不能当成
- * 有效进度继续搬——那正是「截断点落在记录边界」时重复搬运的来源。
- *
- * 所以 v1 文件一律**停止迁移、保留旧队列**，界面如实提示"进度无法验证"。
- * 代价是那次未搬完的旧队列不会再自动搬（内容仍原样留在 `spool.bin` 里，
- * 没有删除、没有覆盖、也没有被当成已处理）。
- *
- * 影响范围是可控的：v1 只由 V2.18.2 那个**内部测试包**写出过，从未对外发布；
- * 从 V2.18.1 及更早版本升级上来的设备根本没有进度文件（文件不存在 =
- * 还没开始迁移 = 正常搬迁）。真正上过架的版本不会遇到这条路径。
- *
- * 换句话说：宁可让一份**无法证明**的进度停下并报告，也不把可能少了几行的
- * 进度当成完整的来用。
+ * 标记文件解决不了的那一种：进度与标记**同时**丢失、且暂存与隔离目录里
+ * 一条旧迁移产物都不剩。此时从文件层面与全新升级完全一样，无法区分。
+ * 这一点在交付文档里如实列出，没有当成已解决。
  *
  * 这个类**不依赖 Android**：真实的文件读写可以在 JVM 单测里直接跑。
  */
-class LegacyProgressJournal(private val file: File) {
+class LegacyProgressJournal(
+    private val file: File,
+    markerFile: File? = null,
+) {
+
+    /**
+     * 「迁移写过进度」的标记文件。
+     *
+     * 故意放在进度文件**之外**：进度被截断 / 清空 / 换掉时它还在，才能
+     * 把「曾经开始过」这条事实留下来。
+     */
+    private val marker: File = markerFile
+        ?: File(file.absoluteFile.parentFile ?: File("."), MARKER_FILE_NAME)
 
     /** 一条旧记录已经走到的状态。 */
     enum class State(val token: String) {
@@ -82,46 +101,98 @@ class LegacyProgressJournal(private val file: File) {
     /** 一条进度记录。 */
     data class Record(val state: State, val at: Long)
 
+    /**
+     * v2 文件被判为「不完整」的具体原因。
+     *
+     * 三种都不放行（见类注释），分开只是为了测试与排查能指名道姓：
+     * 「少了尾部」「尾部条数对不上」「记录内容和校验和对不上」是三件
+     * 不同的事，报告里混成一句「截断」会让人以为只有末尾被动过。
+     */
+    enum class Damage(val code: String) {
+        /** 有记录区但没有尾部：文件在尾部之前就结束了。 */
+        FooterMissing("footer_missing"),
+
+        /** 尾部条数与实际记录条数不一致。 */
+        CountMismatch("count_mismatch"),
+
+        /** 记录区校验和与尾部记的不一致：内容被改过 / 坏过。 */
+        ChecksumMismatch("checksum_mismatch"),
+    }
+
     /** 读取结果。调用方**必须**按类型分别处理，不能一律当成"有进度"。 */
     sealed class Snapshot {
-        /** 读到的记录（[Unreadable] 为空）。 */
+        /** 读到的记录（[Unreadable] 为空）。只用于如实统计，**不是证据**。 */
         abstract val entries: Map<String, Record>
 
-        /** 完整且可信。 */
-        class Ok(override val entries: Map<String, Record>) : Snapshot()
+        /**
+         * 这份进度能不能当「这一行搬过了」的证据。
+         *
+         * **只有 [Ok] 为 true**。其余一律 false：格式能解析不等于内容完整、
+         * 更不等于没有被改过。
+         */
+        abstract val trusted: Boolean
+
+        /** 完整且可信（尾部存在、条数一致、校验和一致）。 */
+        class Ok(override val entries: Map<String, Record>) : Snapshot() {
+            override val trusted: Boolean get() = true
+        }
 
         /**
-         * V2.18.2 的 v1 格式：记录可信，但**无法证明没有少行**。
+         * V2.18.2 的 v1 格式：记录能读，但**结构上没有任何完整性证据**。
          *
-         * 调用方必须把它当成「不可信」处理：停下、保留旧队列、如实上报。
+         * 调用方必须把它当成「不可信」处理：停下、保留旧队列、如实上报，
+         * 并且不能拿里面的 ID 放行暂存副本。
          */
-        class Unverified(override val entries: Map<String, Record>) : Snapshot()
+        class Unverified(override val entries: Map<String, Record>) : Snapshot() {
+            override val trusted: Boolean get() = false
+        }
 
         /**
-         * v2 文件但在尾部之前就结束了，或尾部与记录对不上：**确定被截断**。
+         * v2 文件但完整性对不上：尾部缺失 / 条数不符 / 校验和不符。
          *
-         * 记录本身可能是真的，但少的那几行无从得知，所以一律按不可信处理。
+         * [entries] 里是**解析得出来**的那部分，只用于如实统计（比如算出
+         * 旧文件还有几行），**绝不能**当作「这几行搬过了」。
          */
-        class Truncated(override val entries: Map<String, Record>) : Snapshot()
+        class Truncated(
+            override val entries: Map<String, Record>,
+            val reason: Damage,
+        ) : Snapshot() {
+            override val trusted: Boolean get() = false
+        }
 
         /** 文件存在但连"这是什么文件"都说不清。 */
         object Unreadable : Snapshot() {
             override val entries: Map<String, Record>
                 get() = emptyMap()
+
+            override val trusted: Boolean get() = false
         }
     }
 
-    fun isPresent(): Boolean = file.isFile
+    /** 进度文件这个路径上有没有东西（含「被目录占住」这种异常形态）。 */
+    fun isPresent(): Boolean = file.exists()
+
+    /**
+     * 迁移是否**写过**进度。
+     *
+     * 见类注释里的表格：进度文件不在、这个标记在，就说明进度丢过，
+     * 不能当成「首次迁移」继续搬。
+     */
+    fun migrationStarted(): Boolean = marker.isFile
 
     /**
      * 读全部进度。
      *
      * 文件不存在 = 还没开始迁移，返回 [Snapshot.Ok] 空表（不是错误）。
-     * 其余情况按类注释里的表格分类，**绝不把无法证明完整的文件当成完整**。
+     * 其余情况按类注释里的表格分类，**绝不把无法证明完整性的文件当成完整**。
      */
     fun load(): Snapshot {
-        if (!file.isFile) {
+        if (!file.exists()) {
             return Snapshot.Ok(emptyMap())
+        }
+        // 路径被目录 / 别的什么东西占住：连"这是不是一个文件"都说不清。
+        if (!file.isFile) {
+            return Snapshot.Unreadable
         }
         val text = try {
             file.readText(Charsets.UTF_8)
@@ -144,7 +215,7 @@ class LegacyProgressJournal(private val file: File) {
         }
     }
 
-    /** v1：只有头 + 记录，没有尾部，因此只能算"记录可信、完整性未知"。 */
+    /** v1：只有头 + 记录，没有尾部，因此没有任何完整性证据。 */
     private fun parseV1(lines: List<String>, headerIndex: Int): Snapshot {
         val entries = LinkedHashMap<String, Record>()
         for (index in headerIndex + 1 until lines.size) {
@@ -158,7 +229,7 @@ class LegacyProgressJournal(private val file: File) {
         return Snapshot.Unverified(entries)
     }
 
-    /** v2：头 + 记录 + 尾部；尾部缺失或对不上就是截断。 */
+    /** v2：头 + 记录 + 尾部；尾部缺失、条数不符、校验和不符都判为不完整。 */
     private fun parseV2(lines: List<String>, headerIndex: Int): Snapshot {
         val entries = LinkedHashMap<String, Record>()
         val body = StringBuilder()
@@ -187,12 +258,15 @@ class LegacyProgressJournal(private val file: File) {
             body.append(line).append('\n')
         }
 
-        val tail = footer ?: return Snapshot.Truncated(entries)
+        val tail = footer
+            ?: return Snapshot.Truncated(entries, Damage.FooterMissing)
         if (tail.first != entries.size) {
-            return Snapshot.Truncated(entries)
+            return Snapshot.Truncated(entries, Damage.CountMismatch)
         }
         if (tail.second != SpoolRules.fnv1a32(body.toString())) {
-            return Snapshot.Truncated(entries)
+            // **这一条最危险**：记录区被改过（或坏过），读出来的 ID 可能已经
+            // 不是当初写的那个。绝不能拿它放行暂存副本。
+            return Snapshot.Truncated(entries, Damage.ChecksumMismatch)
         }
         return Snapshot.Ok(entries)
     }
@@ -216,8 +290,10 @@ class LegacyProgressJournal(private val file: File) {
      * 下次重试就可能重复搬运。
      *
      * **只有 [Snapshot.Ok] 能写**。在无法证明完整的文件上再写一笔，等于把
-     * 「少了哪几行」彻底抹掉；[Snapshot.Unverified] / [Snapshot.Truncated] /
-     * [Snapshot.Unreadable] 一律拒绝，让调用方停下来而不是原地掩盖。
+     * 「少了哪几行 / 哪几个 ID 被动过」彻底抹掉：重写之后校验和又是"对"的，
+     * 一份被改过的进度就被洗成了"完整"。[Snapshot.Unverified] /
+     * [Snapshot.Truncated] / [Snapshot.Unreadable] 一律拒绝，让调用方停下来
+     * 而不是原地掩盖。
      */
     fun mark(entryId: String, state: State, at: Long = System.currentTimeMillis()): Boolean {
         // 只接受合法文件名：写进去一个带路径的"ID"，下次 load 会整份不可读。
@@ -234,15 +310,45 @@ class LegacyProgressJournal(private val file: File) {
         return write(entries)
     }
 
-    /** 旧文件已经删掉、所有行都有归宿：进度可以一起清掉。 */
+    /**
+     * 旧文件已经删掉、所有行都有归宿：进度与「开始过」标记一起清掉。
+     *
+     * 只在**确认整批完成**或**确认旧文件不存在**时调用。不要在进度损坏时
+     * 拿它当"修复"：那会把「曾经搬到哪」永久抹掉，见 [LegacySpoolMigrator]
+     * 关于恢复边界的说明。
+     */
     fun forget(): Boolean {
-        return try {
-            !file.exists() || file.delete()
-        } catch (_: Exception) {
-            false
-        }
+        val journalGone = deleteQuietly(file)
+        val markerGone = deleteQuietly(marker)
+        return journalGone && markerGone
     }
 
+    /**
+     * 用给定记录**整份重写**进度（不读旧文件）。
+     *
+     * 只给「文件证据已经能证明每一行去向」的重建路径用（见
+     * [LegacySpoolMigrator] 的恢复边界）：那种情况下旧记录既然不可信、也
+     * 就不再是证据，[mark] 会一直拒绝写入，只能整份换掉。
+     *
+     * **除此之外不要调用**：在一份"少了哪几行已经说不清"的进度上重写，
+     * 等于把线索一起抹掉，之后谁都查不出来。
+     */
+    fun rewrite(entries: Map<String, Record>): Boolean = write(entries)
+
+    private fun deleteQuietly(target: File): Boolean = try {
+        !target.exists() || target.delete()
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * 写一份新的进度（整份重写）。
+     *
+     * 成功之后补写「开始过」标记：**先**落进度再落标记，是因为标记只用来
+     * 判断「进度丢没丢过」，晚一步写最多让一次崩溃后的判断退回"首次迁移"
+     * 的旧行为，反过来（先标记后进度）会在首次迁移失败时留下一个永远对不上
+     * 的"开始过"，把正常升级挡在门外。
+     */
     private fun write(entries: Map<String, Record>): Boolean {
         val parent = file.parentFile ?: return false
         if (!parent.isDirectory && !parent.mkdirs()) {
@@ -271,10 +377,27 @@ class LegacyProgressJournal(private val file: File) {
                 // 尽量让「进度落盘」先于「旧文件删除」，掉电时不至于回退。
                 stream.fd.sync()
             }
-            renameOver(temp, file)
+            if (!renameOver(temp, file)) {
+                false
+            } else {
+                noteStarted()
+                true
+            }
         } catch (_: Exception) {
             temp.delete()
             false
+        }
+    }
+
+    /** 记下「迁移写过进度」。写不进去不影响本轮迁移本身，只是下次判断会退化。 */
+    private fun noteStarted() {
+        try {
+            if (!marker.isFile) {
+                marker.parentFile?.let { if (!it.isDirectory) it.mkdirs() }
+                marker.writeText(MARKER_VERSION, Charsets.UTF_8)
+            }
+        } catch (_: Exception) {
+            // 忽略：标记只是旁证，缺了它退回「按暂存/隔离目录判断」。
         }
     }
 
@@ -297,6 +420,16 @@ class LegacyProgressJournal(private val file: File) {
     companion object {
         /** 进度文件名（放在 spool 根目录，和 `spool.bin` 同级）。 */
         const val FILE_NAME = "legacy_progress.tsv"
+
+        /**
+         * 「迁移写过进度」标记的文件名。
+         *
+         * 与进度文件**分开存放**是刻意的：进度被截断、被清空、被换成别的
+         * 东西时，这个文件仍然在，才能把「曾经开始过」这条事实留下来。
+         */
+        const val MARKER_FILE_NAME = "legacy_progress.seen"
+
+        private const val MARKER_VERSION = "taskflow legacy spool progress started v1"
 
         const val HEADER_V2 = "# taskflow legacy spool progress v2"
 

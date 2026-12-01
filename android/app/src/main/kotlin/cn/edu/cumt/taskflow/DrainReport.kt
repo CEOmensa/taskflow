@@ -1,0 +1,65 @@
+package cn.edu.cumt.taskflow
+
+/**
+ * 收取报告的**组装**（纯逻辑：不碰 Context、不碰 Keystore、不碰文件）。
+ *
+ * ## 为什么单独拎出来
+ *
+ * 「提前返回时把已经发生的事实抹掉」是 V2.18.5 验收里点名的第三个问题：
+ * `emptyDrain` 把 `legacyHalted` 固定写成 false，`quarantineFailed` /
+ * `readFailed` / `unknownFailed` 固定写成 0。于是下面这条路径上，界面拿到
+ * 的是一份"什么都没发生"的报告：
+ *
+ * ```
+ * 迁移因进度不可信停住 → 暂存里若干旧副本被挡住 → 密钥检查失败
+ *   → 报告显示：没有停住、没有被挡、没有隔离
+ * ```
+ *
+ * 这类错误只在 `Context` + `Keystore` 齐全时才走得到，JVM 单测跑不了
+ * `NotificationSpool`。把组装逻辑挪到这个没有依赖的地方，就能用真实调用
+ * 逐项验证"哪些事实必须原样带出去"，而不是靠读代码或匹配源码字符串。
+ *
+ * 这里只做一件事：**把调用方给的数字原样放进去**。它不做推断、不补默认值、
+ * 不根据错误码编造计数——没有发生的事就该是 0，发生了的事不该被抹掉。
+ */
+object DrainReport {
+
+    /**
+     * 这一轮**没有可交给上层的内容**时（密钥不可用 / drain 抛异常）的报告。
+     *
+     * 每个字段都必须由调用方显式给出实际值：
+     *
+     * @param corrupt 本轮**已经搬进 `bad/`** 的条数（含迁移阶段隔离的）。
+     *        已经隔离就是既成事实，不能因为后面失败了就报 0。
+     * @param quarantineFailed 读到了、但没能移出暂存的坏条目数。
+     * @param readFailed 文件读不出来的条数（原文件还在）。
+     * @param unknownFailed 无法归类的异常条数（原文件还在）。
+     * @param legacyHalted 旧队列迁移是否**停住且不会自动恢复**。固定 false
+     *        会让界面把"已暂停"说成"下次会再试"。
+     * @param legacyHeldBack 已搬进新暂存、但本轮不交给上层的旧队列条数。
+     */
+    fun earlyReturn(
+        pending: Int,
+        legacyPending: Int,
+        error: String,
+        corrupt: Int = 0,
+        quarantineFailed: Int = 0,
+        readFailed: Int = 0,
+        unknownFailed: Int = 0,
+        legacyError: String? = null,
+        legacyHalted: Boolean = false,
+        legacyHeldBack: Int = 0,
+    ): Map<String, Any?> = mapOf(
+        "items" to emptyList<Map<String, Any?>>(),
+        "corrupt" to corrupt,
+        "quarantineFailed" to quarantineFailed,
+        "readFailed" to readFailed,
+        "unknownFailed" to unknownFailed,
+        "pending" to pending,
+        "legacyPending" to legacyPending,
+        "legacyError" to legacyError,
+        "legacyHalted" to legacyHalted,
+        "legacyHeldBack" to legacyHeldBack,
+        "error" to error,
+    )
+}

@@ -88,6 +88,8 @@ object NotificationBridge : MethodChannel.MethodCallHandler {
             "lastError" to NotificationSpool.lastError(),
             // 上一轮被挡下的旧迁移条目数（进度证明不了记过的那些）。
             "legacyHeldBack" to NotificationSpool.legacyHeldBack(),
+            // 迁移是否停住（不会自己恢复）。界面据此分档措辞。
+            "legacyHalted" to NotificationSpool.legacyHalted(),
             "acceptedTotal" to NotificationSpool.acceptedTotal(),
             "droppedTotal" to NotificationSpool.droppedTotal(),
             "droppedInSession" to NotificationSpool.droppedInSession().toLong(),

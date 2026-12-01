@@ -149,7 +149,7 @@ void main() {
     expect(report.legacyHalted, isFalse);
     expect(report.corrupt, 0);
     expect(report.summary, contains('还有 3 条没写进暂存'));
-    expect(report.summary, contains('稍后重试'));
+    expect(report.summary, contains('下一轮再试'));
     expect(report.summary, isNot('没有新的系统通知'));
   });
 
@@ -173,7 +173,7 @@ void main() {
     expect(report.summary, isNot('没有新的系统通知'));
   });
 
-  test('进度可补记时被挡：说"补记后会收取"', () async {
+  test('进度可补记时被挡：写条件，不写"一定会收取"', () async {
     final NotificationIngest ingest = await boot();
     gateway.legacyPending = 1;
     gateway.legacyError = 'legacy_progress_unwritable';
@@ -183,7 +183,7 @@ void main() {
 
     expect(report.legacyHalted, isFalse);
     expect(report.summary, contains('另有 1 条已搬进新队列'));
-    expect(report.summary, contains('补记后会收取'));
+    expect(report.summary, contains('等迁移把进度补记上之后才会收取'));
   });
 
   test('没有被挡的条目时不画蛇添足', () async {
@@ -288,7 +288,7 @@ void main() {
     final NotificationIngestReport report = await ingest.pull();
 
     expect(report.summary, contains('暂存已满'));
-    expect(report.summary, contains('腾出空间后会自动继续'));
+    expect(report.summary, contains('腾出空间后的下一轮会接着搬'));
     expect(report.summary, isNot('没有新的系统通知'));
   });
 
@@ -326,68 +326,112 @@ void main() {
     expect(report.summary, contains('旧版本暂存还有 4 条没搬完'));
   });
 
+  // ------------------------------------------- V2.18.6：新增的停住原因
+
+  test('进度文件丢失：说清"核对不了"，不承诺不会重复', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.legacyPending = 3;
+    gateway.legacyError = 'legacy_progress_lost';
+    gateway.legacyHalted = true;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.legacyHalted, isTrue);
+    expect(report.summary, contains('迁移进度文件已不存在'));
+    expect(report.summary, contains('无法核对哪几条已经收过'));
+    expect(
+      report.summary,
+      isNot(contains('不会重复')),
+      reason: '进度丢了就说不清哪几条已经入库，不能替它保证',
+    );
+    expect(report.summary, isNot(contains('下次会再试')));
+  });
+
+  test('旧文件是否还在判断不了：报"读取异常"，不报条数', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.legacyError = 'legacy_presence_unknown';
+    gateway.legacyHalted = true;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.summary, contains('无法确认旧版本暂存文件是否还在'));
+    expect(
+      report.summary,
+      isNot(contains('还有 0 条')),
+      reason: '这种情况数不出条数，不能编一个 0 条出来',
+    );
+  });
+
+  test('进度不可信：不承诺"不会重复"，也不承诺内容可读', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.legacyPending = 3;
+    gateway.legacyError = 'legacy_progress_truncated';
+    gateway.legacyHalted = true;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.summary, contains('未被删除、也未被改写'));
+    for (final String promise in <String>['不会重复', '一定会', '内容可读', '自动恢复']) {
+      expect(
+        report.summary,
+        isNot(contains(promise)),
+        reason: '进度不可信时这句话证明不了：$promise',
+      );
+    }
+  });
+
   // ---------------------------------------------------------------------------
-  // 原生侧的聚合：这条只能在源码层面钉住（drainEntries 要 Context 与
-  // Keystore，JVM 单测跑不了；设备上的实际表现见交付文档的设备验证）。
+  // 原生侧的接线（结构断言）
   //
-  // 它挡住的是 V2.18.2 验收里发现的那个具体缺陷：迁移中已经隔离的条目
-  // 没有进当轮报告，只有旧队列坏条目时界面显示"没有新的系统通知"。
+  // 这一组只剩"接线"：`drainEntries` 要把迁移阶段的数字塞进报告。**行为**
+  // 部分（提前返回会不会抹掉已发生的计数、被挡的条目会不会被读）已经在
+  // JVM 单测里用真实文件跑过了，见 SpoolDrainLoopTest / DrainReportTest /
+  // LegacySpoolMigratorTest。V2.18.5 时这里是一大段源码字符串断言，那种写法
+  // 只能证明"某个字符串还在文件里"，证明不了行为——所以按验收意见改成
+  // "行为放 JVM，接线留在这里"。
   // ---------------------------------------------------------------------------
-  group('原生 drain 的聚合（源码断言）', () {
+  group('原生 drain 的接线（结构断言）', () {
     final String spool = File(
       'android/app/src/main/kotlin/cn/edu/cumt/taskflow/NotificationSpool.kt',
     ).readAsStringSync();
 
-    test('迁移中隔离的条数要加进当轮 corrupt', () {
+    test('迁移阶段的隔离数要进当轮 corrupt（正常返回与提前返回两条路）', () {
       expect(
-        spool.contains('"corrupt" to (migratedQuarantined + corrupt)'),
+        spool.contains('"corrupt" to (migratedQuarantined + report.corrupt)'),
         isTrue,
         reason: '只报读取阶段的 corrupt，等于把迁移里隔离掉的那几条藏起来',
       );
-    });
-
-    test('提前返回的分支也要带上已经隔离的条数', () {
-      expect(spool.contains('corrupt = migratedQuarantined'), isTrue);
       expect(
-        spool.contains('"corrupt" to corrupt'),
+        spool.contains('corrupt = migratedQuarantined + report.corrupt'),
         isTrue,
-        reason: 'emptyDrain 必须能带上迁移阶段的隔离数',
+        reason: '提前返回时同样要带上迁移阶段已经隔离的条数',
       );
     });
 
-    test('迁移结果要带回隔离条数与"已停住"标记', () {
-      expect(spool.contains('val quarantined: Int = 0'), isTrue);
-      expect(spool.contains('val halted: Boolean = false'), isTrue);
+    test('提前返回必须带上"已停住"与被挡条数', () {
       expect(
-        spool.contains('if (migration.fatal)'),
+        spool.contains('legacyHalted = migration.halted'),
+        isTrue,
+        reason: '固定写 false 会把"已暂停"说成"下次会再试"',
+      );
+      expect(
+        spool.contains('legacyHeldBack = migration.unproven.size'),
+        isTrue,
+        reason: '被挡的条数要如实报给用户，否则这批内容看起来凭空消失了',
+      );
+    });
+
+    test('提前返回要用同一个报告出口，不能各写一套', () {
+      final int early = RegExp(r'DrainReport\.earlyReturn\(').allMatches(spool).length;
+      expect(
+        early,
+        3,
+        reason: '三处：密钥预检、读取中密钥失效、drain 整体抛异常',
+      );
+      expect(
+        spool.contains('legacyFatal'),
         isFalse,
         reason: '进度不可信不该连新通知都收不了',
-      );
-    });
-
-    test('证明不了记过进度的迁移条目不能交给上层确认删除', () {
-      expect(
-        spool.contains('if (migration.unproven.contains(fileId))'),
-        isTrue,
-        reason: '这类条目一旦被确认删除，下一轮进度恢复后会再搬一遍',
-      );
-      expect(
-        spool.contains('continue'),
-        isTrue,
-        reason: '只是跳过这一条，同一批里别的新通知要继续处理',
-      );
-      final String migrator = File(
-        'android/app/src/main/kotlin/cn/edu/cumt/taskflow/LegacySpoolMigrator.kt',
-      ).readAsStringSync();
-      expect(
-        migrator.contains('val unproven: Set<String> = emptySet()'),
-        isTrue,
-        reason: '迁移要把"挡住了哪些"明确交出来，而不是让调用方猜',
-      );
-      expect(
-        migrator.contains('deleteEntryOverride?.invoke(target) ?: target.delete()'),
-        isTrue,
-        reason: '撤销暂存副本不能假定删除一定成功',
       );
     });
 
@@ -397,11 +441,9 @@ void main() {
       ).readAsStringSync();
       // 其余提前返回一律走 result(...)，由它扫一遍现状填 unproven。
       // 直接 `return Result(` 只允许两处：
-      //   1) 旧文件根本不在 —— 没有一行能再搬，不存在重复；
+      //   1) 旧文件确认不在 —— 没有一行能再搬，不存在重复；
       //   2) 全部搬完且旧文件已删、进度刚被清掉。
-      final int direct = RegExp(r'return Result\(')
-          .allMatches(migrator)
-          .length;
+      final int direct = RegExp(r'return Result\(').allMatches(migrator).length;
       expect(
         direct,
         2,
@@ -410,7 +452,7 @@ void main() {
       expect(
         migrator.contains('unproven = withheldEntries()'),
         isTrue,
-        reason: '统一出口：每次早退都按"暂存有文件、进度没记录"重算',
+        reason: '统一出口：每次早退都按"暂存有文件、进度没可信记录"重算',
       );
       expect(
         migrator.contains('SpoolRules.isLegacyEntryId(it)'),
@@ -429,11 +471,6 @@ void main() {
         spool.contains('unproven = held,'),
         isTrue,
         reason: '保守集合要真的交出去，不能算完就扔',
-      );
-      expect(
-        spool.contains('"legacyHeldBack" to migration.unproven.size'),
-        isTrue,
-        reason: '被挡的条数要如实报给用户，否则这批内容看起来凭空消失了',
       );
     });
   });

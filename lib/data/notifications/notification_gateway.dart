@@ -61,6 +61,7 @@ class NotificationAuthorization {
     this.lastDisconnectedAt,
     this.lastError,
     this.legacyHeldBack = 0,
+    this.legacyHalted = false,
     this.acceptedTotal = 0,
     this.droppedTotal = 0,
     this.droppedInSession = 0,
@@ -76,6 +77,7 @@ class NotificationAuthorization {
         lastDisconnectedAt = null,
         lastError = null,
         legacyHeldBack = 0,
+        legacyHalted = false,
         acceptedTotal = 0,
         droppedTotal = 0,
         droppedInSession = 0,
@@ -97,6 +99,11 @@ class NotificationAuthorization {
   ///
   /// 只报"挡住了几条"，不含任何内容。
   final int legacyHeldBack;
+
+  /// 迁移是否**停住且不会自己恢复**（进度不可信 / 丢失 / 旧文件状态说不清）。
+  ///
+  /// 界面按它分档：停住时不能说"补记进度后就会收取"，那是保证不了的承诺。
+  final bool legacyHalted;
 
   /// 累计接收条数（跨进程重启）。
   final int acceptedTotal;
@@ -137,6 +144,7 @@ class NotificationAuthorization {
       lastDisconnectedAt: _epoch(raw['lastDisconnectedAt']),
       lastError: _textOrNull(raw['lastError']),
       legacyHeldBack: _intOf(raw['legacyHeldBack']),
+      legacyHalted: raw['legacyHalted'] == true,
       acceptedTotal: _intOf(raw['acceptedTotal']),
       droppedTotal: _intOf(raw['droppedTotal']),
       droppedInSession: _intOf(raw['droppedInSession']),
@@ -226,8 +234,9 @@ class NotificationDrainResult {
   /// 但它**不保证下次一定能继续**——[legacyHalted] 为 true 时就不会。
   final String? legacyError;
 
-  /// 迁移**停住了**：进度记录无法证明完整（被截断 / 无校验的旧格式 / 读不出），
-  /// 这一轮一行都没搬，而且**不会自动恢复**。
+  /// 迁移**停住了**：进度无法证明完整（被截断 / 无校验的旧格式 / 读不出）、
+  /// 进度文件丢失、或旧文件是否还在判断不了。这一轮一行都没搬，
+  /// 而且**不会自动恢复**。
   ///
   /// 与「这一轮没搬完」必须分开：那种情况下次会接着搬，这种不会。
   /// 界面不能对用户承诺"下次会再试"。

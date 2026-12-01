@@ -1,7 +1,7 @@
 name: taskflow
 description: "TaskFlow Offline 1.0 - 项目五补充：通知可靠性与多条消息对应（逐条发送人、更新不丢、确认式暂存）；V2.18.1 补修通知链路可靠性"
 publish_to: 'none'
-version: 2.18.5+47
+version: 2.18.6+48
 
 environment:
   sdk: '>=3.13.0 <4.0.0'

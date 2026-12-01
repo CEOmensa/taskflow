@@ -32,6 +32,41 @@ import java.io.File
  * 写入暂存时遵守与正常收取**同一套容量限制**（条数 + 总字节，含本次密文），
  * 满了就停在原地：旧内容一条不丢，等上层把暂存条目写库并确认删除、
  * 腾出空间之后，下一轮接着搬。
+ *
+ * ## 证据分级（V2.18.6）
+ *
+ * 「这一行搬过了」只认两种证据，而且**都必须是真的能证明**：
+ *
+ * | 证据 | 能证明什么 | 不能证明什么 |
+ * |---|---|---|
+ * | 进度记录（且 [LegacyProgressJournal.Snapshot.trusted]） | 这一行确实走过「写暂存」这一步 | 暂存副本现在还在不在 |
+ * | 暂存里那个目标文件存在 | 这一行至少写过暂存 | 是否已经被写库、被确认删除 |
+ *
+ * 进度**不可信**时（校验和不符 / 条数不符 / 尾部缺失 / 无校验的 v1 / 读不出），
+ * 一条证据都不成立：此时暂存里凡是 `mig_` 前缀的条目都**不能**交给上层确认
+ * 删除，见 [Result.unproven]。这不是保守过度——暂存副本一旦被确认删除，
+ * 而旧文件里还留着同一行，下一轮就会再搬一遍。
+ *
+ * ## 恢复边界（哪些情况可以自己继续，哪些必须停下）
+ *
+ * | 现状 | 能否自动继续 | 理由 |
+ * |---|---|---|
+ * | 进度完整且可信 | 能 | 每一行搬没搬都有记录 |
+ * | 旧文件**确认**不存在 | 能（放行遗留副本） | 没有一行能再搬一遍 |
+ * | 全部行有归宿 + 旧文件已删 | 能（放行遗留副本） | 同上 |
+ * | 进度不可信 / 丢失，但**每一行都还留着**暂存副本或隔离原文 | 能：按文件重建进度 | 有副本 ⟺ 没走过确认删除，见 [rebuildProgressFromFiles] |
+ * | 进度不可信 / 丢失，且**至少一行没有任何文件证据** | **不能** | 那一行可能已经写库并确认删除，再搬就是重复 |
+ * | 旧文件是否存在说不清 | **不能** | 连"有没有旧数据"都不知道 |
+ * | 旧文件读不出来 | **不能** | 读不到不等于没有，保留重试 |
+ *
+ * 不能继续时**不删任何东西**：`spool.bin` 原样保留、暂存里的 `mig_` 副本
+ * 原样保留、进度文件原样保留（坏的那份也留着，删掉等于把线索一起删了）。
+ * 自动"清空进度再重搬一遍"不是恢复：重搬会让已经入库的行再出现一次；
+ * 静默跳过则是把用户的旧消息直接丢掉。两条都比停下来更糟。
+ *
+ * 唯一会重写坏进度的情形是上表第 4 行：**每一行都还留着文件**，重写出来
+ * 的记录与文件一一对应，既没有"补一条假的"也没有"漏一条真的"，重写之后
+ * 立刻就能收尾（所有行都有归宿 → 删旧文件 → 清进度）。
  */
 class LegacySpoolMigrator(
     private val legacyFile: File,
@@ -105,13 +140,17 @@ class LegacySpoolMigrator(
      * @param quarantined 本轮**新**隔离的行数（调用方拿去累加损坏计数）。
      *        已经隔离过的行下一轮直接跳过，所以这个数不会被重复累加。
      * @param error 没走完的原因；null = 这次干净结束
-     * @param halted 进度不可信，**这一轮一条都没搬**：调用方必须停止搬迁这张
-     *        旧表，并且不能把「这一轮搬过的行」当成已确认。
+     * @param halted 进度不可信 / 进度丢失 / 旧文件状态说不清：**这一轮一条都没搬**，
+     *        调用方必须停止搬迁这张旧表，并且不能把「这一轮搬过的行」当成已确认。
+     *        这个状态**不会自己恢复**，界面不能对它承诺"下次会再试"。
      * @param unproven 暂存里**确实有文件、但我们证明不了它记过进度**的条目
      *        （`entryId` 集合）。这些条目**绝对不能**交给上层写库并确认删除：
      *        删掉之后进度里没有它、旧文件里还有它，下一轮就会再搬一遍，用户
      *        看到重复消息。调用方应把它们留在暂存里跳过，等下一次迁移把进度
      *        补记成功；补记成功后它们自然从这个集合里消失。
+     *
+     *        判定按**现状**扫，不按"这一轮碰过谁"：提前返回时还没扫到的行
+     *        同样可能有一条无法证明的副本，漏掉它一样是重复消息。
      */
     class Result(
         val pending: Int,
@@ -122,52 +161,65 @@ class LegacySpoolMigrator(
     )
 
     fun run(): Result {
-        if (!legacyFile.isFile) {
-            // 没有旧文件，进度也没有意义：清掉，避免留一份悬空记录。
-            if (journal.isPresent()) {
+        when (legacyPresence()) {
+            LegacyPresence.Absent -> {
+                // 旧文件确认不在 = 旧队列里**没有任何一行**还能再搬一遍，暂存里
+                // 剩下的 `mig_` 条目已经没有重复风险。这里必须显式给空集合：
+                // 进度也被一起清了，"按记录证明"会把这些条目判成"证明不了"，
+                // 一挡就是永久——它们既不会再有进度可补，也不会再被搬第二遍。
+                //
+                // `forget()` 连「开始过」标记一起清：这一批迁移彻底结束了，
+                // 下次再出现这组文件只可能是全新的旧队列。
                 journal.forget()
+                return Result(0)
             }
-            // 旧文件不在 = 旧队列里**没有任何一行**还能再搬一遍，暂存里剩下的
-            // `mig_` 条目已经没有重复风险。这里必须显式给空集合：进度文件刚被
-            // 清掉，"按记录证明"会把这些条目判成"证明不了"，一挡就是永久——
-            // 它们既不会再有进度可补，也不会再被搬第二遍。
-            return Result(0)
+
+            LegacyPresence.Unknown -> {
+                // 既不是"文件在"，也不是"确认不在"（路径被目录占住、父目录
+                // 列不出来……）。把这种情况当成"不存在"就等于在不知道有没有
+                // 旧数据的情况下清掉进度，那一步不可逆。停在这里，原样保留。
+                return result(
+                    pending = 0,
+                    error = "legacy_presence_unknown",
+                    halted = true,
+                )
+            }
+
+            LegacyPresence.Present -> Unit
         }
 
         val lines: List<String> = try {
             readLegacyOverride?.invoke() ?: legacyFile.readLines(Charsets.UTF_8)
         } catch (_: Exception) {
-            // 读不了旧文件本身：一行都不动，报错让下一轮再试。
+            // 读不了旧文件本身：一行都不动，报错让下一轮再试。**不能**因为
+            // "读不出来"就当成"没有旧文件"，那是把可能存在的旧数据连同进度
+            // 一起扔掉。
             return result(pending = 1, error = "legacy_read_failed")
         }
 
-        val recorded = when (val snapshot = journal.load()) {
-            is LegacyProgressJournal.Snapshot.Ok -> LinkedHashMap(snapshot.entries)
-
-            // v1（V2.18.2 写的，没有尾部）与「v2 被截断」都**无法证明完整**。
-            // 截断点可能正好落在一条完整记录的末尾：读出来语法完全合法，
-            // 只是少了几行——而那几行可能已经写库并被确认删除。把这种文件
-            // 当成有效进度，就会重搬一遍，用户看到重复消息。
-            //
-            // 所以一行都不动，也不删旧文件：内容原样留在 spool.bin 里。
-            is LegacyProgressJournal.Snapshot.Unverified -> return result(
-                pending = lines.count { it.isNotBlank() },
-                error = "legacy_progress_unverified",
-                halted = true,
-            )
-
-            is LegacyProgressJournal.Snapshot.Truncated -> return result(
-                pending = lines.count { it.isNotBlank() },
-                error = "legacy_progress_truncated",
-                halted = true,
-            )
-
-            LegacyProgressJournal.Snapshot.Unreadable -> return result(
-                pending = lines.count { it.isNotBlank() },
-                error = "legacy_progress_unreadable",
-                halted = true,
-            )
-        }
+        val snapshot = journal.load()
+        val recorded: LinkedHashMap<String, LegacyProgressJournal.Record> =
+            if (snapshot is LegacyProgressJournal.Snapshot.Ok && progressUsable(snapshot)) {
+                LinkedHashMap(snapshot.entries)
+            } else {
+                // 进度不可用（丢失 / 不完整）。先问一句：能不能**证明**按文件
+                // 重建是安全的？能就重建，不能就停。
+                val rebuilt = rebuildProgressFromFiles(lines)
+                    ?: return result(
+                        pending = lines.count { it.isNotBlank() },
+                        error = haltCode(snapshot),
+                        halted = true,
+                    )
+                if (!journal.rewrite(rebuilt)) {
+                    // 连重建都写不进去（目录只读、盘满）：不能假装记下了进度。
+                    return result(
+                        pending = lines.count { it.isNotBlank() },
+                        error = "legacy_progress_unwritable",
+                        halted = true,
+                    )
+                }
+                rebuilt
+            }
 
         // 暂存当前占用：迁移写进去的条目要和正常收取共用同一份预算。
         var entryCount = 0
@@ -379,7 +431,7 @@ class LegacySpoolMigrator(
      * 提前返回时的统一出口。
      *
      * `unproven` **不按"这一轮碰过谁"来算**，而是每次重新扫一遍现状：
-     * 暂存里有 `mig_` 条目、进度里却没有它的记录，就是"证明不了"。
+     * 暂存里有 `mig_` 条目、进度里却没有**可信地**记过它，就是"证明不了"。
      *
      * 这么做而不是在每条路径上分别拼集合，是因为提前返回的位置太多，而且
      * 有一个共同的坑：**还没扫到的行**。例如第 1 行搬好后第 2 行读不出来，
@@ -404,18 +456,22 @@ class LegacySpoolMigrator(
      *
      * ## 判据
      *
-     * 暂存里有 `mig_` 条目 + 进度里没有它的记录 = 证明不了。两者缺一都不成立：
+     * 暂存里有 `mig_` 条目 + 进度**没有可信地**记过它 = 证明不了。两者缺一都不成立：
      *
-     * - 有记录 → 记过就是记过，哪怕文件还在（正常待收取的条目就是这样）；
+     * - 进度可信地记过 → 记过就是记过，哪怕文件还在（正常待收取的条目就是这样）；
      * - 没有条目 → 已经写库并确认删除，没什么可挡的。
      *
-     * ## 为什么记录能当证据
+     * ## 为什么只认 `trusted` 的进度
      *
-     * 进度是**追加写 + 整份重写**的：能被读出来的记录，就是当初真的写下去的
-     * 那条。截断只会丢掉末尾几行，不会无中生有。所以 [Snapshot.Unverified]
-     * 与 [Snapshot.Truncated] 里读到的记录仍然可信，只有 [Snapshot.Unreadable]
-     * （连一行都读不出来）才等于「什么都不知道」，此时保守地把全部 `mig_`
-     * 条目都算进来。
+     * V2.18.5 及以前把「能解析出 ID」当成「这一行记过进度」，理由是进度是
+     * 追加写 + 整份重写，读得出来就是写过。这条推理只对**末尾被截掉**成立。
+     * 校验和不符意味着记录区内容与写出时不一致，ID 完全可能已经被换成另一条
+     * 同样合法的 `mig_` ID；此时"解析得出的 ID 集合"描述的不是当初写下的事实。
+     * 拿它放行，等于用一个错的事实去确认删除。
+     *
+     * 所以这里只信 [LegacyProgressJournal.Snapshot.Ok]（尾部在、条数一致、
+     * 校验和一致）。其余一律当"证明不了"：全部 `mig_` 条目留在暂存里，等进度
+     * 真的恢复或人工核对之后再谈。
      *
      * ## 为什么只挑 `mig_`
      *
@@ -431,11 +487,133 @@ class LegacySpoolMigrator(
         }
         val proven: Set<String> = when (val snapshot = journal.load()) {
             is LegacyProgressJournal.Snapshot.Ok -> snapshot.entries.keys
-            is LegacyProgressJournal.Snapshot.Unverified -> snapshot.entries.keys
-            is LegacyProgressJournal.Snapshot.Truncated -> snapshot.entries.keys
-            LegacyProgressJournal.Snapshot.Unreadable -> emptySet()
+            else -> emptySet()
         }
         return legacyIds.filterNotTo(LinkedHashSet()) { it in proven }
+    }
+
+    /**
+     * 旧文件在这个磁盘状态下到底在不在。
+     *
+     * 特意不写成 `if (!legacyFile.isFile)`：`isFile` 在"文件不存在"和"读不到 /
+     * 被目录占住"时都返回 false。把后者当成"不存在"会顺手清掉进度、放行所有
+     * 暂存副本——而在读不到的那一刻，旧数据完全可能还好好的躺在那儿。
+     */
+    enum class LegacyPresence {
+        /** 确认不存在：父目录列得出来，里面没有这个文件。 */
+        Absent,
+
+        /** 确认是个普通文件。 */
+        Present,
+
+        /** 说不清：路径被别的东西占住、父目录列不出来。 */
+        Unknown,
+    }
+
+    private fun legacyPresence(): LegacyPresence {
+        if (legacyFile.exists()) {
+            return if (legacyFile.isFile) LegacyPresence.Present else LegacyPresence.Unknown
+        }
+        val parent = legacyFile.absoluteFile.parentFile ?: return LegacyPresence.Unknown
+        val siblings = try {
+            parent.list()
+        } catch (_: Exception) {
+            null
+        } ?: return LegacyPresence.Unknown
+        return if (siblings.contains(legacyFile.name)) {
+            LegacyPresence.Present
+        } else {
+            LegacyPresence.Absent
+        }
+    }
+
+    /**
+     * 这一批迁移**是不是曾经写过进度**。
+     *
+     * 进度文件不在时用来区分「首次迁移」与「进度丢过」。只看「开始过」标记：
+     * 它是在**第一次成功写入进度之后**才落盘的（见 [LegacyProgressJournal.mark]）。
+     *
+     * ## 为什么不用"暂存里有 `mig_` 条目"当旁证
+     *
+     * 那条旁证会误判：**写完暂存、还没记进度就被杀**，留下的正是"有 `mig_`
+     * 副本、没有进度、没有标记"。那是首次迁移被打断，不是进度丢失；按它判成
+     * "丢过"就等于把一次正常升级永久停住（而且没有副本可用来重建）。
+     *
+     * 反过来，只有标记能证明"进度确实写成过、后来又不见了"。代价是：V2.18.5
+     * 及以前写出的进度如果被**手工删掉**，本版本没有标记可依，会当成首次迁移
+     * ——交付文档里如实列了这一条，没有当成已解决。
+     */
+    private fun migrationEverStarted(): Boolean = journal.migrationStarted()
+
+    /**
+     * 这份 `Ok` 进度能不能直接用。
+     *
+     * 只有一种 `Ok` 不能用：**空表 + 文件不在 + 旁证表明迁移开始过**。
+     * 那就是"进度丢过"，空表描述的不是事实。
+     */
+    private fun progressUsable(snapshot: LegacyProgressJournal.Snapshot.Ok): Boolean {
+        if (snapshot.entries.isNotEmpty()) {
+            return true
+        }
+        return !(!journal.isPresent() && migrationEverStarted())
+    }
+
+    /** 进度不可用时该报哪个原因码。 */
+    private fun haltCode(snapshot: LegacyProgressJournal.Snapshot): String = when (snapshot) {
+        // 走到这里说明 `Ok` 但"空表 + 丢过进度"。
+        is LegacyProgressJournal.Snapshot.Ok -> "legacy_progress_lost"
+        is LegacyProgressJournal.Snapshot.Unverified -> "legacy_progress_unverified"
+        is LegacyProgressJournal.Snapshot.Truncated -> "legacy_progress_truncated"
+        LegacyProgressJournal.Snapshot.Unreadable -> "legacy_progress_unreadable"
+    }
+
+    /**
+     * 能不能**只凭文件证据**把进度重建出来。
+     *
+     * ## 判据
+     *
+     * 旧文件的**每一行**都还留着至少一样东西：暂存副本（`.nentry`）或隔离
+     * 原文（`.legacy`）。任一行为空，就返回 null（不能重建）。
+     *
+     * ## 为什么这就能证明安全
+     *
+     * 一条旧记录被搬走、写库、**确认删除**之后，它的暂存副本就没了，而且
+     * 没有任何代码会给同一个 entryId 再造一份。所以「这一行还有副本」等价于
+     * 「它没走过确认删除」——也就没有"库里已经有一条、重搬会变成两条"的风险。
+     *
+     * 反过来，只要有**一行**两手空空，就说不清它是"从来没搬过"还是"搬完、
+     * 写库、删掉了"：前者该搬，后者再搬就是重复。这时候只能停下。这也正是
+     * 验收里点出的那条路径（多行旧队列、其中一行已确认删除、随后进度损坏）。
+     *
+     * 行身份是「文件名 + 行号 + 行内容哈希」，和迁移写入时算的是同一个，
+     * 所以重建出来的记录与原来的记录指向同一批条目，不会把 A 的证据算到 B 上。
+     */
+    private fun rebuildProgressFromFiles(
+        lines: List<String>,
+    ): LinkedHashMap<String, LegacyProgressJournal.Record>? {
+        val rebuilt = LinkedHashMap<String, LegacyProgressJournal.Record>()
+        for ((index, line) in lines.withIndex()) {
+            if (line.isBlank()) {
+                continue
+            }
+            val entryId = SpoolRules.legacyEntryId(
+                legacyFile.name,
+                index,
+                SpoolRules.fnv1a32(line),
+            )
+            val state = when {
+                File(pendingDir, "$entryId${SpoolRules.ENTRY_SUFFIX}").isFile ->
+                    LegacyProgressJournal.State.Migrated
+
+                File(badDir, "$entryId$LEGACY_QUARANTINE_SUFFIX").isFile ->
+                    LegacyProgressJournal.State.Quarantined
+
+                // 这一行没有任何文件证据：可能已经写库并确认删除。停。
+                else -> return null
+            }
+            rebuilt[entryId] = LegacyProgressJournal.Record(state, System.currentTimeMillis())
+        }
+        return rebuilt
     }
 
     /** 暂存里现有的条目（只看 `.nentry`，临时文件不算容量）。 */
@@ -453,7 +631,7 @@ class LegacySpoolMigrator(
     ): SpoolRules.LegacyState = SpoolRules.legacyStateFor(
         recorded = recorded[entryId]?.state?.toLegacyState(),
         pendingExists = File(pendingDir, "$entryId${SpoolRules.ENTRY_SUFFIX}").isFile,
-        quarantinedExists = File(badDir, "$entryId.legacy").isFile,
+        quarantinedExists = File(badDir, "$entryId$LEGACY_QUARANTINE_SUFFIX").isFile,
     )
 
     /** 还没确认搬完的行数（用于如实上报）。 */
@@ -494,7 +672,7 @@ class LegacySpoolMigrator(
             if (!badDir.isDirectory && !badDir.mkdirs()) {
                 return QuarantineResult.Failed
             }
-            val target = File(badDir, "$entryId.legacy")
+            val target = File(badDir, "$entryId$LEGACY_QUARANTINE_SUFFIX")
             if (target.isFile) {
                 return QuarantineResult.Moved
             }
@@ -563,4 +741,9 @@ class LegacySpoolMigrator(
             SpoolRules.LegacyState.Quarantined -> LegacyProgressJournal.State.Quarantined
             SpoolRules.LegacyState.Pending -> null
         }
+
+    companion object {
+        /** 隔离文件后缀：`bad/<entryId>.legacy`，保留旧队列那一行的原样密文。 */
+        const val LEGACY_QUARANTINE_SUFFIX = ".legacy"
+    }
 }
