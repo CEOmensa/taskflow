@@ -12,8 +12,8 @@ class AppConfig {
   static const String appTagline = '把今天安排明白';
   /// 与 `pubspec.yaml` 的 `version:` 必须保持一致，否则「关于」页显示的版本
   /// 会和实际安装包对不上（有测试守住，见 `test/version_consistency_test.dart`）。
-  static const String version = '2.18.2';
-  static const int buildNumber = 44;
+  static const String version = '2.18.3';
+  static const int buildNumber = 45;
 
   /// Android 唯一包名（后续版本不得随意更改，否则会被系统视为不同应用）
   static const String applicationId = 'cn.edu.cumt.taskflow';

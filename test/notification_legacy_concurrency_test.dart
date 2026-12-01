@@ -109,7 +109,14 @@ void main() {
       await insertLegacyMessage(id: 'notif-legacy-1', body: body);
 
       gateway.queue = <CapturedNotification>[
-        capturedNotification(key: 'k-legacy', text: body),
+        // 时间必须与旧记录一致：V2.18.3 起，「同 key + 同正文」也要落在
+        // 双侧 10 分钟窗口内才认回（key 会被应用复用，隔一小时的同句话
+        // 更可能是一次新通知）。这里造的是"同一条通知被重读"。
+        capturedNotification(
+          key: 'k-legacy',
+          text: body,
+          postedAt: DateTime(2026, 11, 29, 11, 0),
+        ),
       ];
       final NotificationIngestReport report = await ingest.pull();
 

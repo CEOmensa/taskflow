@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:taskflow/data/notifications/captured_notification.dart';
 import 'package:taskflow/data/notifications/notification_ingest.dart';
@@ -136,16 +138,63 @@ void main() {
     expect(report.summary, contains('无法解析'));
   });
 
-  test('旧队列没搬完：报剩余条数，不混进"没有新通知"', () async {
+  test('旧队列没搬完（可恢复）：报剩余条数，并说明会再试', () async {
     final NotificationIngest ingest = await boot();
     gateway.legacyPending = 3;
-    gateway.legacyError = 'legacy_delete_failed';
+    gateway.legacyError = 'write_failed';
 
     final NotificationIngestReport report = await ingest.pull();
 
     expect(report.legacyPending, 3);
+    expect(report.legacyHalted, isFalse);
     expect(report.corrupt, 0);
-    expect(report.summary, contains('还有 3 条没搬完'));
+    expect(report.summary, contains('还有 3 条没写进暂存'));
+    expect(report.summary, contains('稍后重试'));
+    expect(report.summary, isNot('没有新的系统通知'));
+  });
+
+  test('旧队列迁移已停住：说"暂停搬迁"，不许诺"下次会再试"', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.legacyPending = 3;
+    gateway.legacyError = 'legacy_progress_truncated';
+    gateway.legacyHalted = true;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.legacyHalted, isTrue);
+    expect(report.legacyPending, 3);
+    expect(report.summary, contains('无法验证完整性'));
+    expect(report.summary, contains('已暂停搬迁'));
+    expect(
+      report.summary,
+      isNot(contains('下次会再试')),
+      reason: '这句话是保证不了的承诺：它不会自动恢复',
+    );
+    expect(report.summary, isNot('没有新的系统通知'));
+  });
+
+  test('暂存已满：说明会自动继续，不算"没有新通知"', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.legacyPending = 2;
+    gateway.legacyError = 'spool_full';
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.summary, contains('暂存已满'));
+    expect(report.summary, contains('腾出空间后会自动继续'));
+    expect(report.summary, isNot('没有新的系统通知'));
+  });
+
+  test('只有旧队列里的坏条目：这一轮也要报"无法读取"', () async {
+    final NotificationIngest ingest = await boot();
+    // 迁移里隔离了一条，暂存里没有可处理的内容。
+    gateway.corrupt = 1;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.corrupt, 1);
+    expect(report.total, 1);
+    expect(report.summary, contains('无法读取'));
     expect(report.summary, isNot('没有新的系统通知'));
   });
 
@@ -168,5 +217,45 @@ void main() {
     expect(report.total, 2 + 1 + 2 + 1 + 1 + 1);
     // legacyPending 不进 total（不是"这一批"的条数），但必须单独显示。
     expect(report.summary, contains('旧版本暂存还有 4 条没搬完'));
+  });
+
+  // ---------------------------------------------------------------------------
+  // 原生侧的聚合：这条只能在源码层面钉住（drainEntries 要 Context 与
+  // Keystore，JVM 单测跑不了；设备上的实际表现见交付文档的设备验证）。
+  //
+  // 它挡住的是 V2.18.2 验收里发现的那个具体缺陷：迁移中已经隔离的条目
+  // 没有进当轮报告，只有旧队列坏条目时界面显示"没有新的系统通知"。
+  // ---------------------------------------------------------------------------
+  group('原生 drain 的聚合（源码断言）', () {
+    final String spool = File(
+      'android/app/src/main/kotlin/cn/edu/cumt/taskflow/NotificationSpool.kt',
+    ).readAsStringSync();
+
+    test('迁移中隔离的条数要加进当轮 corrupt', () {
+      expect(
+        spool.contains('"corrupt" to (migratedQuarantined + corrupt)'),
+        isTrue,
+        reason: '只报读取阶段的 corrupt，等于把迁移里隔离掉的那几条藏起来',
+      );
+    });
+
+    test('提前返回的分支也要带上已经隔离的条数', () {
+      expect(spool.contains('corrupt = migratedQuarantined'), isTrue);
+      expect(
+        spool.contains('"corrupt" to corrupt'),
+        isTrue,
+        reason: 'emptyDrain 必须能带上迁移阶段的隔离数',
+      );
+    });
+
+    test('迁移结果要带回隔离条数与"已停住"标记', () {
+      expect(spool.contains('val quarantined: Int = 0'), isTrue);
+      expect(spool.contains('val halted: Boolean = false'), isTrue);
+      expect(
+        spool.contains('if (migration.fatal)'),
+        isFalse,
+        reason: '进度不可信不该连新通知都收不了',
+      );
+    });
   });
 }

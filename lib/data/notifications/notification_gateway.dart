@@ -170,6 +170,7 @@ class NotificationDrainResult {
     this.unknownFailed = 0,
     this.legacyPending = 0,
     this.legacyError,
+    this.legacyHalted = false,
     this.pending = 0,
     this.errorMessage,
   });
@@ -205,14 +206,22 @@ class NotificationDrainResult {
 
   /// 旧版本单文件队列里**还没搬完**的条数。
   ///
-  /// 迁移中途遇到密钥不可用 / 写盘失败时会停在原地并保留旧文件，
+  /// 迁移中途遇到密钥不可用 / 写盘失败 / 暂存已满时会停在原地并保留旧文件，
   /// 这些内容还在，只是这一轮没搬进来。不能让用户以为它们丢了。
   final int legacyPending;
 
-  /// 迁移没走完的原因（`legacy_delete_failed` / `write_failed` / …）。
+  /// 迁移没走完/没开始的原因（`legacy_delete_failed` / `write_failed` / …）。
   ///
-  /// 非空不等于内容丢了：旧文件与进度都留着，下一轮会重试。
+  /// 非空不等于内容丢了：旧文件留着，内容都在里面。
+  /// 但它**不保证下次一定能继续**——[legacyHalted] 为 true 时就不会。
   final String? legacyError;
+
+  /// 迁移**停住了**：进度记录无法证明完整（被截断 / 无校验的旧格式 / 读不出），
+  /// 这一轮一行都没搬，而且**不会自动恢复**。
+  ///
+  /// 与「这一轮没搬完」必须分开：那种情况下次会接着搬，这种不会。
+  /// 界面不能对用户承诺"下次会再试"。
+  final bool legacyHalted;
 
   /// 原生暂存里还剩下的条目数（含本批与坏项之外的）。
   final int pending;
@@ -515,6 +524,7 @@ class PlatformNotificationListenerGateway
           invalidEntryIds: batch.invalidEntryIds,
           legacyPending: _intOf(raw['legacyPending']),
           legacyError: _textOrNull(raw['legacyError']),
+          legacyHalted: raw['legacyHalted'] == true,
           pending: _intOf(raw['pending']),
         );
       }

@@ -670,20 +670,11 @@ object NotificationSpool {
 
         // 迁移要在读取之前完成；它自己会因为读不了而放弃并保留旧文件。
         val migration = migrateLegacySpool(context)
-        if (migration.fatal) {
-            // **进度本身坏掉时必须整批停下**。
-            //
-            // 这一批里可能已经有「刚写进暂存、还没记进度」的行；如果照常
-            // 返回给 Dart，Dart 会把它们写库并确认删除，而"搬过没有"没留下
-            // 任何记录——下次重试就会把同一行再搬一遍，用户看到重复消息。
-            // 宁可这一轮不收取，也不能让进度和事实脱节。
-            return emptyDrain(
-                pending = entries(context).size,
-                legacyPending = migration.pending,
-                error = migration.error ?: "drain_failed",
-            )
-        }
         cleanupTempFiles(context)
+        // 迁移这一轮的隔离结果也要算进**这一轮**的报告：只搬旧队列里的坏
+        // 条目时，用户以前只能看到"没有新的系统通知"，而实际上有一条内容
+        // 已经确认读不出来。它不加进下面的读取循环，所以不会重复计数。
+        var migratedQuarantined = migration.quarantined
 
         val initial = entries(context)
         if (initial.isNotEmpty()) {
@@ -699,6 +690,8 @@ object NotificationSpool {
                     pending = initial.size,
                     legacyPending = migration.pending,
                     error = "keystore_unavailable",
+                    corrupt = migratedQuarantined,
+                    legacyError = migration.error,
                 )
             }
         }
@@ -755,6 +748,8 @@ object NotificationSpool {
                             pending = entries(context).size,
                             legacyPending = migration.pending,
                             error = "keystore_unavailable",
+                            corrupt = migratedQuarantined + corrupt,
+                            legacyError = migration.error,
                         )
                     }
 
@@ -801,15 +796,20 @@ object NotificationSpool {
 
         return mapOf(
             "items" to items,
-            "corrupt" to corrupt,
+            // 迁移中本轮隔离的 + 读取暂存时隔离的：两处都计入当轮，
+            // 迁移那部分只在本轮新隔离时才算，不会跨轮重复。
+            "corrupt" to (migratedQuarantined + corrupt),
             "quarantineFailed" to quarantineFailed,
             "readFailed" to readFailed,
             "unknownFailed" to unknownFailed,
             "pending" to entries(context).size,
             "legacyPending" to migration.pending,
-            // 迁移没完成但不是致命的（写盘失败、隔离失败、旧文件删不掉）：
+            // 迁移没完成但不是致命的（写盘失败、隔离失败、旧文件删不掉、暂存满）：
             // 内容都留在原地，如实告诉上层，别让它以为"已经搬完了"。
             "legacyError" to migration.error,
+            // 进度不可信（被截断 / 无校验的旧格式 / 读不出）：这一轮一行都没搬。
+            // 与"迁移没搬完"分开报，界面才能说清"停下来了"而不是"下次会再试"。
+            "legacyHalted" to migration.halted,
         )
     }
 
@@ -817,14 +817,20 @@ object NotificationSpool {
         pending: Int,
         legacyPending: Int,
         error: String,
+        corrupt: Int = 0,
+        legacyError: String? = null,
     ): Map<String, Any?> = mapOf(
         "items" to emptyList<Map<String, Any?>>(),
-        "corrupt" to 0,
+        // 这一轮在迁移里已经隔离的条目不能因为后面读取失败就"消失"：
+        // 它们确实被搬进了 bad/，报告里必须照样算上。
+        "corrupt" to corrupt,
         "quarantineFailed" to 0,
         "readFailed" to 0,
         "unknownFailed" to 0,
         "pending" to pending,
         "legacyPending" to legacyPending,
+        "legacyError" to legacyError,
+        "legacyHalted" to false,
         "error" to error,
     )
 
@@ -956,13 +962,21 @@ object NotificationSpool {
     /**
      * 迁移结果。
      *
-     * [fatal] 表示「进度不可信」：调用方必须整批停下，不能继续返回条目让
-     * Dart 去确认删除，否则会出现「已经 ack 掉、却不知道搬过没有」的行。
+     * [halted] 表示「进度不可信，这一轮一条都没搬」：调用方必须停止搬迁这张
+     * 旧表、保留旧文件，并如实上报。
+     *
+     * **但它不等于「停止收取」**：暂存里原有的条目与进度无关，它们的正文
+     * 早就在磁盘上了，照样可以交给 Dart 写库并确认删除。旧实现把两者混为
+     * 一谈——进度一旦不可读，连新通知都收不了，用户会以为通知功能坏了。
+     *
+     * [quarantined] 是本轮**新**隔离的条数：只统计这一轮真正搬进 `bad/` 的行，
+     * 已经隔离过的行下一轮直接跳过，所以不会重复计数。
      */
     private class MigrationOutcome(
         val pending: Int,
         val error: String? = null,
-        val fatal: Boolean = false,
+        val halted: Boolean = false,
+        val quarantined: Int = 0,
     )
 
     /**
@@ -1033,7 +1047,7 @@ object NotificationSpool {
             return MigrationOutcome(
                 pending = 1,
                 error = "legacy_migration_failed",
-                fatal = true,
+                halted = true,
             )
         }
         if (result.quarantined > 0) {
@@ -1042,7 +1056,12 @@ object NotificationSpool {
         if (result.error != null) {
             noteError(result.error)
         }
-        return MigrationOutcome(result.pending, result.error, result.fatal)
+        return MigrationOutcome(
+            pending = result.pending,
+            error = result.error,
+            halted = result.halted,
+            quarantined = result.quarantined,
+        )
     }
 
     private fun jsonToMap(json: JSONObject): Map<String, Any?> {

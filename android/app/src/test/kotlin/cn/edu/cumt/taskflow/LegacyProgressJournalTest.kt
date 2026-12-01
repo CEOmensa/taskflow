@@ -25,6 +25,21 @@ class LegacyProgressJournalTest {
     private fun journal(file: File = File(folder.root, LegacyProgressJournal.FILE_NAME)) =
         LegacyProgressJournal(file)
 
+    private fun journalFile(): File =
+        File(folder.root, LegacyProgressJournal.FILE_NAME)
+
+    /// 让 [LegacyProgressJournal] 先写出一份合法进度，再把尾部删掉 / 改坏。
+    private fun seedThenMutate(mutate: (String) -> String) {
+        val file = journalFile()
+        assertTrue(
+            journal(file).mark("mig_aaaa0001_00000", LegacyProgressJournal.State.Migrated, 1000L),
+        )
+        assertTrue(
+            journal(file).mark("mig_aaaa0001_00001", LegacyProgressJournal.State.Quarantined, 2000L),
+        )
+        file.writeText(mutate(file.readText(Charsets.UTF_8)), Charsets.UTF_8)
+    }
+
     @Test
     fun `还没有进度文件时返回空表，不是错误`() {
         val snapshot = journal().load()
@@ -166,6 +181,140 @@ class LegacyProgressJournalTest {
             SpoolRules.LegacyAction.Write,
             SpoolRules.legacyAction(states[2], decoded = true),
         )
+    }
+
+
+    // ------------------------------------------------------ 完整性（V2.18.3）
+
+    @Test
+    fun `写出的进度自带尾部，能证明自己完整`() {
+        val file = journalFile()
+        assertTrue(journal(file).mark("mig_aaaa0001_00000", LegacyProgressJournal.State.Migrated, 1000L))
+
+        val text = file.readText(Charsets.UTF_8)
+        assertTrue("头部必须是 v2", text.startsWith(LegacyProgressJournal.HEADER_V2))
+        val lastLine = text.trim().lines().last()
+        assertTrue("最后一行必须是尾部：$lastLine", lastLine.startsWith(LegacyProgressJournal.FOOTER_PREFIX))
+        assertTrue("尾部要带条数与校验和", lastLine.split('\t').size == 3)
+
+        val snapshot = journal(file).load()
+        assertTrue("自己写的文件必须能过校验", snapshot is LegacyProgressJournal.Snapshot.Ok)
+        assertEquals(1, (snapshot as LegacyProgressJournal.Snapshot.Ok).entries.size)
+    }
+
+    @Test
+    fun `空文件不能被当成空进度`() {
+        val file = journalFile()
+        file.writeText("", Charsets.UTF_8)
+
+        assertTrue(
+            "空文件只能说明文件被动过，不能读成「一行都没搬」",
+            journal(file).load() is LegacyProgressJournal.Snapshot.Unreadable,
+        )
+    }
+
+    @Test
+    fun `只有文件头、没有记录也没有尾部：不算有效进度`() {
+        val file = journalFile()
+        file.writeText("${LegacyProgressJournal.HEADER_V2}\n", Charsets.UTF_8)
+
+        assertTrue(
+            journal(file).load() is LegacyProgressJournal.Snapshot.Truncated,
+        )
+    }
+
+    @Test
+    fun `在完整记录边界截断：判为截断，记录本身仍可读`() {
+        // 截掉尾部之后，剩下的是一份**语法完全合法**的进度——只是少了几行。
+        // 这正是旧实现会当成"有效进度"的那种文件。
+        seedThenMutate { text ->
+            text.lines().filterNot { it.startsWith(LegacyProgressJournal.FOOTER_PREFIX) }
+                .joinToString("\n")
+        }
+
+        val snapshot = journal(journalFile()).load()
+
+        assertTrue(
+            "尾部没了就是证明不了完整，不能当成有效进度",
+            snapshot is LegacyProgressJournal.Snapshot.Truncated,
+        )
+        assertEquals(
+            "记录本身还能读出来（用于如实统计）",
+            2,
+            (snapshot as LegacyProgressJournal.Snapshot.Truncated).entries.size,
+        )
+    }
+
+    @Test
+    fun `尾部条数对不上也算截断`() {
+        seedThenMutate { text -> text.replace("\t2\t", "\t3\t") }
+
+        assertTrue(
+            journal(journalFile()).load() is LegacyProgressJournal.Snapshot.Truncated,
+        )
+    }
+
+    @Test
+    fun `尾部校验和对不上也算截断`() {
+        seedThenMutate { text ->
+            val lines = text.trim().lines().toMutableList()
+            val parts = lines.last().split('\t')
+            lines[lines.lastIndex] = parts[0] + "\t" + parts[1] + "\tdeadbeef"
+            lines.joinToString("\n") + "\n"
+        }
+
+        assertTrue(
+            journal(journalFile()).load() is LegacyProgressJournal.Snapshot.Truncated,
+        )
+    }
+
+    @Test
+    fun `尾部之后还有内容：整份不可读`() {
+        seedThenMutate { text -> text.trimEnd('\n') + "\nmig_aaaa0001_00002\tmigrated\t3000\n" }
+
+        assertTrue(
+            journal(journalFile()).load() is LegacyProgressJournal.Snapshot.Unreadable,
+        )
+    }
+
+    @Test
+    fun `v1 旧格式进度文件没有尾部，判为无法验证`() {
+        val file = journalFile()
+        file.writeText(
+            LegacyProgressJournal.HEADER_V1 + "\n" +
+                "mig_aaaa0001_00000\tmigrated\t1000\n",
+            Charsets.UTF_8,
+        )
+
+        val snapshot = journal(file).load()
+
+        assertTrue(
+            "v1 结构上就没有尾部，不能当成有效进度",
+            snapshot is LegacyProgressJournal.Snapshot.Unverified,
+        )
+        assertEquals(
+            1,
+            (snapshot as LegacyProgressJournal.Snapshot.Unverified).entries.size,
+        )
+        assertFalse(
+            "在无法证明完整的文件上再写一笔，等于抹掉少了哪几行",
+            journal(file).mark("mig_aaaa0001_00009", LegacyProgressJournal.State.Migrated),
+        )
+    }
+
+    @Test
+    fun `截断的进度拒绝写入，原文件不被覆盖`() {
+        seedThenMutate { text ->
+            text.lines().filterNot { it.startsWith(LegacyProgressJournal.FOOTER_PREFIX) }
+                .joinToString("\n")
+        }
+        val before = journalFile().readText(Charsets.UTF_8)
+
+        assertFalse(
+            journal(journalFile())
+                .mark("mig_aaaa0001_00009", LegacyProgressJournal.State.Migrated),
+        )
+        assertEquals("原文件必须一个字不动", before, journalFile().readText(Charsets.UTF_8))
     }
 
     @Test

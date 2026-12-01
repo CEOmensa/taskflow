@@ -44,8 +44,12 @@ import 'notification_title.dart';
 /// 十分钟：足够覆盖"应用连发两次同一句话"（微信重复推送、重连补发），
 /// 又短到不会把「同一个人下午又说了一遍」吞掉。
 ///
-/// **只在 key 缺失时启用**：key 存在时那个才是通知的身份。
+/// **双侧**生效：key 缺失时按内容指纹判重，key 存在时认回旧消息也要落在
+/// 这个窗口里。只判一侧会让系统时间被改动过的记录永远匹配或永远匹配不上。
 const Duration kDuplicateContentWindow = Duration(minutes: 10);
+
+/// `copyWith` 里"这个参数没传"的哨兵：可空字段要能显式清空。
+const Object _unset = Object();
 
 /// 这条通知**确定**读不懂。
 ///
@@ -89,6 +93,8 @@ class NotificationIngestReport {
     this.readFailed = 0,
     this.unknownFailed = 0,
     this.legacyPending = 0,
+    this.legacyError,
+    this.legacyHalted = false,
     this.retryPending = 0,
     this.ackError,
     this.error,
@@ -149,9 +155,24 @@ class NotificationIngestReport {
 
   /// 旧版本单文件队列里还没搬完的条数。
   ///
-  /// 迁移遇到密钥不可用 / 写盘失败会停在原地保留旧文件：内容还在，
-  /// 只是这一轮没进来。这一档必须显式报出来。
+  /// 迁移遇到密钥不可用 / 写盘失败 / 暂存已满会停在原地保留旧文件：
+  /// 内容还在，只是这一轮没进来。这一档必须显式报出来。
   final int legacyPending;
+
+  /// 旧队列迁移没走完的原因码；null = 这一轮走得干净。
+  ///
+  /// 只写固定短语，**不含任何通知内容**。非空时 [legacyPending] 说明还有
+  /// 多少条压在旧文件里。
+  final String? legacyError;
+
+  /// 旧队列迁移**停住了、而且不会自动恢复**。
+  ///
+  /// 只在「进度记录无法证明完整」（被截断 / 无校验的旧格式 / 读不出）时
+  /// 为 true。这时一行都没搬，内容原样留在旧文件里。
+  ///
+  /// 必须与「这一轮没搬完」分开说：后者下次接着搬，前者不会。
+  /// 界面不能对它承诺"下次会再试"——那是一句保证不了的恢复承诺。
+  final bool legacyHalted;
 
   /// 「这轮没拿到确认结果」的条数：**确认状态未知或待核对**。
   ///
@@ -198,7 +219,7 @@ class NotificationIngestReport {
     if (error != null) {
       return error!;
     }
-    if (total == 0 && ackError == null && legacyPending == 0) {
+    if (total == 0 && ackError == null && legacyPending == 0 && legacyError == null) {
       return '没有新的系统通知';
     }
     final List<String> parts = <String>[];
@@ -232,8 +253,9 @@ class NotificationIngestReport {
     if (unknownFailed > 0) {
       parts.add('$unknownFailed 条处理时出现异常，已保留，稍后重试');
     }
-    if (legacyPending > 0) {
-      parts.add('旧版本暂存还有 $legacyPending 条没搬完，下次会再试');
+    final String? legacyHint = _legacyHint();
+    if (legacyHint != null) {
+      parts.add(legacyHint);
     }
     if (failed > 0) {
       parts.add('$failed 条保存失败，已留在暂存里等下次重试');
@@ -250,12 +272,53 @@ class NotificationIngestReport {
     return parts.join(' · ');
   }
 
+  /// 旧队列迁移这一档该怎么跟用户说。
+  ///
+  /// ## 为什么必须分开写
+  ///
+  /// 原来只有一句「还有 N 条没搬完，下次会再试」。但迁移停住的原因里，
+  /// 有的是**下次真的会再试**（密钥暂时不可用、暂存满了、写盘失败），
+  /// 有的**永远不会自己恢复**（进度记录被截断 / 无校验的旧格式 / 读不出）。
+  /// 对后者说"下次会再试"就是一句保证不了的承诺，用户会一直等。
+  ///
+  /// 所以按原因码分别措辞，并且都只陈述事实：
+  /// 内容还在旧文件里、没有删、没有覆盖。
+  String? _legacyHint() {
+    final int n = legacyPending;
+    switch (legacyError) {
+      case null:
+        return n > 0 ? '旧版本暂存还有 $n 条没搬完，下次会再试' : null;
+      case 'legacy_progress_truncated':
+      case 'legacy_progress_unverified':
+      case 'legacy_progress_unreadable':
+        // 这三种都是"进度证明不了完整"，一行都没搬，而且不会自动恢复。
+        return '旧版本暂存的迁移进度无法验证完整性，已暂停搬迁；'
+            '旧内容（$n 条）仍原样保留在原文件里，不会重复也不会丢失';
+      case 'spool_full':
+        return '暂存已满，旧版本还有 $n 条没搬完；腾出空间后会自动继续';
+      case 'legacy_delete_failed':
+        return '旧版本队列已全部搬完，但旧文件删除失败；内容不受影响，下次只重试删除';
+      case 'legacy_quarantine_failed':
+        return '旧版本暂存有 $n 条既搬不出也隔离不了，已原样保留，稍后重试';
+      case 'keystore_unavailable':
+        return '系统密钥暂时不可用，旧版本暂存还有 $n 条没搬完，稍后重试';
+      case 'legacy_retry_later':
+        return '旧版本暂存有 $n 条这次读不出来，已保留，稍后重试';
+      case 'write_failed':
+        return '旧版本暂存还有 $n 条没写进暂存，已保留，稍后重试';
+      default:
+        return '旧版本暂存迁移未完成（$legacyError），还有 $n 条待处理';
+    }
+  }
+
   NotificationIngestReport copyWith({
     int? corrupt,
     int? stuck,
     int? readFailed,
     int? unknownFailed,
     int? legacyPending,
+    Object? legacyError = _unset,
+    bool? legacyHalted,
     int? unparsable,
     int? retryPending,
     String? ackError,
@@ -273,6 +336,9 @@ class NotificationIngestReport {
       readFailed: readFailed ?? this.readFailed,
       unknownFailed: unknownFailed ?? this.unknownFailed,
       legacyPending: legacyPending ?? this.legacyPending,
+      legacyError:
+          identical(legacyError, _unset) ? this.legacyError : legacyError as String?,
+      legacyHalted: legacyHalted ?? this.legacyHalted,
       retryPending: retryPending ?? this.retryPending,
       ackError: ackError ?? this.ackError,
       error: error,
@@ -943,6 +1009,8 @@ class NotificationIngest {
         readFailed: drained.readFailed,
         unknownFailed: drained.unknownFailed,
         legacyPending: drained.legacyPending,
+        legacyError: drained.legacyError,
+        legacyHalted: drained.legacyHalted,
         unparsable: drained.invalid,
       );
     }
@@ -954,6 +1022,8 @@ class NotificationIngest {
       readFailed: drained.readFailed,
       unknownFailed: drained.unknownFailed,
       legacyPending: drained.legacyPending,
+      legacyError: drained.legacyError,
+      legacyHalted: drained.legacyHalted,
       invalid: drained.invalid,
       extraAckable: drained.invalidEntryIds,
     );
@@ -1008,6 +1078,8 @@ class NotificationIngest {
     int readFailed = 0,
     int unknownFailed = 0,
     int legacyPending = 0,
+    String? legacyError,
+    bool legacyHalted = false,
     int invalid = 0,
     List<String> extraAckable = const <String>[],
   }) async {
@@ -1017,6 +1089,8 @@ class NotificationIngest {
       readFailed: readFailed,
       unknownFailed: unknownFailed,
       legacyPending: legacyPending,
+      legacyError: legacyError,
+      legacyHalted: legacyHalted,
       unparsable: outcome.report.unparsable + invalid,
     );
     final List<String> ackable = <String>[
@@ -1297,7 +1371,10 @@ class NotificationIngest {
   /// 0. **来源应用先过一遍**（V2.18.2 补）：正文相同、时间相近都不足以
   ///    证明是同一条——微信和 QQ 完全可以在同一分钟弹出同样一句话。来源
   ///    不同或无法证明来源，一律不认回。
-  /// 1. V2.18 首版及以后：`notification_key` 已落库，直接比 key。
+  /// 1. V2.18 首版及以后：`notification_key` 已落库，比 key。**并且必须落在
+  ///    双侧 [kDuplicateContentWindow] 之内**（V2.18.3 补）：key 会被应用复用，
+  ///    「同 key + 同正文」隔几小时再出现，很可能是一次真正的新通知；不卡时间
+  ///    就会把它当成旧消息吞掉，用户根本看不到。
   /// 2. V2.17 及更早：那一版**没有** `notification_key` 列（v7 才加），
   ///    只能退一步比「接收时间 + 群名 + 发送人」。这三样都是系统当时给的
   ///    事实，且与正文一起逐字相等时，才认为确实是同一条通知；
@@ -1325,7 +1402,11 @@ class NotificationIngest {
       }
       final bool sameKey = key != null &&
           key.isNotEmpty &&
-          item.notificationKey == key;
+          item.notificationKey == key &&
+          // 同 key 也要卡时间窗。key 是应用自己定的，会被复用：
+          // 「同 key + 同正文」隔很久再出现时，把它当成旧消息就等于
+          // 把一条真正的新通知吞掉——用户看不到，也不会知道。
+          _storedWithinWindow(item, captured);
       final bool legacyShape = item.notificationKey.isEmpty &&
           item.receivedAt == captured.postedAt &&
           item.origin?.groupName == draft.origin.groupName &&
@@ -1335,6 +1416,20 @@ class NotificationIngest {
       }
     }
     return null;
+  }
+
+  /// 库里那条消息的时间与这次通知的时间差是否在窗口内（**双侧**）。
+  ///
+  /// 用绝对值：系统时间被用户往前调过时，旧记录可能比这次还"晚"，
+  /// 只判 `posted - stored <= 窗口` 会让这种记录永远匹配不上、或者永远匹配得上，
+  /// 两种都不对。超出窗口就当作两条不同的事件；没有时间的旧记录也**不算**
+  /// 落在窗口内——那是"不知道"，不能当成"就是它"。
+  static bool _storedWithinWindow(Arrangement item, CapturedNotification captured) {
+    final DateTime? storedAt = item.receivedAt;
+    if (storedAt == null) {
+      return false;
+    }
+    return storedAt.difference(captured.postedAt).abs() <= kDuplicateContentWindow;
   }
 
   /// 旧消息与新通知是不是**同一个来源应用**。

@@ -43,6 +43,8 @@ class LegacySpoolMigratorTest {
     private fun migrator(
         codec: LegacySpoolMigrator.Codec = FakeCodec(),
         maxLineBytes: Int = SpoolRules.MAX_LINE_BYTES,
+        maxEntries: Int = SpoolRules.MAX_ENTRIES,
+        maxSpoolBytes: Long = SpoolRules.MAX_SPOOL_BYTES,
         deleteOverride: (() -> Boolean)? = null,
     ): LegacySpoolMigrator = LegacySpoolMigrator(
         legacyFile = legacyFile,
@@ -51,8 +53,24 @@ class LegacySpoolMigratorTest {
         journal = journal,
         codec = codec,
         maxLineBytes = maxLineBytes,
+        maxEntries = maxEntries,
+        maxSpoolBytes = maxSpoolBytes,
         deleteLegacyOverride = deleteOverride,
     )
+
+    /// 把进度文件的尾部删掉：模拟「在完整记录边界被截断」。
+    private fun truncateJournalFooter() {
+        val file = File(root, LegacyProgressJournal.FILE_NAME)
+        val kept = file.readText(Charsets.UTF_8).lines()
+            .filterNot { it.startsWith(LegacyProgressJournal.FOOTER_PREFIX) }
+            .joinToString("\n")
+        file.writeText(kept, Charsets.UTF_8)
+    }
+
+    /// 模拟 Dart 侧写库成功、逐条确认删除：暂存里的条目全部消失。
+    private fun ackEverything() {
+        pendingDir.listFiles()?.forEach { it.delete() }
+    }
 
     private fun pendingNames(): List<String> =
         pendingDir.listFiles()!!.filter { it.isFile && it.name.endsWith(".nentry") }
@@ -193,7 +211,7 @@ class LegacySpoolMigratorTest {
 
         assertEquals(0, first.pending)
         assertEquals("legacy_delete_failed", first.error)
-        assertFalse(first.fatal)
+        assertFalse(first.halted)
         assertTrue("旧文件还在", legacyFile.exists())
         assertEquals("两行都要有归宿", 2, journalEntries().size)
 
@@ -298,7 +316,7 @@ class LegacySpoolMigratorTest {
 
         assertEquals(2, result.pending)
         assertEquals("legacy_progress_unreadable", result.error)
-        assertTrue("进度不可信时必须整批停下", result.fatal)
+        assertTrue("进度不可信时必须整批停下", result.halted)
         assertTrue(legacyFile.exists())
         assertTrue(pendingNames().isEmpty())
     }
@@ -329,6 +347,159 @@ class LegacySpoolMigratorTest {
         assertEquals(0, result.pending)
         assertNull(result.error)
         assertFalse("没有旧文件，进度也没有意义", journal.isPresent())
+    }
+
+
+    // ------------------------------------------------ 进度不可信（V2.18.3）
+
+    /**
+     * 验收意见里的那条路径，用真实文件复现：
+     *
+     * ```
+     * 旧文件 3 行 → 三行都迁走并确认删除 → 进度文件在记录边界被截断
+     * → 再次迁移：一行都不能再搬
+     * ```
+     *
+     * 截断点落在记录末尾时读出来语法完全合法，只是少了一条记录；如果把它
+     * 当成有效进度，少的那一行就会被重新搬一遍——而它早就写库并被确认删除了。
+     */
+    @Test
+    fun `前几行已迁移并被确认删除、进度随后被截断：再迁移一行都不搬`() {
+        prepare("A", "B", "C")
+        assertEquals(0, migrator(deleteOverride = { false }).run().pending)
+        assertEquals(3, pendingNames().size)
+
+        ackEverything()
+        assertTrue(pendingNames().isEmpty())
+        truncateJournalFooter()
+
+        val retry = migrator().run()
+
+        assertEquals("一行都不许再搬", 0, pendingNames().size)
+        assertEquals("三行都还压着", 3, retry.pending)
+        assertEquals("legacy_progress_truncated", retry.error)
+        assertTrue("进度不可信时必须停下", retry.halted)
+        assertTrue("旧文件必须原样保留", legacyFile.exists())
+        assertEquals("旧文件内容不能动", "A\nB\nC", legacyFile.readText(Charsets.UTF_8))
+    }
+
+    @Test
+    fun `尾部条数被改坏也算不可信，同样不搬`() {
+        prepare("A", "B")
+        migrator(deleteOverride = { false }).run()
+        ackEverything()
+        val file = File(root, LegacyProgressJournal.FILE_NAME)
+        file.writeText(
+            file.readText(Charsets.UTF_8).replace("\t2\t", "\t5\t"),
+            Charsets.UTF_8,
+        )
+
+        val retry = migrator().run()
+
+        assertEquals(0, pendingNames().size)
+        assertEquals("legacy_progress_truncated", retry.error)
+        assertTrue(retry.halted)
+    }
+
+    @Test
+    fun `v1 进度文件（无校验）也停下，不把无法证明的进度当成有效`() {
+        prepare("A", "B")
+        File(root, LegacyProgressJournal.FILE_NAME).writeText(
+            LegacyProgressJournal.HEADER_V1 + "\n" +
+                entryIdOf(0, "A") + "\tmigrated\t1000\n",
+            Charsets.UTF_8,
+        )
+
+        val result = migrator().run()
+
+        assertEquals(2, result.pending)
+        assertEquals("legacy_progress_unverified", result.error)
+        assertTrue(result.halted)
+        assertTrue("一行都不搬", pendingNames().isEmpty())
+        assertTrue(legacyFile.exists())
+    }
+
+    // ------------------------------------------------------ 容量（V2.18.3）
+
+    @Test
+    fun `容量判定包含已有暂存：满了就一条都不写`() {
+        prepare("A", "B", "C")
+        // 已有的两条（上一轮留下、还没被确认删除）。
+        File(pendingDir, "1700000000001_old.nentry").writeText("old-1", Charsets.UTF_8)
+        File(pendingDir, "1700000000002_old.nentry").writeText("old-2", Charsets.UTF_8)
+
+        val result = migrator(maxEntries = 2).run()
+
+        assertEquals("三行都还在旧文件里", 3, result.pending)
+        assertEquals("spool_full", result.error)
+        assertEquals("不能再往暂存里塞", 2, pendingNames().size)
+        assertTrue(legacyFile.exists())
+    }
+
+    @Test
+    fun `接近上限时只搬装得下的部分，剩下的行原样留着`() {
+        prepare("A", "B", "C")
+
+        val first = migrator(maxEntries = 2).run()
+
+        assertEquals(1, first.pending)
+        assertEquals("spool_full", first.error)
+        assertEquals("只搬得进两条", 2, pendingNames().size)
+        assertTrue(legacyFile.exists())
+
+        // 上一批被确认删除，腾出空间。
+        ackEverything()
+        val second = migrator(maxEntries = 2).run()
+
+        assertEquals(0, second.pending)
+        assertNull(second.error)
+        // 已经搬过的那两条不能再出现一次：只有 C 是新的。
+        assertEquals("只补第三行", listOf("C"), pendingTexts())
+        assertFalse(legacyFile.exists())
+    }
+
+    @Test
+    fun `字节上限同样生效：单条能过、加上去就超限时要停下`() {
+        prepare("A", "B")
+        // 每条明文 1 字节，encode 后同样是 1 字节：上限 1 字节只够一条。
+        val result = migrator(maxSpoolBytes = 1L).run()
+
+        assertEquals(1, result.pending)
+        assertEquals("spool_full", result.error)
+        assertEquals(1, pendingNames().size)
+        assertTrue(legacyFile.exists())
+    }
+
+    // ------------------------------------------------ 隔离计数（V2.18.3）
+
+    @Test
+    fun `先隔离成功、后续行写失败：已隔离的数量要保住`() {
+        prepare("坏的", "A")
+        // A 的目标路径被同名目录占住：写到 A 时失败。
+        File(pendingDir, "${entryIdOf(1, "A")}.nentry").mkdirs()
+
+        val result = migrator(codec = FakeCodec(corruptLines = setOf("坏的"))).run()
+
+        assertEquals("write_failed", result.error)
+        assertEquals("这一轮确实隔离了一条，必须报出来", 1, result.quarantined)
+        assertEquals(1, result.pending)
+        assertTrue(legacyFile.exists())
+    }
+
+    @Test
+    fun `重试不会把已隔离的条数再算一遍`() {
+        prepare("坏的", "A")
+        File(pendingDir, "${entryIdOf(1, "A")}.nentry").mkdirs()
+        val codec = FakeCodec(corruptLines = setOf("坏的"))
+
+        assertEquals(1, migrator(codec = codec).run().quarantined)
+
+        File(pendingDir, "${entryIdOf(1, "A")}.nentry").delete()
+        val second = migrator(codec = codec).run()
+
+        assertEquals(0, second.pending)
+        assertEquals("上一轮已经隔离过的行这轮不再计", 0, second.quarantined)
+        assertFalse(legacyFile.exists())
     }
 
     // ------------------------------------------------------------ 测试替身

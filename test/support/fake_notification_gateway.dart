@@ -55,6 +55,9 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
   /// 旧队列还没搬完的条数（内容仍在旧文件里）。
   int legacyPending = 0;
 
+  /// 迁移是否已经**停住**（进度无法验证，不会自动恢复）。
+  bool legacyHalted = false;
+
   /// 结构不合格、`fromMap` 会拒收的条目（模拟坏字段）。
   ///
   /// 它们会出现在 drain 结果之外，但带 entryId：验证「坏项不静默消失、
@@ -144,6 +147,7 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
       invalidEntryIds: List<String>.of(invalidEntryIds),
       legacyPending: legacyPending,
       legacyError: legacyError,
+      legacyHalted: legacyHalted,
       pending: items.length + invalidEntryIds.length,
     );
   }
