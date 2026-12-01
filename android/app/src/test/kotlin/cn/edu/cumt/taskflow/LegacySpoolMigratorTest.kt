@@ -1,6 +1,7 @@
 package cn.edu.cumt.taskflow
 
 import java.io.File
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -47,6 +48,7 @@ class LegacySpoolMigratorTest {
         maxSpoolBytes: Long = SpoolRules.MAX_SPOOL_BYTES,
         deleteOverride: (() -> Boolean)? = null,
         deleteEntryOverride: ((File) -> Boolean)? = null,
+        readLegacyOverride: (() -> List<String>)? = null,
     ): LegacySpoolMigrator = LegacySpoolMigrator(
         legacyFile = legacyFile,
         pendingDir = pendingDir,
@@ -58,6 +60,7 @@ class LegacySpoolMigratorTest {
         maxSpoolBytes = maxSpoolBytes,
         deleteLegacyOverride = deleteOverride,
         deleteEntryOverride = deleteEntryOverride,
+        readLegacyOverride = readLegacyOverride,
     )
 
     /// 把进度文件的尾部删掉：模拟「在完整记录边界被截断」。
@@ -655,6 +658,190 @@ class LegacySpoolMigratorTest {
         assertEquals("前面已经隔离的那一条不能因为后面失败就漏报", 1, result.quarantined)
         assertEquals(1, badDir.listFiles()!!.size)
         assertTrue(legacyFile.exists())
+    }
+
+    // ------------------------ V2.18.5：所有提前返回都要挡住"证明不了"的副本
+
+    /**
+     * 这一组测的是**同一个盲区**：V2.18.4 只在「进度写不进去」那一条路径上
+     * 交出了 `unproven`，其余提前返回全部空手而归。
+     *
+     * 共同的前提都是「上一轮写完暂存、还没记进度就被杀了」：暂存里有文件、
+     * 进度里没有记录。区别只在于这一轮**因为什么原因**提前返回。不管是哪一种，
+     * 只要那行还在旧文件里，暂存副本被上层确认删除之后就会再搬一遍。
+     */
+
+    /** 把进度文件写成一份「认不出来」的东西：读出来是 Unreadable。 */
+    private fun corruptJournal() {
+        File(root, LegacyProgressJournal.FILE_NAME)
+            .writeText("这不是进度文件\n随便一行\tx\n", Charsets.UTF_8)
+    }
+
+    /** 把进度文件写成 V2.18.2 的 v1 格式（没有尾部校验）。 */
+    private fun writeV1Journal(vararg records: Pair<String, LegacyProgressJournal.State>) {
+        val body = buildString {
+            append(LegacyProgressJournal.HEADER_V1).append('\n')
+            for ((id, state) in records) {
+                append(id).append('\t').append(state.token).append("\t1764490000000\n")
+            }
+        }
+        File(root, LegacyProgressJournal.FILE_NAME).writeText(body, Charsets.UTF_8)
+    }
+
+    @Test
+    fun `进度文件不可读：暂存里的旧迁移副本不得交给上层`() {
+        prepare("A", "B")
+        val idA = seedUnrecordedPending(0, "A")
+        corruptJournal()
+
+        val result = migrator().run()
+
+        assertEquals("legacy_progress_unreadable", result.error)
+        assertTrue(result.halted)
+        assertEquals(
+            "进度说不清，就证明不了 A 记过进度；它还在旧文件里，交出去就会被再搬一遍",
+            setOf(idA),
+            result.unproven,
+        )
+        assertTrue("副本必须留在暂存里", File(pendingDir, "$idA.nentry").exists())
+        assertTrue("旧文件一个字节都不动", legacyFile.exists())
+    }
+
+    @Test
+    fun `进度文件被截断：没记进度的副本要挡、记过的照常放行`() {
+        prepare("A", "B")
+        // A：上一轮写进暂存**并且**记了进度（正常的待收取状态）。
+        // B：上一轮写进暂存，进度还没记上。
+        // 两者在暂存里长得一样，唯一区别就是进度里有没有记录。
+        val idA = seedUnrecordedPending(0, "A")
+        val idB = seedUnrecordedPending(1, "B")
+        journal.mark(idA, LegacyProgressJournal.State.Migrated)
+        truncateJournalFooter()
+
+        val result = migrator().run()
+
+        assertEquals("legacy_progress_truncated", result.error)
+        assertEquals(
+            "A 有记录（记录是追加写的，读得出来就是写过），B 才是证明不了的那条",
+            setOf(idB),
+            result.unproven,
+        )
+    }
+
+    @Test
+    fun `v1 进度文件下同样只挡没记进度的副本`() {
+        prepare("A", "B")
+        val idA = seedUnrecordedPending(0, "A")
+        val idB = seedUnrecordedPending(1, "B")
+        writeV1Journal(idA to LegacyProgressJournal.State.Migrated)
+
+        val result = migrator().run()
+
+        assertEquals("legacy_progress_unverified", result.error)
+        assertEquals(setOf(idB), result.unproven)
+    }
+
+    @Test
+    fun `旧文件读不出来：保守挡住暂存里的旧迁移副本`() {
+        prepare("A")
+        val idA = seedUnrecordedPending(0, "A")
+
+        // 读不出来就连「哪一行对应哪个 entryId」都算不了，只能按"凡是旧迁移
+        // 留下来的、又没有进度记录的，一律挡住"处理。
+        val result = migrator(readLegacyOverride = { throw IOException("读不了") }).run()
+
+        assertEquals("legacy_read_failed", result.error)
+        assertEquals(setOf(idA), result.unproven)
+        assertTrue(legacyFile.exists())
+    }
+
+    @Test
+    fun `迁移中途提前返回：还没扫到的旧副本也要挡住`() {
+        prepare("A", "B", "C")
+        val idA = entryIdOf(0, "A")
+        val idC = seedUnrecordedPending(2, "C")
+        // B 这一行这次读不出来，迁移停在 B —— C 根本还没扫到。
+        val result = migrator(codec = FakeCodec(retryLines = setOf("B"))).run()
+
+        assertEquals("legacy_retry_later", result.error)
+        assertEquals(
+            "A 本轮已记好进度，C 是上一轮留下的、还没记进度的那条",
+            setOf(idC),
+            result.unproven,
+        )
+        assertFalse("A 已经搬好了，不该被误挡", result.unproven.contains(idA))
+        assertTrue(File(pendingDir, "$idC.nentry").exists())
+    }
+
+    @Test
+    fun `暂存满了提前返回：还没扫到的旧副本也要挡住`() {
+        prepare("A", "B", "C")
+        val idC = seedUnrecordedPending(2, "C")
+
+        // 上限 1 条、已经占着 C 那一条：第一行就写不进去。
+        val result = migrator(maxEntries = 1).run()
+
+        assertEquals("spool_full", result.error)
+        assertEquals(setOf(idC), result.unproven)
+    }
+
+    @Test
+    fun `与旧迁移无关的新条目不受影响`() {
+        prepare("A")
+        val idA = seedUnrecordedPending(0, "A")
+        // 正常收取写进来的条目：ID 是「毫秒_序」，不带 mig_ 前缀。
+        val fresh = "0000000000001_000001"
+        File(pendingDir, "$fresh.nentry").writeText("新通知", Charsets.UTF_8)
+        corruptJournal()
+
+        val result = migrator().run()
+
+        assertEquals("只挡旧迁移留下的那条", setOf(idA), result.unproven)
+        assertFalse(
+            "新条目跟旧队列的进度无关，不许被牵连",
+            result.unproven.contains(fresh),
+        )
+    }
+
+    @Test
+    fun `旧文件已经不在：不该挡住任何条目`() {
+        prepare("A")
+        val idA = seedUnrecordedPending(0, "A")
+        // 全部搬完、旧文件删掉之后，进度也会被清掉；此时暂存里剩下的 mig_ 条目
+        // 已经没有「再搬一遍」的可能，再挡就是白白不给用户。
+        legacyFile.delete()
+
+        val result = migrator().run()
+
+        assertNull(result.error)
+        assertTrue("没有旧文件就没有重复风险", result.unproven.isEmpty())
+        assertTrue(File(pendingDir, "$idA.nentry").exists())
+    }
+
+    @Test
+    fun `进度长期不可读：多轮都挡住，修好进度后继续迁移不重复不丢失`() {
+        prepare("A", "B")
+        val idA = seedUnrecordedPending(0, "A")
+        corruptJournal()
+
+        repeat(3) {
+            val round = migrator().run()
+            assertEquals("legacy_progress_unreadable", round.error)
+            assertEquals("每一轮都要如实交出来，不能只在第一轮挡", setOf(idA), round.unproven)
+            assertTrue(File(pendingDir, "$idA.nentry").exists())
+        }
+        assertEquals("旧文件一直没动，B 也没被搬", 1, pendingNames().size)
+
+        // 运维/后续版本把坏进度清掉：进度回到「还没开始」，可以重新搬。
+        File(root, LegacyProgressJournal.FILE_NAME).delete()
+        val resumed = migrator().run()
+
+        assertNull(resumed.error)
+        assertTrue("没有需要挡的条目了", resumed.unproven.isEmpty())
+        assertEquals("A 没有被重写一遍，B 也补上了", listOf("A", "B"), pendingTexts())
+        assertEquals(2, pendingNames().size)
+        assertFalse(legacyFile.exists())
+        assertFalse(journal.isPresent())
     }
 
     // ------------------------------------------------------------ 测试替身

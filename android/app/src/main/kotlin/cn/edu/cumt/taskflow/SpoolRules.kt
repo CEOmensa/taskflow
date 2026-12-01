@@ -32,6 +32,9 @@ object SpoolRules {
     /** 暂存文件名后缀。 */
     const val ENTRY_SUFFIX = ".nentry"
 
+    /** 旧队列迁移出来的条目 ID 前缀；正常收取的 ID 没有前缀。 */
+    const val LEGACY_ID_PREFIX = "mig_"
+
     /** 只允许字母、数字、下划线：既是文件名，也挡住路径片段。 */
     private val ENTRY_ID = Regex("[A-Za-z0-9_]+")
 
@@ -88,8 +91,17 @@ object SpoolRules {
     fun legacyEntryId(legacyName: String, index: Int, lineHash: String): String {
         val identity = "$legacyName\u0001$index\u0001$lineHash"
         val position = index.toString().padStart(5, '0')
-        return "mig_${fnv1a32(identity)}_$position"
+        return "$LEGACY_ID_PREFIX${fnv1a32(identity)}_$position"
     }
+
+    /**
+     * 这条暂存条目是不是旧队列迁移产生的。
+     *
+     * 正常收取的 ID 是「毫秒_序号」（纯数字），迁移的固定以 `mig_` 开头，
+     * 两者不会撞。判断这一点是为了在**证明不了进度**时保守处理：宁可多挡
+     * 一条自己的迁移副本（晚一轮收取），也不能把无关的新通知一起挡掉。
+     */
+    fun isLegacyEntryId(id: String): Boolean = id.startsWith(LEGACY_ID_PREFIX)
 
     /** 行内容的 32 位 FNV-1a 哈希（只用于身份的一部分，不是身份本身）。 */
     fun fnv1a32(text: String): String {

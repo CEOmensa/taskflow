@@ -387,6 +387,17 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
               style: AppTypography.caption(context).copyWith(color: palette.warning),
             ),
           ],
+          // 被挡下的旧迁移条目：内容确实在暂存里、读得出来，只是证明不了
+          // 迁移进度记过这一条，所以这一轮不敢交上去（交上去会被确认删除，
+          // 下一轮又会搬一遍）。只报"挡住了几条"，不含任何内容。
+          if (_auth.legacyHeldBack > 0) ...<Widget>[
+            const SizedBox(height: AppSpacing.s),
+            Text(
+              '另有 ${_auth.legacyHeldBack} 条旧版本内容已搬入新队列，'
+              '因迁移进度无法验证完整性，暂不收取（内容未丢失）',
+              style: AppTypography.caption(context).copyWith(color: palette.warning),
+            ),
+          ],
           if (_loadError != null) ...<Widget>[
             const SizedBox(height: AppSpacing.s),
             Text(

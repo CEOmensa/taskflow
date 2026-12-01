@@ -93,6 +93,14 @@ object NotificationSpool {
     private const val KEY_LAST_CONNECTED = "last_connected_at"
     private const val KEY_LAST_DISCONNECTED = "last_disconnected_at"
     private const val KEY_LAST_ERROR = "last_error"
+
+    /**
+     * 上一轮被挡下（证明不了记过进度）的旧迁移条目数。
+     *
+     * 与 `last_error` 一起给界面用：只报"阻断原因"不报"挡住了几条"，用户
+     * 会以为那一批内容凭空消失了。数字只存**条数**，不存任何内容。
+     */
+    private const val KEY_LEGACY_HELD = "legacy_held_back"
     private const val KEY_ACCEPTED = "total_accepted"
     private const val KEY_DROPPED = "total_dropped"
     private const val KEY_CORRUPT = "total_corrupt"
@@ -229,6 +237,13 @@ object NotificationSpool {
     fun lastDisconnectedAt(): Long = requirePrefs().getLong(KEY_LAST_DISCONNECTED, 0L)
 
     fun lastError(): String? = requirePrefs().getString(KEY_LAST_ERROR, null)
+
+    /** 记下这一轮挡了多少条；0 也要写，否则界面会一直显示上一轮的数字。 */
+    fun noteLegacyHeld(count: Int) {
+        requirePrefs().edit().putLong(KEY_LEGACY_HELD, count.toLong()).apply()
+    }
+
+    fun legacyHeldBack(): Long = requirePrefs().getLong(KEY_LEGACY_HELD, 0L)
 
     fun acceptedTotal(): Long = requirePrefs().getLong(KEY_ACCEPTED, 0L)
 
@@ -692,6 +707,7 @@ object NotificationSpool {
                     error = "keystore_unavailable",
                     corrupt = migratedQuarantined,
                     legacyError = migration.error,
+                    legacyHeldBack = migration.unproven.size,
                 )
             }
         }
@@ -762,6 +778,7 @@ object NotificationSpool {
                             error = "keystore_unavailable",
                             corrupt = migratedQuarantined + corrupt,
                             legacyError = migration.error,
+                            legacyHeldBack = migration.unproven.size,
                         )
                     }
 
@@ -821,6 +838,10 @@ object NotificationSpool {
             // 进度不可信（被截断 / 无校验的旧格式 / 读不出）：这一轮一行都没搬。
             // 与"迁移没搬完"分开报，界面才能说清"停下来了"而不是"下次会再试"。
             "legacyHalted" to migration.halted,
+            // 被挡下、这一轮不交给上层的旧迁移条目有几条。它们**确实在暂存里**
+            // （读得出来、写得进去），只是证明不了记过进度；不报的话用户只会
+            // 看到"旧内容原样保留"却不知道有一部分已经搬进新队列、暂时收不了。
+            "legacyHeldBack" to migration.unproven.size,
         )
     }
 
@@ -830,6 +851,7 @@ object NotificationSpool {
         error: String,
         corrupt: Int = 0,
         legacyError: String? = null,
+        legacyHeldBack: Int = 0,
     ): Map<String, Any?> = mapOf(
         "items" to emptyList<Map<String, Any?>>(),
         // 这一轮在迁移里已经隔离的条目不能因为后面读取失败就"消失"：
@@ -842,6 +864,7 @@ object NotificationSpool {
         "legacyPending" to legacyPending,
         "legacyError" to legacyError,
         "legacyHalted" to false,
+        "legacyHeldBack" to legacyHeldBack,
         "error" to error,
     )
 
@@ -1056,11 +1079,19 @@ object NotificationSpool {
             migrator.run()
         } catch (_: Exception) {
             // 迁移里出现没预料到的异常：一行都不确认，报错让下一轮重试。
+            //
+            // 这时候连"哪几行搬过"都不知道，**只能保守处理**：暂存里凡是旧队列
+            // 留下的条目（`mig_` 前缀）这一轮都不交出去。少交一轮只是晚一轮
+            // 收取，交错了就是重复消息。下一轮迁移正常跑起来时，这个集合会
+            // 按真实进度重新算，之前挡住的会自动放行。
             noteError("legacy_migration_failed")
+            val held = legacyPendingIds(context)
+            noteLegacyHeld(held.size)
             return MigrationOutcome(
                 pending = 1,
                 error = "legacy_migration_failed",
                 halted = true,
+                unproven = held,
             )
         }
         if (result.quarantined > 0) {
@@ -1069,6 +1100,8 @@ object NotificationSpool {
         if (result.error != null) {
             noteError(result.error)
         }
+        // 挡住几条也要落盘：界面要能说清"这些内容没被丢，只是这一轮不收取"。
+        noteLegacyHeld(result.unproven.size)
         return MigrationOutcome(
             pending = result.pending,
             error = result.error,
@@ -1077,6 +1110,13 @@ object NotificationSpool {
             unproven = result.unproven,
         )
     }
+
+    /** 暂存里所有**旧队列迁移产生的**条目 ID（不管有没有记过进度）。 */
+    private fun legacyPendingIds(context: Context): Set<String> =
+        entries(context)
+            .mapNotNull { SpoolRules.entryIdOrNull(it.name) }
+            .filter { SpoolRules.isLegacyEntryId(it) }
+            .toSet()
 
     private fun jsonToMap(json: JSONObject): Map<String, Any?> {
         val map = HashMap<String, Any?>()

@@ -86,6 +86,8 @@ object NotificationBridge : MethodChannel.MethodCallHandler {
             "lastConnectedAt" to NotificationSpool.lastConnectedAt(),
             "lastDisconnectedAt" to NotificationSpool.lastDisconnectedAt(),
             "lastError" to NotificationSpool.lastError(),
+            // 上一轮被挡下的旧迁移条目数（进度证明不了记过的那些）。
+            "legacyHeldBack" to NotificationSpool.legacyHeldBack(),
             "acceptedTotal" to NotificationSpool.acceptedTotal(),
             "droppedTotal" to NotificationSpool.droppedTotal(),
             "droppedInSession" to NotificationSpool.droppedInSession().toLong(),

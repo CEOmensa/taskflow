@@ -95,6 +95,7 @@ class NotificationIngestReport {
     this.legacyPending = 0,
     this.legacyError,
     this.legacyHalted = false,
+    this.legacyHeldBack = 0,
     this.retryPending = 0,
     this.ackError,
     this.error,
@@ -173,6 +174,16 @@ class NotificationIngestReport {
   /// 必须与「这一轮没搬完」分开说：后者下次接着搬，前者不会。
   /// 界面不能对它承诺"下次会再试"——那是一句保证不了的恢复承诺。
   final bool legacyHalted;
+
+  /// 已经搬进新暂存、但**这一轮没交给上层**的旧队列条数。
+  ///
+  /// 它们证明不了「迁移进度记过这一条」（进度写不进去 / 进度文件本身不可信），
+  /// 一旦写库并确认删除，而旧文件里还有同一行，下一轮就会再搬一遍。
+  /// 所以留在暂存里挡住，等进度可写后自动恢复。
+  ///
+  /// 必须报出来：这批内容**确实在暂存里**、读得出来，只是这一轮不收取。
+  /// 不报的话，用户只看到「旧内容原样保留」，不知道有一部分已经换了个地方待着。
+  final int legacyHeldBack;
 
   /// 「这轮没拿到确认结果」的条数：**确认状态未知或待核对**。
   ///
@@ -321,30 +332,54 @@ class NotificationIngestReport {
   /// 内容还在旧文件里、没有删、没有覆盖。
   String? _legacyHint() {
     final int n = legacyPending;
+    final String? base;
     switch (legacyError) {
       case null:
-        return n > 0 ? '旧版本暂存还有 $n 条没搬完，下次会再试' : null;
+        base = n > 0 ? '旧版本暂存还有 $n 条没搬完，下次会再试' : null;
       case 'legacy_progress_truncated':
       case 'legacy_progress_unverified':
       case 'legacy_progress_unreadable':
         // 这三种都是"进度证明不了完整"，一行都没搬，而且不会自动恢复。
-        return '旧版本暂存的迁移进度无法验证完整性，已暂停搬迁；'
+        base = '旧版本暂存的迁移进度无法验证完整性，已暂停搬迁；'
             '旧内容（$n 条）仍原样保留在原文件里，不会重复也不会丢失';
       case 'spool_full':
-        return '暂存已满，旧版本还有 $n 条没搬完；腾出空间后会自动继续';
+        base = '暂存已满，旧版本还有 $n 条没搬完；腾出空间后会自动继续';
       case 'legacy_delete_failed':
-        return '旧版本队列已全部搬完，但旧文件删除失败；内容不受影响，下次只重试删除';
+        base = '旧版本队列已全部搬完，但旧文件删除失败；内容不受影响，下次只重试删除';
       case 'legacy_quarantine_failed':
-        return '旧版本暂存有 $n 条既搬不出也隔离不了，已原样保留，稍后重试';
+        base = '旧版本暂存有 $n 条既搬不出也隔离不了，已原样保留，稍后重试';
       case 'keystore_unavailable':
-        return '系统密钥暂时不可用，旧版本暂存还有 $n 条没搬完，稍后重试';
+        base = '系统密钥暂时不可用，旧版本暂存还有 $n 条没搬完，稍后重试';
       case 'legacy_retry_later':
-        return '旧版本暂存有 $n 条这次读不出来，已保留，稍后重试';
+        base = '旧版本暂存有 $n 条这次读不出来，已保留，稍后重试';
       case 'write_failed':
-        return '旧版本暂存还有 $n 条没写进暂存，已保留，稍后重试';
+        base = '旧版本暂存还有 $n 条没写进暂存，已保留，稍后重试';
       default:
-        return '旧版本暂存迁移未完成（$legacyError），还有 $n 条待处理';
+        base = '旧版本暂存迁移未完成（$legacyError），还有 $n 条待处理';
     }
+    if (base == null) {
+      return null;
+    }
+    final String held = _heldBackFact();
+    return held.isEmpty ? base : '$base · $held';
+  }
+
+  /// 「已经搬进新队列、但这轮没交上去」的那几条。
+  ///
+  /// 它们是**事实**：文件确实在暂存里，内容读得出来，只是证明不了迁移进度
+  /// 记过这一条。不说的话，用户只看到"旧内容原样保留"，不知道有一部分其实
+  /// 已经换了地方待着、为什么迟迟不出现。
+  ///
+  /// 措辞按「停住」和「可恢复」分开：进度永远证明不了的时候，写"稍后会自动
+  /// 继续"就是一句保证不了的承诺。
+  String _heldBackFact() {
+    if (legacyHeldBack <= 0) {
+      return '';
+    }
+    if (legacyHalted) {
+      return '另有 $legacyHeldBack 条已搬进新队列，因迁移进度无法验证，暂不收取';
+    }
+    return '另有 $legacyHeldBack 条已搬进新队列，进度补记后会收取';
   }
 
   NotificationIngestReport copyWith({
@@ -355,6 +390,7 @@ class NotificationIngestReport {
     int? legacyPending,
     Object? legacyError = _unset,
     bool? legacyHalted,
+    int? legacyHeldBack,
     int? unparsable,
     int? retryPending,
     String? ackError,
@@ -375,6 +411,7 @@ class NotificationIngestReport {
       legacyError:
           identical(legacyError, _unset) ? this.legacyError : legacyError as String?,
       legacyHalted: legacyHalted ?? this.legacyHalted,
+      legacyHeldBack: legacyHeldBack ?? this.legacyHeldBack,
       retryPending: retryPending ?? this.retryPending,
       ackError: ackError ?? this.ackError,
       error: error,
@@ -1046,6 +1083,7 @@ class NotificationIngest {
         legacyPending: drained.legacyPending,
         legacyError: drained.legacyError,
         legacyHalted: drained.legacyHalted,
+        legacyHeldBack: drained.legacyHeldBack,
         unparsable: drained.invalid,
       );
     }
@@ -1059,6 +1097,7 @@ class NotificationIngest {
         legacyPending: drained.legacyPending,
         legacyError: drained.legacyError,
         legacyHalted: drained.legacyHalted,
+        legacyHeldBack: drained.legacyHeldBack,
         unparsable: drained.invalid,
       );
     }
@@ -1072,6 +1111,7 @@ class NotificationIngest {
       legacyPending: drained.legacyPending,
       legacyError: drained.legacyError,
       legacyHalted: drained.legacyHalted,
+      legacyHeldBack: drained.legacyHeldBack,
       invalid: drained.invalid,
       extraAckable: drained.invalidEntryIds,
     );
@@ -1128,6 +1168,7 @@ class NotificationIngest {
     int legacyPending = 0,
     String? legacyError,
     bool legacyHalted = false,
+    int legacyHeldBack = 0,
     int invalid = 0,
     List<String> extraAckable = const <String>[],
   }) async {
@@ -1139,6 +1180,7 @@ class NotificationIngest {
       legacyPending: legacyPending,
       legacyError: legacyError,
       legacyHalted: legacyHalted,
+      legacyHeldBack: legacyHeldBack,
       unparsable: outcome.report.unparsable + invalid,
     );
     final List<String> ackable = <String>[

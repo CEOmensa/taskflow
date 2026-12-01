@@ -114,6 +114,8 @@ void main() {
     int acceptedTotal = 0,
     int droppedTotal = 0,
     int droppedInSession = 0,
+    String? lastError,
+    int legacyHeldBack = 0,
   }) {
     final FakeNotificationListenerGateway gateway =
         FakeNotificationListenerGateway();
@@ -124,6 +126,8 @@ void main() {
       acceptedTotal: acceptedTotal,
       droppedTotal: droppedTotal,
       droppedInSession: droppedInSession,
+      lastError: lastError,
+      legacyHeldBack: legacyHeldBack,
     );
     gateway.sources = List<String>.of(sources);
     gateway.installed = installed;
@@ -155,6 +159,37 @@ void main() {
         find.byKey(const Key('notification-sync-active')),
       );
       expect(sync.onPressed, isNull);
+    });
+
+    testWidgets('旧队列有条目被挡：说清"已搬进新队列、暂不收取"',
+        (WidgetTester tester) async {
+      final FakeNotificationListenerGateway gateway = gatewayWith(
+        granted: true,
+        connected: true,
+        lastError: 'legacy_progress_unreadable',
+        legacyHeldBack: 2,
+      );
+
+      await pumpSettings(tester, gateway);
+
+      // 只有"最近一次异常：legacy_progress_unreadable"是不够的：
+      // 用户看不出那几条内容在哪、为什么迟迟不出现。
+      expect(find.textContaining('另有 2 条旧版本内容已搬入新队列'), findsOneWidget);
+      expect(find.textContaining('暂不收取'), findsOneWidget);
+      expect(find.textContaining('内容未丢失'), findsOneWidget);
+      expect(find.textContaining('最近一次异常'), findsOneWidget);
+    });
+
+    testWidgets('没有被挡的条目：不多写一句', (WidgetTester tester) async {
+      final FakeNotificationListenerGateway gateway = gatewayWith(
+        granted: true,
+        connected: true,
+        lastError: 'write_failed',
+      );
+
+      await pumpSettings(tester, gateway);
+
+      expect(find.textContaining('已搬入新队列'), findsNothing);
     });
 
     testWidgets('已授权但服务没连上：这是正常档，不能说成已开收集',

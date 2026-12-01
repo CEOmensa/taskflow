@@ -58,6 +58,9 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
   /// 迁移是否已经**停住**（进度无法验证，不会自动恢复）。
   bool legacyHalted = false;
 
+  /// 已搬进新暂存、这一轮却不会被交出来的旧队列条数。
+  int legacyHeldBack = 0;
+
   /// 结构不合格、`fromMap` 会拒收的条目（模拟坏字段）。
   ///
   /// 它们会出现在 drain 结果之外，但带 entryId：验证「坏项不静默消失、
@@ -145,6 +148,7 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
         legacyPending: legacyPending,
         legacyError: legacyError,
         legacyHalted: legacyHalted,
+        legacyHeldBack: legacyHeldBack,
       );
     }
     // **不删除**：模拟 V2.18「读不删、ack 才删」。
@@ -160,6 +164,7 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
       legacyPending: legacyPending,
       legacyError: legacyError,
       legacyHalted: legacyHalted,
+      legacyHeldBack: legacyHeldBack,
       pending: items.length + invalidEntryIds.length,
     );
   }

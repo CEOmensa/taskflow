@@ -60,6 +60,7 @@ class NotificationAuthorization {
     this.lastConnectedAt,
     this.lastDisconnectedAt,
     this.lastError,
+    this.legacyHeldBack = 0,
     this.acceptedTotal = 0,
     this.droppedTotal = 0,
     this.droppedInSession = 0,
@@ -74,6 +75,7 @@ class NotificationAuthorization {
         lastConnectedAt = null,
         lastDisconnectedAt = null,
         lastError = null,
+        legacyHeldBack = 0,
         acceptedTotal = 0,
         droppedTotal = 0,
         droppedInSession = 0,
@@ -89,6 +91,12 @@ class NotificationAuthorization {
   ///
   /// 不含正文、群名、发送人——这一条在原生侧就守住了，Dart 侧拿不到。
   final String? lastError;
+
+  /// 上一轮被挡下的旧迁移条目数：已搬进新暂存，但证明不了记过进度，
+  /// 所以这一轮不交给上层（交出去会被确认删除，下一轮又搬一遍）。
+  ///
+  /// 只报"挡住了几条"，不含任何内容。
+  final int legacyHeldBack;
 
   /// 累计接收条数（跨进程重启）。
   final int acceptedTotal;
@@ -128,6 +136,7 @@ class NotificationAuthorization {
       lastConnectedAt: _epoch(raw['lastConnectedAt']),
       lastDisconnectedAt: _epoch(raw['lastDisconnectedAt']),
       lastError: _textOrNull(raw['lastError']),
+      legacyHeldBack: _intOf(raw['legacyHeldBack']),
       acceptedTotal: _intOf(raw['acceptedTotal']),
       droppedTotal: _intOf(raw['droppedTotal']),
       droppedInSession: _intOf(raw['droppedInSession']),
@@ -171,6 +180,7 @@ class NotificationDrainResult {
     this.legacyPending = 0,
     this.legacyError,
     this.legacyHalted = false,
+    this.legacyHeldBack = 0,
     this.pending = 0,
     this.errorMessage,
   });
@@ -222,6 +232,12 @@ class NotificationDrainResult {
   /// 与「这一轮没搬完」必须分开：那种情况下次会接着搬，这种不会。
   /// 界面不能对用户承诺"下次会再试"。
   final bool legacyHalted;
+
+  /// 已搬进新暂存、但这一轮**不会被交出来**的旧队列条数。
+  ///
+  /// 迁移证明不了「进度记过这一条」时留在暂存里挡住：交上去会被确认删除，
+  /// 而同一行还在旧文件里，下一轮就会被再搬一遍。
+  final int legacyHeldBack;
 
   /// 原生暂存里还剩下的条目数（含本批与坏项之外的）。
   final int pending;
@@ -525,6 +541,7 @@ class PlatformNotificationListenerGateway
           legacyPending: _intOf(raw['legacyPending']),
           legacyError: _textOrNull(raw['legacyError']),
           legacyHalted: raw['legacyHalted'] == true,
+          legacyHeldBack: _intOf(raw['legacyHeldBack']),
           pending: _intOf(raw['pending']),
         );
       }

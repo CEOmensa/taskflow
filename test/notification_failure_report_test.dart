@@ -153,6 +153,64 @@ void main() {
     expect(report.summary, isNot('没有新的系统通知'));
   });
 
+  test('进度已停住且有条目被挡：必须说清"已搬进新队列、暂不收取"', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.legacyPending = 3;
+    gateway.legacyError = 'legacy_progress_unreadable';
+    gateway.legacyHalted = true;
+    gateway.legacyHeldBack = 2;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.legacyHeldBack, 2, reason: '被挡的条数要如实报出来');
+    expect(report.summary, contains('另有 2 条已搬进新队列'));
+    expect(report.summary, contains('暂不收取'));
+    expect(
+      report.summary,
+      isNot(contains('下次会再试')),
+      reason: '进度读不出来不会自己恢复，不能承诺',
+    );
+    expect(report.summary, isNot('没有新的系统通知'));
+  });
+
+  test('进度可补记时被挡：说"补记后会收取"', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.legacyPending = 1;
+    gateway.legacyError = 'legacy_progress_unwritable';
+    gateway.legacyHeldBack = 1;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.legacyHalted, isFalse);
+    expect(report.summary, contains('另有 1 条已搬进新队列'));
+    expect(report.summary, contains('补记后会收取'));
+  });
+
+  test('没有被挡的条目时不画蛇添足', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.legacyPending = 2;
+    gateway.legacyError = 'write_failed';
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.legacyHeldBack, 0);
+    expect(report.summary, isNot(contains('另有')));
+  });
+
+  test('整轮报错时被挡的条数也不能丢', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.drainErrorCode = 'keystore_unavailable';
+    gateway.legacyPending = 1;
+    gateway.legacyError = 'keystore_unavailable';
+    gateway.legacyHeldBack = 2;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.ok, isFalse);
+    expect(report.legacyHeldBack, 2, reason: '这批内容确实在暂存里，不能因为报错就不提');
+    expect(report.summary, contains('另有 2 条已搬进新队列'));
+  });
+
   test('旧队列迁移已停住：说"暂停搬迁"，不许诺"下次会再试"', () async {
     final NotificationIngest ingest = await boot();
     gateway.legacyPending = 3;
@@ -330,6 +388,52 @@ void main() {
         migrator.contains('deleteEntryOverride?.invoke(target) ?: target.delete()'),
         isTrue,
         reason: '撤销暂存副本不能假定删除一定成功',
+      );
+    });
+
+    test('只有"确定没有重复风险"的两处才允许直接返回空集合', () {
+      final String migrator = File(
+        'android/app/src/main/kotlin/cn/edu/cumt/taskflow/LegacySpoolMigrator.kt',
+      ).readAsStringSync();
+      // 其余提前返回一律走 result(...)，由它扫一遍现状填 unproven。
+      // 直接 `return Result(` 只允许两处：
+      //   1) 旧文件根本不在 —— 没有一行能再搬，不存在重复；
+      //   2) 全部搬完且旧文件已删、进度刚被清掉。
+      final int direct = RegExp(r'return Result\(')
+          .allMatches(migrator)
+          .length;
+      expect(
+        direct,
+        2,
+        reason: '多一个直接返回就多一条漏挡的路径（扫不到的后续行会逃出去）',
+      );
+      expect(
+        migrator.contains('unproven = withheldEntries()'),
+        isTrue,
+        reason: '统一出口：每次早退都按"暂存有文件、进度没记录"重算',
+      );
+      expect(
+        migrator.contains('SpoolRules.isLegacyEntryId(it)'),
+        isTrue,
+        reason: '只挡旧迁移留下的条目，不能连坐新通知',
+      );
+    });
+
+    test('迁移整体抛异常时按"全都证明不了"处理', () {
+      expect(
+        spool.contains('legacyPendingIds(context)'),
+        isTrue,
+        reason: '连哪几行搬过都不知道，只能保守挡住所有旧迁移副本',
+      );
+      expect(
+        spool.contains('unproven = held,'),
+        isTrue,
+        reason: '保守集合要真的交出去，不能算完就扔',
+      );
+      expect(
+        spool.contains('"legacyHeldBack" to migration.unproven.size'),
+        isTrue,
+        reason: '被挡的条数要如实报给用户，否则这批内容看起来凭空消失了',
       );
     });
   });
