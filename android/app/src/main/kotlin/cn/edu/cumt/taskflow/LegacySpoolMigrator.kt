@@ -52,6 +52,14 @@ class LegacySpoolMigrator(
      * 权限稳定复现，所以留一个显式的替换点，而不是靠平台差异。
      */
     private val deleteLegacyOverride: (() -> Boolean)? = null,
+    /**
+     * 测试注入：替换「撤销刚写进暂存的副本」这一步。
+     *
+     * 与 [deleteLegacyOverride] 同因：删除失败要靠文件权限复现，而权限行为
+     * 跨平台不一致（Windows 看只读位、Linux 看目录权限、root 用户无视权限）。
+     * 生产传 null，走 `File.delete()`。
+     */
+    private val deleteEntryOverride: ((File) -> Boolean)? = null,
 ) {
 
     /** 加解密与解析交给调用方，迁移这一层不碰 Keystore。 */
@@ -92,15 +100,18 @@ class LegacySpoolMigrator(
      * @param error 没走完的原因；null = 这次干净结束
      * @param halted 进度不可信，**这一轮一条都没搬**：调用方必须停止搬迁这张
      *        旧表，并且不能把「这一轮搬过的行」当成已确认。
-     *        注意它与「停止收取」不是一回事：暂存里原有的条目照样可以交给
-     *        上层写库并确认删除——它们的内容早就在暂存里了，与进度无关。
-     *        真正的约束是：**不能在本轮之后重新搬同一行**。
+     * @param unproven 暂存里**确实有文件、但我们证明不了它记过进度**的条目
+     *        （`entryId` 集合）。这些条目**绝对不能**交给上层写库并确认删除：
+     *        删掉之后进度里没有它、旧文件里还有它，下一轮就会再搬一遍，用户
+     *        看到重复消息。调用方应把它们留在暂存里跳过，等下一次迁移把进度
+     *        补记成功；补记成功后它们自然从这个集合里消失。
      */
     class Result(
         val pending: Int,
         val quarantined: Int = 0,
         val error: String? = null,
         val halted: Boolean = false,
+        val unproven: Set<String> = emptySet(),
     )
 
     fun run(): Result {
@@ -176,6 +187,10 @@ class LegacySpoolMigrator(
                         quarantined = quarantinedNow,
                         error = "legacy_progress_unwritable",
                         halted = true,
+                        // 暂存里确实有这条，但进度补不上：交出去就会被确认删除，
+                        // 而它还在旧文件里。下一轮进度恢复后又会重搬一次。
+                        // 只能留在原地挡住，等下次迁移把进度补记上。
+                        unproven = unprovenIfPresent(entryId),
                     )
                 }
                 recorded[entryId] =
@@ -211,6 +226,10 @@ class LegacySpoolMigrator(
                             error = "legacy_quarantine_failed",
                         )
                     }
+                    // 隔离文件已经写成功了——这是**已经发生的事实**，先计数再记进度。
+                    // 顺序反过来的话，记进度失败会让这一条既不在本轮报告里、下一轮
+                    // 又因为「隔离文件已存在」被当成已处理，永远报不出来。
+                    quarantinedNow += 1
                     if (!journal.mark(entryId, LegacyProgressJournal.State.Quarantined)) {
                         return Result(
                             pending = countPending(lines, recorded),
@@ -223,7 +242,6 @@ class LegacySpoolMigrator(
                         LegacyProgressJournal.State.Quarantined,
                         System.currentTimeMillis(),
                     )
-                    quarantinedNow += 1
                 }
 
                 is Decoded.Ok -> {
@@ -237,6 +255,7 @@ class LegacySpoolMigrator(
                                 error = "legacy_quarantine_failed",
                             )
                         }
+                        quarantinedNow += 1
                         if (!journal.mark(entryId, LegacyProgressJournal.State.Quarantined)) {
                             return Result(
                                 pending = countPending(lines, recorded),
@@ -249,7 +268,6 @@ class LegacySpoolMigrator(
                             LegacyProgressJournal.State.Quarantined,
                             System.currentTimeMillis(),
                         )
-                        quarantinedNow += 1
                         continue
                     }
                     val payload = codec.encode(plain)
@@ -308,15 +326,23 @@ class LegacySpoolMigrator(
                         // 会让「暂存里有、进度里没有」的行被上层确认删除，
                         // 之后再也说不清它搬过没有。
                         if (!alreadyThere) {
-                            target.delete()
-                            entryCount -= 1
-                            totalBytes -= payload.size
+                            // 删除**不一定成功**（磁盘只读、文件被占、权限不足）。
+                            // 没删掉就不能假装它不在：那条同样无法证明记过进度。
+                            val removed = deleteEntryOverride?.invoke(target) ?: target.delete()
+                            if (removed) {
+                                entryCount -= 1
+                                totalBytes -= payload.size
+                            }
                         }
                         return Result(
                             pending = countPending(lines, recorded),
                             quarantined = quarantinedNow,
                             error = "legacy_progress_unwritable",
                             halted = true,
+                            // 以「文件还在不在」为准，而不是「删除有没有报成功」：
+                            // 两者不一致时（例如删了但目录项没刷下去），留一条
+                            // 挡住的代价是多等一轮，漏挡的代价是重复消息。
+                            unproven = unprovenIfPresent(entryId),
                         )
                     }
                     recorded[entryId] = LegacyProgressJournal.Record(
@@ -347,6 +373,20 @@ class LegacySpoolMigrator(
         } ?: return emptyList()
         return files.toList()
     }
+
+    /**
+     * 这条在暂存里有文件吗？有就交出去让上层**跳过**。
+     *
+     * 判断用文件系统的事实，而不是"删除函数返回了什么"：删除失败、删除后
+     * 目录项还没刷下去、并发下被别人重建，都可能让返回值与实际情况不一致。
+     * 多挡一轮的代价只是晚一轮收取；漏挡的代价是重复消息。
+     */
+    private fun unprovenIfPresent(entryId: String): Set<String> =
+        if (File(pendingDir, "$entryId${SpoolRules.ENTRY_SUFFIX}").isFile) {
+            setOf(entryId)
+        } else {
+            emptySet()
+        }
 
     /** 一行当前状态：持久进度优先，其次是文件证据。 */
     private fun legacyStateOf(

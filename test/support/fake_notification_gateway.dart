@@ -133,7 +133,19 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
     }
     final String? code = drainErrorCode;
     if (code != null) {
-      return NotificationDrainResult(errorMessage: '读取通知队列失败（$code）');
+      // 与原生 `emptyDrain` 一致：报错的同时**照样带出这一轮已经发生的事**
+      // （隔离了几条、旧队列停在哪）。真实原生就是这么回来的，替身不能把它
+      // 简化成"只有一行错误"——否则测不出上层有没有把这些事实丢掉。
+      return NotificationDrainResult(
+        errorMessage: '读取通知队列失败（$code）',
+        corrupt: corrupt,
+        quarantineFailed: quarantineFailed,
+        readFailed: readFailed,
+        unknownFailed: unknownFailed,
+        legacyPending: legacyPending,
+        legacyError: legacyError,
+        legacyHalted: legacyHalted,
+      );
     }
     // **不删除**：模拟 V2.18「读不删、ack 才删」。
     final List<CapturedNotification> items = _withEntryIds();

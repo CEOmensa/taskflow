@@ -46,6 +46,7 @@ class LegacySpoolMigratorTest {
         maxEntries: Int = SpoolRules.MAX_ENTRIES,
         maxSpoolBytes: Long = SpoolRules.MAX_SPOOL_BYTES,
         deleteOverride: (() -> Boolean)? = null,
+        deleteEntryOverride: ((File) -> Boolean)? = null,
     ): LegacySpoolMigrator = LegacySpoolMigrator(
         legacyFile = legacyFile,
         pendingDir = pendingDir,
@@ -56,6 +57,7 @@ class LegacySpoolMigratorTest {
         maxEntries = maxEntries,
         maxSpoolBytes = maxSpoolBytes,
         deleteLegacyOverride = deleteOverride,
+        deleteEntryOverride = deleteEntryOverride,
     )
 
     /// 把进度文件的尾部删掉：模拟「在完整记录边界被截断」。
@@ -502,6 +504,159 @@ class LegacySpoolMigratorTest {
         assertFalse(legacyFile.exists())
     }
 
+    // ------------------------------------- V2.18.4：未记进度的迁移条目
+
+    /**
+     * 让进度**写入**失败：目标临时文件路径上放一个非空目录。
+     *
+     * `FileOutputStream` 打不开目录，`write()` 的兜底 `temp.delete()` 也删不掉
+     * 非空目录，于是 `mark()` 稳定返回 false。比改文件只读位可靠——只读位在
+     * root 用户下不成立，而 CI / 模拟器的 adb 都是 root。
+     */
+    private fun blockJournalWrites() {
+        val temp = File(root, "${LegacyProgressJournal.FILE_NAME}.tmp")
+        temp.mkdirs()
+        File(temp, "keep").writeText("x", Charsets.UTF_8)
+    }
+
+    private fun unblockJournalWrites() {
+        File(root, "${LegacyProgressJournal.FILE_NAME}.tmp").deleteRecursively()
+    }
+
+    /** 模拟「上一轮写完暂存、还没记进度就被杀了」：暂存里有条目，进度里没有。 */
+    private fun seedUnrecordedPending(index: Int, line: String): String {
+        val id = entryIdOf(index, line)
+        File(pendingDir, "$id.nentry").writeText(line, Charsets.UTF_8)
+        return id
+    }
+
+    @Test
+    fun `写完暂存后进度补记失败：该条目不得交给上层确认删除`() {
+        prepare("A")
+        val id = seedUnrecordedPending(0, "A")
+        blockJournalWrites()
+
+        val result = migrator().run()
+
+        assertEquals("legacy_progress_unwritable", result.error)
+        assertTrue(result.halted)
+        assertEquals(
+            "无法证明记过进度的条目必须被单独交出来挡住",
+            setOf(id),
+            result.unproven,
+        )
+        assertTrue(
+            "暂存里那条要留着（等进度可写再补记），不能删",
+            File(pendingDir, "$id.nentry").exists(),
+        )
+        assertTrue("旧文件一行都没搬完，必须保留", legacyFile.exists())
+    }
+
+    @Test
+    fun `新写暂存后进度失败且撤销也失败：条目仍不得交给上层`() {
+        prepare("A")
+        blockJournalWrites()
+
+        val result = migrator(deleteEntryOverride = { false }).run()
+
+        assertEquals("legacy_progress_unwritable", result.error)
+        assertTrue(result.halted)
+        assertEquals("撤销失败时那条还在暂存里，必须挡住", 1, result.unproven.size)
+        assertTrue(
+            File(pendingDir, "${result.unproven.first()}.nentry").exists(),
+        )
+        assertTrue("内容还在旧文件里，不能丢", legacyFile.exists())
+    }
+
+    @Test
+    fun `撤销成功后不留悬空条目`() {
+        prepare("A")
+        blockJournalWrites()
+
+        val result = migrator().run()
+
+        assertEquals("legacy_progress_unwritable", result.error)
+        assertEquals("撤销成功就没有需要挡的条目", emptySet<String>(), result.unproven)
+        assertTrue("暂存里不该留半条", pendingNames().isEmpty())
+        assertTrue(legacyFile.exists())
+    }
+
+    @Test
+    fun `进度恢复可写后继续迁移：补记成功、不重写也不丢内容`() {
+        prepare("A", "B")
+        val idA = seedUnrecordedPending(0, "A")
+        blockJournalWrites()
+        assertEquals(setOf(idA), migrator().run().unproven)
+
+        unblockJournalWrites()
+        val resumed = migrator().run()
+
+        assertNull(resumed.error)
+        assertTrue("补记成功后没有需要挡的条目", resumed.unproven.isEmpty())
+        assertEquals("A 只有一条、B 也搬到了，没有重复", listOf("A", "B"), pendingTexts())
+        assertFalse("两行都有归宿，旧文件删掉", legacyFile.exists())
+        assertFalse("进度一起清掉", journal.isPresent())
+    }
+
+    @Test
+    fun `被挡住的条目跨多次收取仍然只挡不删`() {
+        prepare("A")
+        val id = seedUnrecordedPending(0, "A")
+        blockJournalWrites()
+
+        repeat(3) {
+            val round = migrator().run()
+            assertEquals(setOf(id), round.unproven)
+            assertTrue(File(pendingDir, "$id.nentry").exists())
+        }
+        assertEquals("三轮之后还是一条，没有被写重", 1, pendingNames().size)
+    }
+
+    @Test
+    fun `旧条目隔离成功但进度写不进去：这一条仍计入本轮`() {
+        prepare("坏的")
+        blockJournalWrites()
+
+        val result = migrator(codec = FakeCodec(corruptLines = setOf("坏的"))).run()
+
+        assertEquals("legacy_progress_unwritable", result.error)
+        assertEquals("隔离已经发生了，必须报出去", 1, result.quarantined)
+        assertEquals("密文确实进了隔离目录", 1, badDir.listFiles()!!.size)
+    }
+
+    @Test
+    fun `隔离计数跨重试不重复`() {
+        prepare("坏的")
+        blockJournalWrites()
+        assertEquals(
+            1,
+            migrator(codec = FakeCodec(corruptLines = setOf("坏的"))).run().quarantined,
+        )
+
+        unblockJournalWrites()
+        val retry = migrator(codec = FakeCodec(corruptLines = setOf("坏的"))).run()
+
+        assertEquals("已经隔离过的这轮不再计", 0, retry.quarantined)
+        assertEquals("隔离目录里只有那一份", 1, badDir.listFiles()!!.size)
+        assertFalse("补记成功后旧文件应能删掉", legacyFile.exists())
+    }
+
+    @Test
+    fun `隔离成功后遇到密钥不可用：已隔离的仍要计数`() {
+        prepare("坏的", "好的")
+        val codec = FakeCodec(
+            corruptLines = setOf("坏的"),
+            keyUnavailableLines = setOf("好的"),
+        )
+
+        val result = migrator(codec = codec).run()
+
+        assertEquals("keystore_unavailable", result.error)
+        assertEquals("前面已经隔离的那一条不能因为后面失败就漏报", 1, result.quarantined)
+        assertEquals(1, badDir.listFiles()!!.size)
+        assertTrue(legacyFile.exists())
+    }
+
     // ------------------------------------------------------------ 测试替身
 
     /**
@@ -514,10 +669,12 @@ class LegacySpoolMigratorTest {
         var keyAvailable: Boolean = true,
         var corruptLines: Set<String> = emptySet(),
         var retryLines: Set<String> = emptySet(),
+        /** 解到这些行时密钥"正好"不可用：用来测「前面隔离、后面整批停」。 */
+        var keyUnavailableLines: Set<String> = emptySet(),
     ) : LegacySpoolMigrator.Codec {
 
         override fun decode(line: String, entryId: String): LegacySpoolMigrator.Decoded {
-            if (!keyAvailable) {
+            if (!keyAvailable || line in keyUnavailableLines) {
                 return LegacySpoolMigrator.Decoded.KeyUnavailable
             }
             if (line in corruptLines) {

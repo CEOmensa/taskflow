@@ -173,6 +173,55 @@ void main() {
     expect(report.summary, isNot('没有新的系统通知'));
   });
 
+  test('原生报错时已隔离的旧条目不能丢：错误和隔离数都要看得见', () async {
+    final NotificationIngest ingest = await boot();
+    // 旧条目已经进了隔离目录，随后密钥检查失败——这一整轮以错误返回。
+    gateway.corrupt = 1;
+    gateway.legacyPending = 2;
+    gateway.legacyError = 'legacy_progress_unwritable';
+    gateway.drainErrorCode = 'keystore_unavailable';
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.ok, isFalse);
+    expect(report.corrupt, 1, reason: '隔离已经发生了，报错不能把它抹掉');
+    expect(report.legacyPending, 2, reason: '旧队列还剩几条也要如实带出来');
+    expect(report.legacyError, 'legacy_progress_unwritable');
+    expect(report.summary, contains('读取通知队列失败'));
+    expect(report.summary, contains('无法读取'), reason: '隔离数必须出现在用户看到的话里');
+  });
+
+  test('原生报错时旧队列停住的原因也不许丢', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.corrupt = 2;
+    gateway.legacyPending = 3;
+    gateway.legacyError = 'legacy_progress_truncated';
+    gateway.legacyHalted = true;
+    gateway.drainErrorCode = 'keystore_unavailable';
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.legacyHalted, isTrue);
+    expect(report.summary, contains('读取通知队列失败'));
+    expect(report.summary, contains('无法验证完整性'));
+    expect(
+      report.summary,
+      isNot(contains('下次会再试')),
+      reason: '已停住的迁移不会自己恢复',
+    );
+  });
+
+  test('原生报错但这一轮确实什么都没发生：只说错误，不拼多余的话', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.drainErrorCode = 'keystore_unavailable';
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.ok, isFalse);
+    expect(report.corrupt, 0);
+    expect(report.summary, '读取通知队列失败（keystore_unavailable）');
+  });
+
   test('暂存已满：说明会自动继续，不算"没有新通知"', () async {
     final NotificationIngest ingest = await boot();
     gateway.legacyPending = 2;
@@ -255,6 +304,32 @@ void main() {
         spool.contains('if (migration.fatal)'),
         isFalse,
         reason: '进度不可信不该连新通知都收不了',
+      );
+    });
+
+    test('证明不了记过进度的迁移条目不能交给上层确认删除', () {
+      expect(
+        spool.contains('if (migration.unproven.contains(fileId))'),
+        isTrue,
+        reason: '这类条目一旦被确认删除，下一轮进度恢复后会再搬一遍',
+      );
+      expect(
+        spool.contains('continue'),
+        isTrue,
+        reason: '只是跳过这一条，同一批里别的新通知要继续处理',
+      );
+      final String migrator = File(
+        'android/app/src/main/kotlin/cn/edu/cumt/taskflow/LegacySpoolMigrator.kt',
+      ).readAsStringSync();
+      expect(
+        migrator.contains('val unproven: Set<String> = emptySet()'),
+        isTrue,
+        reason: '迁移要把"挡住了哪些"明确交出来，而不是让调用方猜',
+      );
+      expect(
+        migrator.contains('deleteEntryOverride?.invoke(target) ?: target.delete()'),
+        isTrue,
+        reason: '撤销暂存副本不能假定删除一定成功',
       );
     });
   });

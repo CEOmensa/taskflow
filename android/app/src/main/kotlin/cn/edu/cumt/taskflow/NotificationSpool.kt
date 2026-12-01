@@ -703,6 +703,18 @@ object NotificationSpool {
         var unknownFailed = 0
 
         for (file in entries(context)) {
+            val fileId = file.name.removeSuffix(ENTRY_SUFFIX)
+            // 迁移把内容写进了暂存，但**证明不了它记过进度**（进度文件写不进去，
+            // 或者写完后撤销副本也没成功）。这一条不能交出去：上层写库成功就会
+            // 确认删除，而同一行还躺在旧文件里、进度里又没有它——下一轮进度恢复
+            // 可写时会再搬一遍，用户看到重复消息。
+            //
+            // 留在原地、这一轮跳过，等下一次迁移把进度补记上；补记成功后它会自动
+            // 从 unproven 里消失，下一轮正常收取。**只跳过这一条**，同一批里
+            // 与旧迁移无关的新通知照常处理。
+            if (migration.unproven.contains(fileId)) {
+                continue
+            }
             // 1) **读文件**。读不出来是 I/O 问题，不是内容坏了：
             //    旧实现把读失败和 Base64 解析失败一起当成 null，于是
             //    一次临时性的文件错误就把可恢复的通知搬进了隔离目录。
@@ -781,9 +793,8 @@ object NotificationSpool {
                 continue
             }
             // entryId 以文件名为主：JSON 里的那份只用于校验，防止文件被换过。
-            val nameId = file.name.removeSuffix(ENTRY_SUFFIX)
             if (json.optString("entryId").isEmpty()) {
-                json.put("entryId", nameId)
+                json.put("entryId", fileId)
             }
             items.add(jsonToMap(json))
         }
@@ -977,6 +988,8 @@ object NotificationSpool {
         val error: String? = null,
         val halted: Boolean = false,
         val quarantined: Int = 0,
+        /** 暂存里有文件、但证明不了记过进度的条目：这一轮不许交给上层。 */
+        val unproven: Set<String> = emptySet(),
     )
 
     /**
@@ -1061,6 +1074,7 @@ object NotificationSpool {
             error = result.error,
             halted = result.halted,
             quarantined = result.quarantined,
+            unproven = result.unproven,
         )
     }
 

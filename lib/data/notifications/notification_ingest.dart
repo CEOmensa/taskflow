@@ -190,7 +190,11 @@ class NotificationIngestReport {
   /// 界面上写「确认状态未知」，不写「都还在」也不写「都删了」。
   final String? ackError;
 
-  /// 整体失败原因（网关不可用、drain 抛错等）。非空时上面各档都为 0。
+  /// 整体失败原因（网关不可用、drain 抛错等）。
+  ///
+  /// 非空**不代表**其它各档都是 0：原生在报错之前可能已经把旧队列里的坏条目
+  /// 隔离掉了（V2.18.4 补）。所以 [corrupt] / [legacyPending] / [legacyError]
+  /// 这些"已经发生的事实"照样要读，[summary] 也会把它们附在错误后面。
   final String? error;
 
   bool get ok => error == null;
@@ -215,9 +219,16 @@ class NotificationIngestReport {
       unknownFailed;
 
   /// 给用户看的一句话（界面直接用它，避免每处各写一套）。
+  ///
+  /// 错误优先，但**不吞掉这一轮已经发生的事实**：原生可能已经隔离了旧条目、
+  /// 迁移也可能已经停住，只报一句"读取失败"会让用户以为什么都没发生。
   String get summary {
     if (error != null) {
-      return error!;
+      final List<String> facts = _failureFacts();
+      if (facts.isEmpty) {
+        return error!;
+      }
+      return '${error!} · ${facts.join(' · ')}';
     }
     if (total == 0 && ackError == null && legacyPending == 0 && legacyError == null) {
       return '没有新的系统通知';
@@ -270,6 +281,31 @@ class NotificationIngestReport {
       return '没有新的系统通知';
     }
     return parts.join(' · ');
+  }
+
+  /// 整轮报错时仍然要如实说出来的"已经发生的事"。
+  ///
+  /// 只列**确实发生过**的：隔离成功了几条、几条读不出来、旧队列停在哪。
+  /// 一条都没有就返回空表，界面只显示错误本身——不能为了"信息丰富"编一句。
+  List<String> _failureFacts() {
+    final List<String> facts = <String>[];
+    if (corrupt > 0) {
+      facts.add('$corrupt 条暂存内容无法读取，已跳过');
+    }
+    if (stuck > 0) {
+      facts.add('$stuck 条暂存内容读不出且未能移出，仍留在暂存里');
+    }
+    if (readFailed > 0) {
+      facts.add('$readFailed 条暂存这次读不出来，已保留，稍后重试');
+    }
+    if (unknownFailed > 0) {
+      facts.add('$unknownFailed 条处理时出现异常，已保留，稍后重试');
+    }
+    final String? legacyHint = _legacyHint();
+    if (legacyHint != null) {
+      facts.add(legacyHint);
+    }
+    return facts;
   }
 
   /// 旧队列迁移这一档该怎么跟用户说。
@@ -997,8 +1033,20 @@ class NotificationIngest {
     if (!drained.ok) {
       // 原生读队列本身失败：**不能**当成"没有新通知"。项还在暂存里，
       // 用户需要知道这一轮什么都没收到是故障，不是清空了。
+      //
+      // 但**这一轮已经发生的事**要一起留住：旧队列里的坏条目可能已经进了
+      // 隔离目录，迁移也可能已经停住。只回一个错误，等于把这些事实抹掉，
+      // 用户永远不知道那几条内容已经读不出来了。
       return NotificationIngestReport(
         error: drained.errorMessage ?? '读取通知队列失败',
+        corrupt: drained.corrupt,
+        stuck: drained.quarantineFailed,
+        readFailed: drained.readFailed,
+        unknownFailed: drained.unknownFailed,
+        legacyPending: drained.legacyPending,
+        legacyError: drained.legacyError,
+        legacyHalted: drained.legacyHalted,
+        unparsable: drained.invalid,
       );
     }
     if (drained.items.isEmpty && drained.invalidEntryIds.isEmpty) {
