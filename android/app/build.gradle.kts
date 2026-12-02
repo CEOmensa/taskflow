@@ -81,6 +81,10 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // 设备验收用的仪器化测试（真机旧队列构造，见 src/androidTest/java）。
+        // 用自带的 runner，不引 androidx.test：为了验收多拉一堆依赖不值得，
+        // 而且这台机器不一定能联网取依赖。
+        testInstrumentationRunner = "cn.edu.cumt.taskflow.LegacySeedInstrumentation"
     }
 
     signingConfigs {

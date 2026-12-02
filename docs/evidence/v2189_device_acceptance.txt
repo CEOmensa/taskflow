@@ -1,0 +1,167 @@
+TaskFlow v2.18.9 设备验收记录（内部测试包 70046F58…E1212BA6）
+日期：2026-12-02（北京时间）
+设备：emulator-5554 / Android 14 / API 34（ro.build.version.sdk=34）
+被测包：cn.edu.cumt.taskflow 2.18.9（versionCode 51）
+  装机内 base.apk SHA-256 = 70046f58e7607bf46879825ff921d3d14dcbe1efa0edfe540f9b80cfe1212ba6
+  （与 dist/TaskFlow-v2.18.9-internal.apk 一致，内部测试签名，debug 证书，不可发布）
+
+================================================================
+〇、适用范围与限制（先读这一段）
+================================================================
+- 本记录里的"设备验证"全部发生在**模拟器 emulator-5554** 上，
+  用的旧行与副本是**用当前 Keystore 密钥现场构造的密文**，
+  **不是历史真实通知**。
+  → 结论只覆盖"模拟器上用当前 Keystore 密钥构造的密文，验证了暂停与保留行为"；
+    **不能**表述为"真实历史通知的完整迁移已验证通过"。
+- 构造用的仪器化工具（android/app/src/androidTest/）**只允许在专门的测试设备上运行**，
+  且只用于合成场景。它会**改写应用数据**（重写 spool.bin、新增/覆盖 pending/mig_*.nentry），
+  **不能**用于含真实用户数据的设备。详见该目录 README.md。
+- 构造失败时：**中止且不写旧队列与暂存**（模式/确认标记/保留场景校验都在写之前）；
+  唯一可能的写入是工具自己的结果文件 files/legacy_seed_result.txt。
+  判定成败看该文件第一行 status=OK / status=FAILED；
+  **不要拿 `am instrument` 的退出码当判据**（这台镜像上成功与失败都是 0）。
+- 备份 / 复原 / 校验复原的命令见 android/app/src/androidTest/README.md。
+  **中途失败不保证自动恢复**：上一次构造留下的合成内容要靠宿主机备份覆盖回去，
+  再用 SHA-256 逐个核对。
+
+================================================================
+一、覆盖安装（不卸载、不清数据）
+================================================================
+命令：adb install -r dist/TaskFlow-v2.18.9-internal.apk → Success
+
+安装前后逐文件 SHA-256（before = 验收前，after = 覆盖安装后）
+  spool.bin                          5cfde30f…9506e9 → 5cfde30f…9506e9   一致
+  legacy_progress.tsv                f0614881…75644   → f0614881…75644     一致
+  pending/mig_d1cc006f_00001.nentry  d76354d8…41f8d   → d76354d8…41f8d     一致
+  pending/mig_f7efcc2c_00000.nentry  e3b0c442…b855    → e3b0c442…b855      一致（0 字节空文件）
+  taskflow.db                        56fd912d…f815ed  → 56fd912d…f815ed    一致
+  taskflow.dbkey                     10845da1…31acb3  → 10845da1…31acb3    一致
+  bad/                               空               → 空
+  装机内 base.apk                    —                → 70046f58…E1212BA6
+
+备份（宿主机）：build/acceptance_20261202/before/
+  notification_spool/{spool.bin, legacy_progress.tsv, pending/mig_*}
+  taskflow.db, taskflow_notification_listener.xml
+
+================================================================
+二、投递身份与白名单（两次踩坑，记下来）
+================================================================
+1) cmd notification post 以 root（uid 0）发：输出 posting 成功，但
+   dumpsys 里查不到该通知，--verbose 打印
+     "warning: couldn't find notification after enqueueing"
+   → 通知**没有真正落地**，不能拿它当证据。
+2) su 1000 cmd notification post → "permission denied: callingUid=1000"
+   callingPackage=com.android.localtransport"。
+3) 可行身份：su 2000（shell）→ 通知落地，包名 **com.android.shell**
+   NotificationRecord(pkg=com.android.shell user=0 id=2020 tag=… importance=3
+   flags=0x0)  ← flags=0，没有 GROUP_SUMMARY，不会被 App 的分组摘要过滤丢掉。
+4) 白名单：App 的 SharedPreferences 由常驻的监听器进程持有缓存，
+   外部写进去会被它下一次 apply() 覆盖。可靠做法：
+     settings put secure enabled_notification_listeners  <去掉 TaskFlow 那一项>
+     pkill -9 -f cn.edu.cumt.taskflow
+     写 shared_prefs/taskflow_notification_listener.xml（enabled_sources）
+     settings put secure enabled_notification_listeners  <原值>
+   验收后按同样流程把 enabled_sources 移除，恢复到验收前。
+
+================================================================
+三、需求 2：旧队列暂停期间投递真实通知 → 入库 + 确认删除 + 旧队列保留
+================================================================
+前提：旧队列处于暂停（legacy_halted=true，last_error=legacy_rebuild_unproven，
+      legacy_held_back=2）。白名单 = {com.android.shell}。
+
+操作：
+  su 2000 cmd notification post -t 'TaskFlow 验收·来源' 'TaskFlow 验收·标题' 'TaskFlow 验收·正文'
+  → am start 启动 App（bootstrap 拉取）
+
+结果：
+  收取：prefs total_accepted=1
+        pending/1796197871083_000001.nentry（372 字节，真密文）
+  入库：taskflow.db SHA-256 56fd912d…f815ed → a84aa47e…95b9（内容已写入，大小不变）
+  确认删除：拉取后该 .nentry **从 pending/ 消失**（写库后回执删除）
+  旧队列证据仍在：
+        spool.bin            5cfde30f…9506e9（未变）
+        legacy_progress.tsv  f0614881…75644  （未变）
+        pending/mig_* 两个副本哈希均未变
+        bad/                 空
+  迁移仍处于暂停：legacy_halted=true（未被这条新通知解除）
+
+================================================================
+四、需求 1：设置页对「旧内容格式暂不支持」的暂停提示
+================================================================
+怎么造出这一档：暂存密钥 taskflow.notification.spool.v1 在 AndroidKeyStore 里
+不可导出，宿主机造不出可解密的旧行；设备上那两个 mig_* 是上一轮手工塞的**明文字节**。
+可行做法：设备侧**仪器化测试**跑在 App 自己的进程里（uid=10193），用同一把
+Keystore 密钥加密，造出真密文的旧行与副本：
+  旧行明文 = {"title":"unsupported-format",…,"messages":[]} trailing-garbage
+             （尾部多出一段内容：系统 org.json 读得出来，新阅读器整份不认）
+  副本明文 = 去掉尾部内容的同一份 JSON（旧版本迁移时被系统 JSON 重新序列化过）
+
+迁移结果（生产代码，真实密钥）：
+  last_error        = legacy_content_unsupported
+  legacy_halted     = true
+  legacy_held_back  = 3（三个 mig_ 条目全被挡）
+  spool.bin / legacy_progress.tsv / 三个副本  哈希全部未变
+  bad/ 空 —— 没有把「读不全」误当损坏隔离，旧队列一行未删
+
+设置页实际显示（截图 docs/evidence/v2189_acceptance_unsupported_hint.png，逐字）：
+  最近一次异常：旧版本暂存迁移已暂停：至少一条旧内容的格式当前版本处理不了
+  （旧版本可以读），内容原样保留；此前已搬好的条目照常收取
+  另有 3 条旧版本内容已搬入新队列，因旧队列迁移已暂停，暂不收取（内容未丢失）
+核对：没有「迁移进度无法验证」，没有「进度损坏」，没有「本轮一条都没搬」，
+      没有「下一轮再试」；说的是"至少一条"，没有把剩余行都断言成格式不支持。
+
+================================================================
+五、需求 3：高精度数字迁移（旧行高精度 + 副本已被舍入 + 进度不可信）
+================================================================
+构造（同样用当前 Keystore 密钥现场加密的真密文）：
+  旧行明文 = {"title":"high-precision","postTime":9007199254740993,
+               "capturedAt":1730000000000,"score":0.1000000000000000001,"messages":[]}
+  副本明文 = 同一份内容但**已被舍入**：
+             postTime=9007199254740992、score=0.1
+  进度文件仍是坏的（内容 "not a journal"，13 字节）
+  注意：**整数与小数在这一次同时变化**，因此这一次**不能**单独归因到
+        "某一个数字类别"；它证明的是"按字面量比较时两份内容不被判成相同"，
+        而不是"大整数单独会造成误判"或"高精度小数单独会造成误判"。
+        要单独归因，需要再跑两轮只改其中一项的场景（本轮没跑）。
+
+迁移结果（生产代码，真实密钥）：
+  last_error       = legacy_rebuild_unproven
+  legacy_halted    = true
+  legacy_held_back = 4
+  spool.bin（2ed56a28…38f8f）/ legacy_progress.tsv（f0614881…75644）/
+  四个副本（600366f6…4efbd5、d76354d8…41f8d、77fd242d…4c50、e3b0c442…b855）
+  全部哈希未变；bad/ 空
+含义：副本与旧行**没有被判成相同**。若比较退回"按 double 比"，
+      9007199254740993 与 9007199254740992 会相等（double 下都是 2^53），
+      这份副本就会被当成"归宿"，旧队列随后可能被删——现在的行为是保守停下。
+      （"退回 double"这一支本轮未在真机上跑：它需要改代码重打包，超出验收范围。
+        另外本轮整数与小数同时变化，见本节开头。）
+范围提醒：以上是**合成密文**上的结果，不能推广成"真实历史通知的迁移已验证"。
+
+================================================================
+六、复原（设备回到验收前）
+================================================================
+  用宿主机备份覆盖还原 spool.bin / legacy_progress.tsv / 两个 mig_*：
+    哈希与验收前逐字节一致（5cfde30f…、f0614881…、d76354d8…、e3b0c442…）
+  删除构造用的临时文件：files/legacy_seed_mode、files/legacy_probe.dex
+  卸载仪器化测试包：cn.edu.cumt.taskflow.test → Success
+  白名单 enabled_sources 已移除（prefs 结构与验收前一致：
+    legacy_held_back=2、legacy_halted=true，无 enabled_sources）
+  监听器授权配置复原为原值（逐字相同）
+  终态：装机内 base.apk 仍是 70046F58…E1212BA6；bad/ 空；旧队列四件套未变
+  遗留（**保留，如实记录，未删除**）：taskflow.db 里留着本轮那条验收通知
+    （标题 "TaskFlow 验收·标题"，来源 com.android.shell，收取于 2026-12-02 07:51）。
+    它是需求 ② 的证据之一（入库 → 确认删除的同一条）。按要求**继续保留**，
+    不在未经要求时删除；删除它需要动加密数据库，本轮不做。
+
+================================================================
+七、本轮未验证 / 未做
+================================================================
+- **真实历史通知的完整迁移没有在设备上验证过**：设备上的旧行与副本都是
+  用当前 Keystore 密钥现场构造的**合成密文**。
+- 高精度那一轮**整数与小数同时变化**，不能单独归因到某一种数字；
+  要归因需要再跑只改一项的场景。
+- 未验证"把比较退回 double"的回退在真机上的表现（需改代码重打包）
+- 未验证正式签名包（本包是内部测试签名，不可发布）
+- 未发布、未构建新 APK、未提交代码
+- 设备侧探针只用于构造与取证，App 自身行为全部由生产代码路径产生
