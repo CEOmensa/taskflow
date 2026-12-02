@@ -1,0 +1,57 @@
+== 编译探针 ==
+== 打成 dex（含 SpoolContent 与 kotlin-stdlib）==
+== 部署到 /data/local/tmp 并运行 ==
+设备：emulator-5554（Android 14 / API 34）
+C:/Users/Mensa/Desktop/taskflow/build/numeric_probe/classes.dex: 1 file pushed, 0 skipped. 46.1 MB/s (2581908 bytes in 0.053s)
+== 0. 环境 ==
+sdk=34 release=14 abi=x86_64
+
+== 1. 系统 org.json 解析成什么（精度在哪一步丢）==
+1759400000123              -> 1759400000123            Long
+9007199254740993           -> 9007199254740993         Long
+92233720368547758070       -> 9.223372036854776E19     Double
+0.1000000000000000001      -> 0.1                      Double
+100.0                      -> 100.0                    Double
+1e3                        -> 1000.0                   Double
+
+== 2. 解析 → 塞 entryId → 序列化：原文还剩什么 ==
+（改动前的生产路径就是这样重写一遍再比的，重写之后数字已经回不去）
+0.1000000000000000001      -> {"value":0.1,"entryId":"mig_probe_00000"}
+92233720368547758070       -> {"value":9.223372036854776E19,"entryId":"mig_probe_00000"}
+1759400000123              -> {"value":1759400000123,"entryId":"mig_probe_00000"}
+
+== 3. SpoolContent.same 在原文上的判定 ==
+PASS timestamp_same             same=true  期望=true
+PASS timestamp_adjacent         same=false 期望=false
+PASS large_int_2p53             same=false 期望=false
+PASS large_int_19_digits        same=false 期望=false
+PASS large_int_20_digits        same=false 期望=false
+PASS high_precision_decimal     same=false 期望=false
+PASS decimal_same               same=true  期望=true
+PASS different_decimal          same=false 期望=false
+PASS int_vs_high_precision      same=false 期望=false
+PASS int_vs_float               same=true  期望=true
+PASS nested_same                same=true  期望=true
+PASS nested_last_digit          same=false 期望=false
+
+== 4. 重写发生在比较之前：两种生产路径的对照 ==
+（这一节说明为什么不能只改比较函数：重写一次，原文就已经没了）
+改动前：same(rewrite(left), rewrite(right)) = true
+现在：  same(withEntryId(left), withEntryId(right)) = false
+（前者 true 是缺陷本身：改成只做文本级插入后才拿到 false）
+
+== 5. 写法边界：系统 org.json 与 SpoolContent.prepare 的接受范围 ==
+（旧版本用系统 JSON 读，新阅读器更严：两边不一致的那些行不能被当成密文损坏）
+PASS 正常               org.json=true  prepare=Ok
+PASS 前导空格             org.json=true  prepare=Ok
+PASS 尾部换行             org.json=true  prepare=Ok
+PASS 尾部还有内容           org.json=true  prepare=Unsupported
+PASS 未加引号的键           org.json=true  prepare=Unsupported
+PASS 单引号              org.json=true  prepare=Unsupported
+PASS 尾逗号              org.json=false prepare=Corrupt
+PASS BOM              org.json=true  prepare=Unsupported
+PASS 70 层嵌套           org.json=true  prepare=Unsupported
+PASS 数组根节点            org.json=false prepare=Corrupt
+PASS 不是 JSON          org.json=false prepare=Corrupt
+
+checks=23 failures=0

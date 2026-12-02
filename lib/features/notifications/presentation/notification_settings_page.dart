@@ -396,11 +396,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
           if (_auth.legacyHeldBack > 0) ...<Widget>[
             const SizedBox(height: AppSpacing.s),
             Text(
-              _auth.legacyHalted
-                  ? '另有 ${_auth.legacyHeldBack} 条旧版本内容已搬入新队列，'
-                      '因迁移进度无法验证完整性，暂不收取（内容未丢失）'
-                  : '另有 ${_auth.legacyHeldBack} 条旧版本内容已搬入新队列，'
-                      '等迁移把进度补记上之后才会收取（内容未丢失）',
+              _heldBackHint(),
               style: AppTypography.caption(context).copyWith(color: palette.warning),
             ),
           ],
@@ -437,6 +433,28 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     );
   }
 
+  /// 「另有 N 条旧版本内容已搬进新队列、这一轮没交出去」那句话。
+  ///
+  /// 分三档，因为原因不同、用户能做的事也不同：
+  ///
+  /// - 暂停且原因是**格式处理不了**：说"旧队列迁移已暂停"，**不能**说成
+  ///   "迁移进度无法验证"——那是另一类原因，会把人引去核对进度；
+  /// - 暂停且原因是进度类：照实说进度无法验证；
+  /// - 没暂停（只是进度还没补记）：说条件，不承诺"一定会收取"。
+  String _heldBackHint() {
+    final int n = _auth.legacyHeldBack;
+    if (!_auth.legacyHalted) {
+      return '另有 $n 条旧版本内容已搬入新队列，'
+          '等迁移把进度补记上之后才会收取（内容未丢失）';
+    }
+    if (_auth.lastError == 'legacy_content_unsupported') {
+      return '另有 $n 条旧版本内容已搬入新队列，'
+          '因旧队列迁移已暂停，暂不收取（内容未丢失）';
+    }
+    return '另有 $n 条旧版本内容已搬入新队列，'
+        '因迁移进度无法验证完整性，暂不收取（内容未丢失）';
+  }
+
   /// 把原生错误码翻成一句人话。
   ///
   /// 原样显示 `legacy_rebuild_unproven` 对用户没有意义，但也**不能**因此把
@@ -460,6 +478,11 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
         return '旧版本暂存迁移已暂停：无法确认旧文件是否还在';
       case 'legacy_progress_unwritable':
         return '旧版本暂存迁移已暂停：迁移进度写不进磁盘';
+      case 'legacy_content_unsupported':
+        // 三处必须写准：至少一条（不是全部剩余行）、格式处理不了（不是进度
+        // 损坏）、后续暂停（不是本轮一条都没搬——之前的行照常收取）。
+        return '旧版本暂存迁移已暂停：至少一条旧内容的格式当前版本处理不了'
+            '（旧版本可以读），内容原样保留；此前已搬好的条目照常收取';
       case 'keystore_unavailable':
         return '系统密钥暂时不可用，下一轮会再试';
       default:

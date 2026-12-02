@@ -804,8 +804,10 @@ object NotificationSpool {
             // 迁移没完成但不是致命的（写盘失败、隔离失败、旧文件删不掉、暂存满）：
             // 内容都留在原地，如实告诉上层，别让它以为"已经搬完了"。
             "legacyError" to migration.error,
-            // 进度不可信 / 丢失：这一轮一行都没搬，而且不会自己恢复。
-            // 与"迁移没搬完"分开报，界面才能说清"停下来了"而不是"下次会再试"。
+            // 进度不可信 / 丢失 / 至少一行格式当前处理不了：**后续**迁移暂停，
+            // 而且不会自己恢复。注意这不是"本轮一条都没搬"——暂停前搬好的行
+            // 仍在 items 里照常交给上层。与"迁移没搬完"分开报，界面才能说清
+            // "停下来了"而不是"下次会再试"。
             "legacyHalted" to migration.halted,
             // 被挡下、这一轮不交给上层的旧迁移条目有几条。它们**确实在暂存里**
             // （读得出来、写得进去），只是证明不了记过进度；不报的话用户只会
@@ -990,10 +992,14 @@ object NotificationSpool {
     /**
      * 迁移结果。
      *
-     * [halted] 表示「进度不可信，这一轮一条都没搬」：调用方必须停止搬迁这张
-     * 旧表、保留旧文件，并如实上报。
+     * [halted] 表示「这张旧表的**后续**迁移已暂停，且不会自己恢复」：进度不可信、
+     * 旧文件状态说不清，或至少一行旧内容的写法当前阅读器处理不了。
+     * 调用方必须停止继续搬这张旧表、保留旧文件，并如实上报。
      *
-     * **但它不等于「停止收取」**：暂存里原有的条目与进度无关，它们的正文
+     * **但它不等于「这一轮一条都没搬」**：暂停之前已经写进暂存、记过进度的行
+     * 保持已迁移（[unproven] 里没有它们），照常交给 Dart 写库并确认删除。
+     *
+     * **也不等于「停止收取」**：暂存里原有的条目与进度无关，它们的正文
      * 早就在磁盘上了，照样可以交给 Dart 写库并确认删除。旧实现把两者混为
      * 一谈——进度一旦不可读，连新通知都收不了，用户会以为通知功能坏了。
      *
@@ -1036,15 +1042,32 @@ object NotificationSpool {
                         return LegacySpoolMigrator.Decoded.Corrupt
                     }
                     return when (val opened = openWithReason(blob)) {
-                        is OpenResult.Ok -> try {
-                            val json = JSONObject(String(opened.bytes, Charsets.UTF_8))
-                            json.put("entryId", entryId)
-                            LegacySpoolMigrator.Decoded.Ok(
-                                json.toString().toByteArray(Charsets.UTF_8),
-                            )
-                        } catch (_: Exception) {
-                            // 解密成功、JSON 明确无效：内容确定不可用。
-                            LegacySpoolMigrator.Decoded.Corrupt
+                        is OpenResult.Ok -> {
+                            // V2.18.9：补 entryId 只做文本级插入。走
+                            // JSONObject().put().toString() 会重新序列化，
+                            // 而 Android 的系统 org.json 在解析时就把
+                            // 0.1000000000000000001 舍入成了 0.1，旧行原文
+                            // 会在这里丢掉精度，后面再精确的比较也没用。
+                            //
+                            // 判定交给 [SpoolContent.prepare]：它先问系统
+                            // `org.json` 能不能读（旧版本真正的读法），再问
+                            // 新阅读器能不能处理。两者不一致时是「读不全」，
+                            // 不是「密文坏了」——后者会进隔离，把旧行从队列里
+                            // 挪走，而那种行旧版本本来是读得出来的。
+                            when (val prepared = SpoolContent.prepare(
+                                String(opened.bytes, Charsets.UTF_8),
+                                entryId,
+                            )) {
+                                is SpoolContent.Prepared.Ok -> LegacySpoolMigrator.Decoded.Ok(
+                                    prepared.text.toByteArray(Charsets.UTF_8),
+                                )
+
+                                SpoolContent.Prepared.Corrupt ->
+                                    LegacySpoolMigrator.Decoded.Corrupt
+
+                                SpoolContent.Prepared.Unsupported ->
+                                    LegacySpoolMigrator.Decoded.Unsupported
+                            }
                         }
 
                         is OpenResult.Failed -> when (opened.kind) {
@@ -1095,17 +1118,12 @@ object NotificationSpool {
                     }
                     return when (val opened = openWithReason(blob)) {
                         is OpenResult.Ok -> {
-                            // 副本明文里可能没有 entryId（旧格式），也可能写着
-                            // 别的值。先按与 decode 相同的方式补成本行的 ID 再比，
-                            // 这样"必然加入的字段"不会造成误判，正文也不会被跳过。
-                            val normalized = try {
-                                val json = JSONObject(String(opened.bytes, Charsets.UTF_8))
-                                json.put(SpoolContent.ENTRY_ID, entryId)
-                                json.toString().toByteArray(Charsets.UTF_8)
-                            } catch (_: Exception) {
-                                return LegacySpoolMigrator.CopyCheck.Mismatch
-                            }
-                            if (SpoolContent.same(normalized, expected)) {
+                            // V2.18.9：直接拿解密原文去比。副本里的 `entryId`
+                            // 可能没有（旧格式）、也可能写着别的值，`same` 本来
+                            // 就在顶层不比这个字段；**不要**为了"补成同一行的 ID"
+                            // 先解析再序列化——那一步在 Android 上会把数字舍入，
+                            // 两份不同的内容就可能比成相同。
+                            if (SpoolContent.same(opened.bytes, expected)) {
                                 LegacySpoolMigrator.CopyCheck.Intact
                             } else {
                                 LegacySpoolMigrator.CopyCheck.Mismatch

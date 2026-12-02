@@ -34,8 +34,9 @@ object DrainReport {
      * @param quarantineFailed 读到了、但没能移出暂存的坏条目数。
      * @param readFailed 文件读不出来的条数（原文件还在）。
      * @param unknownFailed 无法归类的异常条数（原文件还在）。
-     * @param legacyHalted 旧队列迁移是否**停住且不会自动恢复**。固定 false
-     *        会让界面把"已暂停"说成"下次会再试"。
+     * @param legacyHalted 旧队列**后续**迁移是否已暂停且不会自动恢复。固定 false
+     *        会让界面把"已暂停"说成"下次会再试"。注意它**不表示**本轮一条都没搬：
+     *        暂停前已搬好的行照样在 items 里，界面不能把它写成"本轮什么都没收到"。
      * @param legacyHeldBack 已搬进新暂存、但本轮不交给上层的旧队列条数。
      * @param quarantinePruneDeferred 隔离目录超限、但为了保住旧队列恢复证据
      *        而没有裁到上限以内。**这是取舍，不是"清理完成"**，必须如实带出。

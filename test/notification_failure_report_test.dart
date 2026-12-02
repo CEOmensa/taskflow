@@ -402,6 +402,64 @@ void main() {
     }
   });
 
+  test('写法读不全：说清是"读不全"不是损坏，也不承诺下一轮就会好', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.legacyPending = 2;
+    gateway.legacyError = 'legacy_content_unsupported';
+    gateway.legacyHalted = true;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.summary, contains('至少有一条'));
+    expect(report.summary, contains('旧版本可以读'), reason: '要说清这行原本是可用的');
+    expect(report.summary, contains('未隔离'), reason: '不能被当成损坏挪走');
+    expect(report.summary, contains('暂停'));
+    expect(
+      report.summary,
+      isNot(contains('下一轮')),
+      reason: '阅读器不会因为时间过去就支持这种写法，不能让人一直等',
+    );
+    expect(
+      report.summary,
+      isNot(contains('进度')),
+      reason: '格式处理不了与迁移进度无关，不能说成进度损坏',
+    );
+    expect(
+      report.summary,
+      isNot(contains('一条都没搬')),
+      reason: '暂停之前搬好的行照常收取，不能暗示本轮什么都没搬',
+    );
+    expect(
+      report.summary,
+      contains('剩余 2 条'),
+      reason: '这 2 条是剩余行数，不能说成"这 2 条格式都不支持"',
+    );
+  });
+
+  test('前一行已搬好、后一行格式不支持：摘要仍要报出本轮新收进来的通知', () async {
+    final NotificationIngest ingest = await boot();
+    // 同批已经正常入库的一条新通知（与旧队列无关）。
+    gateway.queue = <CapturedNotification>[
+      capturedNotification(key: 'k-1', text: '正常的一条'),
+    ];
+    // 旧队列在第 2 行停下：第 1 行已搬好，后面那行读不全。
+    gateway.legacyPending = 2;
+    gateway.legacyError = 'legacy_content_unsupported';
+    gateway.legacyHalted = true;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.added, 1, reason: '旧队列暂停不该拖住新通知');
+    expect(report.legacyHalted, isTrue);
+    expect(
+      report.summary,
+      contains('新增 1 条'),
+      reason: '不能把"后续迁移暂停"说成"本轮一条都没搬"',
+    );
+    expect(report.summary, contains('至少有一条'));
+    expect(report.summary, isNot(contains('本轮没有搬迁任何一条')));
+  });
+
   test('隔离目录没按容量清理：如实说是取舍，不说"已清理"', () async {
     final NotificationIngest ingest = await boot();
     gateway.legacyPending = 2;

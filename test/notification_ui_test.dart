@@ -231,6 +231,29 @@ void main() {
       expect(find.textContaining('下次会再试'), findsNothing);
     });
 
+    testWidgets('格式处理不了：说"至少一条、格式不支持"，不说成进度损坏',
+        (WidgetTester tester) async {
+      final FakeNotificationListenerGateway gateway = gatewayWith(
+        granted: true,
+        connected: true,
+        lastError: 'legacy_content_unsupported',
+        legacyHeldBack: 1,
+        legacyHalted: true,
+      );
+
+      await pumpSettings(tester, gateway);
+
+      expect(find.textContaining('至少一条旧内容的格式当前版本处理不了'), findsOneWidget);
+      // 与迁移进度是两回事：说成"进度无法验证"会把人引去核对进度。
+      expect(
+        find.textContaining('迁移进度无法验证'),
+        findsNothing,
+        reason: '格式不支持不是进度损坏',
+      );
+      // 也不许说成"本轮一条都没搬"——暂停之前搬好的行照常收取。
+      expect(find.textContaining('此前已搬好的条目照常收取'), findsOneWidget);
+    });
+
     testWidgets('首次迁移分不清：界面说"无法判断"，不甩错误码也不猜是哪一种',
         (WidgetTester tester) async {
       final FakeNotificationListenerGateway gateway = gatewayWith(

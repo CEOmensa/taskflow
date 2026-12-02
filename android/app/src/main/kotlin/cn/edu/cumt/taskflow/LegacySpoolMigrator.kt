@@ -72,6 +72,12 @@ typealias LegacyPresence = SpoolRules.LegacyPresence
  * | 进度与标记都不在，也没有任何迁移产物 | 能 | 这是**已证明的**首次迁移 |
  * | 旧文件是否存在说不清 | **不能** | 连"有没有旧数据"都不知道 |
  * | 旧文件读不出来 | **不能** | 读不到不等于没有，保留重试 |
+ * | 某行的写法当前阅读器处理不了（系统 `org.json` 能读） | **不能** | 读不全不等于内容坏了；隔离会把旧版本本来能读的行挪走 |
+ *
+ * 最后一档（[Decoded.Unsupported] / [Proof.Unsupported]）也是**暂停**：
+ * 当前版本处理不了，再等一轮结果不会变。但暂停只作用于这张旧表的**后续**
+ * 迁移——之前已经搬好、且记过进度的行保持已迁移，照常交给上层，
+ * 不会因为后面一行读不全就撤回。
  *
  * 不能继续时**不删任何东西**：`spool.bin` 原样保留、暂存里的 `mig_` 副本
  * 原样保留、进度文件原样保留（坏的那份也留着，删掉等于把线索一起删了）。
@@ -156,6 +162,14 @@ class LegacySpoolMigrator(
          * 传空字节来碰运气——调用方应当报告"核对不了"（[Proof.Unproven] /
          * [Proof.Retry]），保留文件。
          *
+         * ## 数字比较更正（本轮）：两边都必须是**解密原文**
+         *
+         * `SpoolContent.same` 现在按字面量比数字，所以 [expected] 与 [payload]
+         * 解出来的明文都**不能**先经过"解析 → 序列化"：Android 的系统 `org.json`
+         * 在解析阶段就把 `0.1000000000000000001` 舍入成 `Double 0.1`，重写一次
+         * 两份不同的内容就可能比成相同。同理，[entryId] 不再参与比较——顶层的
+         * `entryId` 一律不比，身份由文件名与正文一起确定。
+         *
          * **不能证明时必须返回 [CopyCheck.Mismatch] 或 [CopyCheck.Unavailable]**，
          * 不许猜。返回 `Intact` 的后果是：这一行会被当成有归宿，旧文件随后
          * 可能被删掉。
@@ -197,6 +211,16 @@ class LegacySpoolMigrator(
 
         /** I/O 或说不清的异常：保留原样，不当损坏。 */
         object Retry : Decoded()
+
+        /**
+         * 系统 `org.json` 读得出来，但当前阅读器读不全（未加引号的键、尾逗号、
+         * 尾部还有内容、BOM 等旧写法）。
+         *
+         * **不是损坏**：这一行在旧版本里是能读的，隔离会把它从队列里挪走。
+         * 与 [Retry] 分开是为了如实报告——它不会因为时间过去而变好，要等
+         * 阅读器支持这种写法。
+         */
+        object Unsupported : Decoded()
     }
 
     /**
@@ -206,9 +230,16 @@ class LegacySpoolMigrator(
      * @param quarantined 本轮**新**隔离的行数（调用方拿去累加损坏计数）。
      *        已经隔离过的行下一轮直接跳过，所以这个数不会被重复累加。
      * @param error 没走完的原因；null = 这次干净结束
-     * @param halted 进度不可信 / 进度丢失 / 首次迁移与进度丢失不可区分 /
-     *        旧文件状态说不清：**这一轮一条都没搬**，
-     *        调用方必须停止搬迁这张旧表，并且不能把「这一轮搬过的行」当成已确认。
+     * @param halted 这张旧表的**后续迁移已暂停，且不会自己恢复**：进度不可信 /
+     *        进度丢失 / 首次迁移与进度丢失不可区分 / 旧文件状态说不清 /
+     *        至少一行旧内容的写法当前阅读器处理不了（[Decoded.Unsupported]）。
+     *
+     *        **只指"后续不再搬"**，不指"这一轮一条都没搬"：
+     *        暂停之前已经写进暂存、并且记过进度的行保持已迁移状态，
+     *        照常交给上层写库与确认删除（本轮的 [Result.unproven] 里也没有它们）；
+     *        与旧队列无关的新通知更不受影响。所以界面不能把它说成"本轮什么都没搬"，
+     *        也不能说成"进度损坏"——那只是其中几种原因。
+     *
      *        这个状态**不会自己恢复**，界面不能对它承诺"下次会再试"。
      * @param unproven 暂存里**确实有文件、但我们证明不了它记过进度**的条目
      *        （`entryId` 集合）。这些条目**绝对不能**交给上层写库并确认删除：
@@ -342,6 +373,14 @@ class LegacySpoolMigrator(
                         pending = lines.count { it.isNotBlank() },
                         error = "legacy_retry_later",
                     )
+
+                    // 有旧行的写法当前阅读器处理不了：进度重建不了，这一档
+                    // 不会自己恢复（要等阅读器支持），所以停住并保留全部文件。
+                    Rebuild.Unsupported -> return result(
+                        pending = lines.count { it.isNotBlank() },
+                        error = "legacy_content_unsupported",
+                        halted = true,
+                    )
                 }
             }
 
@@ -408,6 +447,19 @@ class LegacySpoolMigrator(
                         quarantined = quarantinedNow,
                         error = "legacy_retry_later",
                     )
+
+                    // 这一行的写法当前阅读器处理不了（旧版本读得出来）：
+                    // 不隔离、不重写、不删旧文件。
+                    //
+                    // 与 `Decoded.Unsupported` 同一个口径：这是**后续迁移暂停**，
+                    // 不是"本轮什么都没搬"。暂停前搬好的行仍有可信进度，
+                    // 照常交给上层。
+                    Proof.Unsupported -> return result(
+                        pending = countPending(lines, recorded),
+                        quarantined = quarantinedNow,
+                        error = "legacy_content_unsupported",
+                        halted = true,
+                    )
                 }
             }
 
@@ -428,6 +480,20 @@ class LegacySpoolMigrator(
                     pending = countPending(lines, recorded),
                     quarantined = quarantinedNow,
                     error = "legacy_retry_later",
+                )
+
+                // 系统能读、当前阅读器读不全：内容在旧版本里是可用的，不能隔离。
+                // 一行都不删，整张旧表留着，等阅读器支持这种写法再搬。
+                //
+                // **标为暂停**（V2.18.9）：当前版本处理不了这一行，再等一轮
+                // 结果不会变。但"暂停"只作用于这张旧表的**后续**迁移——
+                // 本轮在这之前已经搬好、且记过进度的行保持已迁移，照常收取；
+                // 与旧队列无关的新通知也不受影响。
+                is Decoded.Unsupported -> return result(
+                    pending = countPending(lines, recorded),
+                    quarantined = quarantinedNow,
+                    error = "legacy_content_unsupported",
+                    halted = true,
                 )
 
                 is Decoded.Corrupt -> {
@@ -809,6 +875,10 @@ class LegacySpoolMigrator(
 
                 // 旧行这一轮读不出来：过一会儿可能就能读，别把它当"证明不了"。
                 Proof.Retry -> return Rebuild.Retry
+
+                // 旧行的写法当前阅读器处理不了：不是"证明不了这一条"，
+                // 而是"读不了这一条"，报告要能区分开。
+                Proof.Unsupported -> return Rebuild.Unsupported
             }
         }
         return Rebuild.Done(rebuilt)
@@ -833,6 +903,9 @@ class LegacySpoolMigrator(
          * 用户看到"密钥不可用"会去做和解锁无关的动作。
          */
         object Retry : Rebuild()
+
+        /** 旧行的写法当前阅读器处理不了：进度没法重建，保留全部文件。 */
+        object Unsupported : Rebuild()
     }
 
     /**
@@ -856,6 +929,9 @@ class LegacySpoolMigrator(
 
         /** 旧行这一轮读不出来：下一轮再试，不当成"证明不了"。 */
         object Retry : Proof()
+
+        /** 旧行的写法当前阅读器处理不了：说不清，保留，不隔离也不搬。 */
+        object Unsupported : Proof()
     }
 
     /** 本轮已经算过的文件证据。同一轮里文件不会自己变，重复解密没有意义。 */
@@ -931,6 +1007,7 @@ class LegacySpoolMigrator(
                 is Decoded.Corrupt -> return Proof.Unproven
                 is Decoded.KeyUnavailable -> return Proof.Unavailable
                 is Decoded.Retry -> return Proof.Retry
+                is Decoded.Unsupported -> return Proof.Unsupported
             }
             return when (codec.verifyCopy(entryId, payload, expected)) {
                 CopyCheck.Intact -> Proof.Settled(SpoolRules.LegacyState.Migrated)

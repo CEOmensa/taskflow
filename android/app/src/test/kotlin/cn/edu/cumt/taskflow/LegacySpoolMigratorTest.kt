@@ -1340,6 +1340,157 @@ class LegacySpoolMigratorTest {
         )
     }
 
+    /**
+     * 旧行明文前面带空白（`"\n  {"`）——合法 JSON，旧版本一直读得出来。
+     *
+     * 补 `entryId` 用的是文本级插入，空白要原样留着，数字原文也不能动；
+     * 这一条如果被当成"读不出来"，正常的旧行就会卡住不搬。
+     */
+    @Test
+    fun `旧行明文前有空白：照样迁移，数字原文一个字不动`() {
+        val line = """{"title":"开会","ts":1759400000123}"""
+        prepare(line)
+
+        val result = migrator(codec = LiteralCodec(prefix = "\n  ")).run()
+
+        assertNull("能读的旧行不该被挡住", result.error)
+        val id = entryIdOf(0, line)
+        assertEquals(
+            "\n  {\"entryId\":\"$id\",\"title\":\"开会\",\"ts\":1759400000123}",
+            File(pendingDir, "$id.nentry").readText(Charsets.UTF_8),
+        )
+        assertFalse("搬完才删旧文件", legacyFile.exists())
+    }
+
+    /**
+     * 系统 `org.json` 读得出来、当前阅读器读不全的旧行（尾部还有内容）。
+     *
+     * 这一档**不是损坏**：旧版本能读，隔离会把内容从队列里挪走。必须原样留着，
+     * 并单独报告，而不是混进 `legacy_retry_later`（那句"下一轮再试"不成立，
+     * 因为阅读器不会因为时间过去就支持这种写法）。
+     */
+    @Test
+    fun `旧行的写法当前阅读器读不全：不隔离、不删旧队列，单独报告`() {
+        val line = """{"title":"开会"} 尾巴"""
+        prepare(line)
+
+        val result = migrator(codec = LiteralCodec()).run()
+
+        assertEquals("legacy_content_unsupported", result.error)
+        assertTrue("当前版本处理不了这一行，后续迁移要标为暂停", result.halted)
+        assertEquals("不是损坏，不能算隔离", 0, result.quarantined)
+        assertFalse("隔离目录里不能出现这一行", quarantineFile(0, line).exists())
+        assertTrue("旧队列必须原样留着", legacyFile.exists())
+        assertEquals(line, legacyFile.readText(Charsets.UTF_8))
+        assertTrue("也不许顺手写副本", pendingNames().isEmpty())
+    }
+
+    /**
+     * 前一行正常搬好、后一行读不全、同批还有一条**与旧队列无关**的新通知。
+     *
+     * 这一条盯的是「暂停」的边界（V2.18.9）：
+     *
+     * - 后一行读不全 → 后续迁移暂停（`halted`），旧队列不删、不隔离；
+     * - **暂停前搬好的那一行不能被撤回**：副本还在、进度可信，所以不在
+     *   `unproven` 里，照常交给上层写库并确认删除；
+     * - 同批的新通知本来就不属于这张旧表，不能被连坐挡住；
+     * - `pending` 只数剩下的行，不能把已搬好的也算进去。
+     */
+    @Test
+    fun `前一行成功、后一行不支持、同批有新通知：只暂停后续，已搬好的照常交出去`() {
+        val first = """{"title":"开会","ts":1759400000123}"""
+        val second = """{"title":"下班"} 尾巴"""
+        prepare(first, second)
+        // 同批到的一条新通知：正常收取的条目，ID 不带 mig_ 前缀。
+        val fresh = "1700000000000_000001"
+        File(pendingDir, "$fresh.nentry").writeText("新通知", Charsets.UTF_8)
+
+        val result = migrator(codec = LiteralCodec()).run()
+
+        assertEquals("legacy_content_unsupported", result.error)
+        assertTrue("处理不了的这一行会让后续迁移暂停", result.halted)
+        assertEquals("只剩后面那一行没搬", 1, result.pending)
+        assertTrue("暂停前搬好的行必须留着，不能撤回", copyFile(0, first).isFile)
+        assertFalse("读不全的行不许写副本", copyFile(1, second).exists())
+        assertEquals(
+            "旧队列两行都原样留着",
+            "$first\n$second",
+            legacyFile.readText(Charsets.UTF_8),
+        )
+        assertTrue("这不是坏内容，不许隔离", badDir.listFiles()!!.isEmpty())
+        assertEquals(
+            "已搬好的一行有可信进度，不该被挡住",
+            emptySet<String>(),
+            result.unproven,
+        )
+        assertEquals(
+            "同批的新通知不受影响",
+            "新通知",
+            File(pendingDir, "$fresh.nentry").readText(Charsets.UTF_8),
+        )
+    }
+
+    /** 同一种旧行，但进度不可信：重建走不通时同样不能删、不能隔离。 */
+    @Test
+    fun `进度不可信时遇到读不全的旧行：不重建、不删，旧队列与副本都留着`() {
+        val line = """{"title":"开会"} 尾巴"""
+        prepare(line)
+        val id = entryIdOf(0, line)
+        val copy = """{"entryId":"$id","title":"开会"}"""
+        File(pendingDir, "$id.nentry").writeText(copy, Charsets.UTF_8)
+        corruptJournal()
+
+        val result = migrator(codec = LiteralCodec()).run()
+
+        assertEquals("legacy_content_unsupported", result.error)
+        assertTrue("进度重建不了，只能停", result.halted)
+        assertEquals("旧队列一个字都不能动", line, legacyFile.readText(Charsets.UTF_8))
+        assertEquals("副本也要留着", copy, File(pendingDir, "$id.nentry").readText(Charsets.UTF_8))
+        assertTrue("这一档不是坏内容", badDir.listFiles()!!.isEmpty())
+    }
+
+    /**
+     * 旧行里的高精度数字 vs 副本里已经被舍入的数字。
+     *
+     * 这不是拼出来的组合：V2.18.8 及更早的 `decode()` 走
+     * `JSONObject(明文).put("entryId", id).toString()`，Android 的系统 `org.json`
+     * 一解析就把 `0.1000000000000000001` 变成 `0.1`，于是**当时写下的副本**
+     * 天生是舍入过的。JVM 的 `org.json` 保留精度，复现不了那次舍入，所以这里
+     * 直接把"副本已被舍入"写成输入；解析那一步由设备探针覆盖。
+     *
+     * 期望：证明不了是同一条 → 暂停，旧队列与副本都原样留着。
+     */
+    @Test
+    fun `旧行保留高精度数字、历史副本已被舍入：暂停迁移，旧队列与副本都留着`() {
+        val line = """{"title":"开会","score":0.1000000000000000001}"""
+        prepare(line)
+        val id = entryIdOf(0, line)
+        // 旧版本写下的那一份：内容确实是这一条，但数字在写入时已经被舍入。
+        val worn = """{"entryId":"$id","title":"开会","score":0.1}"""
+        File(pendingDir, "$id.nentry").writeText(worn, Charsets.UTF_8)
+        // 进度不可信：读不出来 → 走"按文件重建"，逐个核对副本。
+        corruptJournal()
+
+        val codec = LiteralCodec()
+        val result = migrator(codec = codec).run()
+
+        assertEquals("legacy_rebuild_unproven", result.error)
+        assertTrue("证明不了就不做决定", result.halted)
+        assertEquals("旧队列一个字都不能动", line, legacyFile.readText(Charsets.UTF_8))
+        assertEquals(
+            "副本也要留着，人工还能比对这两份",
+            worn,
+            copyFile(0, line).readText(Charsets.UTF_8),
+        )
+        assertEquals("不许顺手再写一份副本", listOf(id), pendingNames())
+        assertTrue("这一档是「说不清」，不是坏内容，不进隔离", badDir.listFiles()!!.isEmpty())
+        assertEquals(
+            "交给比较的期望值必须是旧行原文：数字一个字都没被改写",
+            """{"entryId":"$id","title":"开会","score":0.1000000000000000001}""",
+            codec.decoded[id],
+        )
+    }
+
     @Test
     fun `旧行解不开时，副本再完整也不能算归宿`() {
         prepare("A")
@@ -1481,6 +1632,47 @@ class LegacySpoolMigratorTest {
     }
 
     // ------------------------------------------------------------ 测试替身
+
+    /**
+     * 与生产同口径的"明文编解码"，只去掉 AES-GCM。
+     *
+     * 生产 `decode` 是"解密 → 文本级补 `entryId`"，`verifyCopy` 是"解密 →
+     * 用 [SpoolContent.same] 比正文"。这里直接调同样两个函数，所以走的是
+     * **真的判据**，而不是 [FakeCodec] 那种逐字节相等的替身。
+     */
+    private inner class LiteralCodec(
+        /** 解密出来的明文前缀：模拟"旧行原文前后带空白"这种真实写法。 */
+        private val prefix: String = "",
+    ) : LegacySpoolMigrator.Codec {
+
+        /** `decode` 交出去的期望明文：用来确认数字原文没被改写。 */
+        val decoded = LinkedHashMap<String, String>()
+
+        override fun decode(line: String, entryId: String): LegacySpoolMigrator.Decoded =
+            when (val prepared = SpoolContent.prepare(prefix + line, entryId)) {
+                is SpoolContent.Prepared.Ok -> {
+                    decoded[entryId] = prepared.text
+                    LegacySpoolMigrator.Decoded.Ok(prepared.text.toByteArray(Charsets.UTF_8))
+                }
+
+                SpoolContent.Prepared.Corrupt -> LegacySpoolMigrator.Decoded.Corrupt
+
+                SpoolContent.Prepared.Unsupported -> LegacySpoolMigrator.Decoded.Unsupported
+            }
+
+        override fun encode(plain: ByteArray): ByteArray = plain
+
+        override fun verifyCopy(
+            entryId: String,
+            payload: ByteArray,
+            expected: ByteArray,
+        ): LegacySpoolMigrator.CopyCheck =
+            if (SpoolContent.same(payload, expected)) {
+                LegacySpoolMigrator.CopyCheck.Intact
+            } else {
+                LegacySpoolMigrator.CopyCheck.Mismatch
+            }
+    }
 
     /**
      * 明文编解码：只验证编排，不碰 Keystore。

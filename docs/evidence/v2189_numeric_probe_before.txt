@@ -1,0 +1,53 @@
+# 设备侧数字比较探针：改动前的运行结果
+
+设备：`emulator-5554`，Android 14 / API 34（x86_64）
+对象：`a34cfb6` 的 `SpoolContent` 编译产物（`build/app/tmp/kotlin-classes/debug`，改动前）
+时间：2026-12-02 13:27
+命令：`tools/numeric_probe/run.sh`（退出码 1）
+
+> 下面是当时终端输出的原文照录。改动后的运行结果见
+> `v2189_numeric_probe_after.txt`。
+
+```text
+== 0. 环境 ==
+sdk=34 release=14 abi=x86_64
+
+== 1. 系统 org.json 解析成什么（精度在哪一步丢）==
+1759400000123              -> 1759400000123            Long
+9007199254740993           -> 9007199254740993         Long
+92233720368547758070       -> 9.223372036854776E19     Double
+0.1000000000000000001      -> 0.1                      Double
+100.0                      -> 100.0                    Double
+1e3                        -> 1000.0                   Double
+
+== 2. 解析 → 塞 entryId → 序列化：原文还剩什么 ==
+（改动前的生产路径就是这样重写一遍再比的，重写之后数字已经回不去）
+0.1000000000000000001      -> {"value":0.1,"entryId":"mig_probe_00000"}
+92233720368547758070       -> {"value":9.223372036854776E19,"entryId":"mig_probe_00000"}
+1759400000123              -> {"value":1759400000123,"entryId":"mig_probe_00000"}
+
+== 3. SpoolContent.same 在原文上的判定 ==
+PASS timestamp_same             same=true  期望=true
+PASS timestamp_adjacent         same=false 期望=false
+PASS large_int_2p53             same=false 期望=false
+PASS large_int_19_digits        same=false 期望=false
+FAIL large_int_20_digits        same=true  期望=false
+FAIL high_precision_decimal     same=true  期望=false
+PASS decimal_same               same=true  期望=true
+PASS different_decimal          same=false 期望=false
+FAIL int_vs_high_precision      same=true  期望=false
+PASS int_vs_float               same=true  期望=true
+PASS nested_same                same=true  期望=true
+PASS nested_last_digit          same=false 期望=false
+
+== 4. 改动前的生产路径：重写之后再比 ==
+（这一行说明为什么不能只改比较函数：重写发生在比较之前）
+same(rewrite(left), rewrite(right)) = true
+
+checks=12 failures=3
+探针失败（exit=1）
+```
+
+三条失败分别是：20 位相邻大整数、高精度小数、整数与高精度小数混合。
+第 1、2 节记录了精度丢失的位置：**系统 `org.json` 在解析阶段就把字面量转成了
+`Double`**，随后 `JSONObject.toString()` 写下的只能是舍入后的值。
