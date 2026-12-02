@@ -182,6 +182,56 @@ object SpoolRules {
     const val MAX_QUARANTINE_BYTES = 2L * 1024L * 1024L
 
     /**
+     * 旧队列文件（`spool.bin`）的三种状态。
+     *
+     * 分三态而不是两态，是因为「看不见」和「没有」的后果完全相反：
+     *
+     * - [Absent]：父目录列得出来、里面确实没有它。旧队列已经处理完，隔离目录
+     *   里的 `.legacy` 不再被任何人依赖，可以按容量裁。
+     * - [Present]：是个普通文件。迁移可能还要用它恢复，`.legacy` 是证据。
+     * - [Unknown]：路径被别的东西占住、父目录列不出来、读的时候抛了异常。
+     *   **这时候不能当成 Absent**：删掉证据是不可逆的，少清理一次只是占点空间。
+     */
+    enum class LegacyPresence { Absent, Present, Unknown }
+
+    /**
+     * 判断旧队列文件的状态，把"能不能看见目录"也作为输入。
+     *
+     * [exists] / [isFile] 来自 `File`；[siblings] 返回父目录的文件名列表，
+     * 返回 `null` 表示**列不出来**（权限、I/O 错误、父目录本身不可读）。
+     *
+     * `File.exists()` 返回 `false` 时，谁也不知道是"没有"还是"看不见"——
+     * 这正是 V2.18.7 里那处 `legacyFileStillPresent()` 的问题：它把两种
+     * 情况都当成了"没有"，于是裁剪会不再保护仍可能被依赖的 `.legacy`。
+     */
+    fun legacyPresence(
+        name: String,
+        exists: Boolean,
+        isFile: Boolean,
+        siblings: () -> List<String>?,
+    ): LegacyPresence {
+        if (exists) {
+            // 有这个东西，但不是普通文件（目录、坏链接）：说不清它是不是旧队列。
+            return if (isFile) LegacyPresence.Present else LegacyPresence.Unknown
+        }
+        val listed = try {
+            siblings()
+        } catch (_: Exception) {
+            null
+        } ?: return LegacyPresence.Unknown
+        return if (listed.contains(name)) LegacyPresence.Present else LegacyPresence.Absent
+    }
+
+    /**
+     * 这个状态下要不要把隔离目录里的 `.legacy` 当证据保护起来。
+     *
+     * **只有确认不存在才放行裁剪**。判断不了就保护——这条规则宁可在磁盘上
+     * 多留几份原文，也不能把恢复要用的东西删掉。
+     */
+    fun protectsLegacyEvidence(presence: LegacyPresence): Boolean =
+        presence != LegacyPresence.Absent
+
+    /**
      * 隔离目录该删掉多少个**最旧的**文件。
      *
      * 隔离目录同样会无界增长：每次读到确定损坏的条目就往里放一份，从来不清理。

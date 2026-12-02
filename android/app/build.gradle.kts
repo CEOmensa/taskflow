@@ -114,8 +114,13 @@ kotlin {
 
 // P4b：选图复制的上限/异常清理在 JVM 上就能测（PickCopy.kt 不依赖 Android 类）。
 // 用缓存里已有的 4.12，避免为了测试去联网拉新依赖。
+//
+// V2.18.8：暂存副本的内容核验（SpoolContent.kt）只依赖 org.json。Android 侧
+// 用系统自带的实现，JVM 单测没有 android.jar 的实体，所以补一个同 API 的
+// 实现进来——这样测试跑的是**生产那一段比较逻辑**，而不是另写一份替身。
 dependencies {
     testImplementation("junit:junit:4.12")
+    testImplementation("org.json:json:20240303")
 }
 
 flutter {

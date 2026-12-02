@@ -3,6 +3,12 @@ package cn.edu.cumt.taskflow
 import java.io.File
 
 /**
+ * 旧队列文件的状态。定义在 [SpoolRules] 里（隔离裁剪也要用同一份判断），
+ * 这里给一个短名字，免得迁移器内部每处都写全限定。
+ */
+typealias LegacyPresence = SpoolRules.LegacyPresence
+
+/**
  * 旧版本单文件队列 → 逐条 `.nentry` 的**迁移编排**。
  *
  * ## 为什么把它从 [NotificationSpool] 里拆出来
@@ -129,26 +135,43 @@ class LegacySpoolMigrator(
          *
          * 这是 V2.18.7 新加的：进度不可信时要靠文件重建，而「同名文件存在」
          * 什么也证明不了——空文件、写了一半的文件、别的条目的文件都可能
-         * 顶着同一个名字。判据必须能回答"完整"和"是这一条"两个问题：
+         * 顶着同一个名字。
          *
-         * - 生产实现：Base64 → AES-GCM 解密（认证标签通过 = 密文完整）→
-         *   JSON 里的 `entryId` 与期望值一致（= 确实是这一条）；
-         * - 测试实现：明文替身，按"内容必须等于该行的明文"判断。
+         * ## V2.18.8 修正：必须比正文，不能只比 ID
+         *
+         * V2.18.7 的生产实现只做两件事：解开（认证通过）→ 比 `entryId`。
+         * 这两点合起来只证明「能解密、自称是这一条」，**正文可以是任何东西**。
+         * 它在进度不可信的重建路径上会把一份"ID 对、内容错"的副本当成归宿，
+         * 随后删掉旧队列——那是唯一完好的内容。
+         *
+         * 所以签名加上 [expected]：**旧行解出来的明文**。判据变成
+         *
+         * - 生产实现：Base64 → AES-GCM 解密（认证通过 = 密文完整）→ 与
+         *   [expected] 逐字段比较（见 [SpoolContent.same]）= 内容真的是这一条；
+         * - 测试实现：明文替身，直接比"内容是否等于 [expected]"。
+         *
+         * [expected] 由调用方先 `decode` 旧行得到。旧行本身解不开时**不要**
+         * 传空字节来碰运气——调用方应当报告"核对不了"（[Proof.Unproven] /
+         * [Proof.Retry]），保留文件。
          *
          * **不能证明时必须返回 [CopyCheck.Mismatch] 或 [CopyCheck.Unavailable]**，
          * 不许猜。返回 `Intact` 的后果是：这一行会被当成有归宿，旧文件随后
          * 可能被删掉。
          */
-        fun verifyCopy(entryId: String, payload: ByteArray): CopyCheck
+        fun verifyCopy(
+            entryId: String,
+            payload: ByteArray,
+            expected: ByteArray,
+        ): CopyCheck
     }
 
     /** 一份暂存副本的核对结果。 */
     sealed class CopyCheck {
-        /** 完整，且确实属于这一条。 */
+        /** 完整，且正文与旧行一致。 */
         object Intact : CopyCheck()
 
         /**
-         * 证明不了：内容为空 / 解不开 / 认证失败 / 不是这一条。
+         * 证明不了：内容为空 / 解不开 / 认证失败 / 正文不是这一条。
          *
          * 这不等于"内容没了"——旧文件里那一行还在，可以按它重写一份。
          * 它只意味着**不能把这份副本当成这一行的归宿**。
@@ -282,6 +305,13 @@ class LegacySpoolMigrator(
                         pending = lines.count { it.isNotBlank() },
                         error = "keystore_unavailable",
                     )
+
+                    // 旧行这一轮读不出来：下一轮再试。用单独的原因码，
+                    // 不要让人以为要去做和解锁有关的事。
+                    Rebuild.Retry -> return result(
+                        pending = lines.count { it.isNotBlank() },
+                        error = "legacy_retry_later",
+                    )
                 }
             }
 
@@ -337,6 +367,13 @@ class LegacySpoolMigrator(
                     // 有副本但证明不了：按"还没搬"处理，下面会按旧行重写一份。
                     // 内容仍在旧文件里，重写不丢东西；反过来把它当归宿才是丢。
                     Proof.Unproven, Proof.None -> Unit
+
+                    // 旧行这一轮读不出来：不写、不删，等下一轮。
+                    Proof.Retry -> return result(
+                        pending = countPending(lines, recorded),
+                        quarantined = quarantinedNow,
+                        error = "legacy_retry_later",
+                    )
                 }
             }
 
@@ -584,34 +621,17 @@ class LegacySpoolMigrator(
      * 特意不写成 `if (!legacyFile.isFile)`：`isFile` 在"文件不存在"和"读不到 /
      * 被目录占住"时都返回 false。把后者当成"不存在"会顺手清掉进度、放行所有
      * 暂存副本——而在读不到的那一刻，旧数据完全可能还好好的躺在那儿。
+     *
+     * V2.18.8 把它挪到 [SpoolRules.legacyPresence]：隔离裁剪那边也要同一个
+     * 判断（那里原来只用了 `exists()`），两边共用一份，才不会一处严一处松；
+     * 挪成纯函数之后，"父目录列不出来"这一档也能在单测里注入。
      */
-    enum class LegacyPresence {
-        /** 确认不存在：父目录列得出来，里面没有这个文件。 */
-        Absent,
-
-        /** 确认是个普通文件。 */
-        Present,
-
-        /** 说不清：路径被别的东西占住、父目录列不出来。 */
-        Unknown,
-    }
-
-    private fun legacyPresence(): LegacyPresence {
-        if (legacyFile.exists()) {
-            return if (legacyFile.isFile) LegacyPresence.Present else LegacyPresence.Unknown
-        }
-        val parent = legacyFile.absoluteFile.parentFile ?: return LegacyPresence.Unknown
-        val siblings = try {
-            parent.list()
-        } catch (_: Exception) {
-            null
-        } ?: return LegacyPresence.Unknown
-        return if (siblings.contains(legacyFile.name)) {
-            LegacyPresence.Present
-        } else {
-            LegacyPresence.Absent
-        }
-    }
+    private fun legacyPresence(): LegacyPresence = SpoolRules.legacyPresence(
+        name = legacyFile.name,
+        exists = legacyFile.exists(),
+        isFile = legacyFile.isFile,
+        siblings = { legacyFile.absoluteFile.parentFile?.list()?.toList() },
+    )
 
     /**
      * 这一批迁移**是不是曾经写过进度**。
@@ -628,6 +648,19 @@ class LegacySpoolMigrator(
      * 反过来，只有标记能证明"进度确实写成过、后来又不见了"。代价是：V2.18.5
      * 及以前写出的进度如果被**手工删掉**，本版本没有标记可依，会当成首次迁移
      * ——交付文档里如实列了这一条，没有当成已解决。
+     */
+    /**
+     * 这一批迁移**是不是曾经写过进度**。
+     *
+     * 只看「开始过」标记。**已知不足**（见交付文档「未解决」）：进度与标记
+     * 可能一起消失（清数据、脚本清目录、两次写之间被杀），而暂存里的 `mig_`
+     * 副本还在。此时这里返回 `false`，系统会按「首次迁移」把旧行逐条当新内容
+     * 处理——解不开的行被隔离、"每行都有归宿"，旧队列随后被删。
+     *
+     * V2.18.8 实测复现过这一条（人为清掉进度与标记、保留旧队列与副本）。
+     * 没有在本轮改成"有 `mig_` 文件就算开始过"，是因为那会让「搬到一半被
+     * 杀、进度还没写」的正常恢复路径从"补进度继续"退化成"永久停下"，
+     * 而后者在 V2.18.7 已有专门用例守着。
      */
     private fun migrationEverStarted(): Boolean = journal.migrationStarted()
 
@@ -709,6 +742,9 @@ class LegacySpoolMigrator(
 
                 // 需要解密才能核对，而密钥现在不可用。
                 Proof.Unavailable -> return Rebuild.KeyUnavailable
+
+                // 旧行这一轮读不出来：过一会儿可能就能读，别把它当"证明不了"。
+                Proof.Retry -> return Rebuild.Retry
             }
         }
         return Rebuild.Done(rebuilt)
@@ -721,11 +757,18 @@ class LegacySpoolMigrator(
         /** 至少一行没有任何副本。 */
         object NoCopy : Rebuild()
 
-        /** 有副本，但核对不上（空 / 半份 / 不是这一条 / 隔离原文不一致）。 */
+        /** 有副本，但核对不上（空 / 半份 / 正文不是这一条 / 隔离原文不一致）。 */
         object Unproven : Rebuild()
 
         /** 核对需要密钥，现在取不到。 */
         object KeyUnavailable : Rebuild()
+
+        /**
+         * 旧行这一轮读不出来（I/O 抖动）。和"密钥取不到"分开报：
+         * 原因码是 `legacy_retry_later`，不是 `keystore_unavailable`——
+         * 用户看到"密钥不可用"会去做和解锁无关的动作。
+         */
+        object Retry : Rebuild()
     }
 
     /**
@@ -741,11 +784,14 @@ class LegacySpoolMigrator(
         /** 没有任何副本。 */
         object None : Proof()
 
-        /** 有副本，但证明不了（空 / 半份 / 不是这一条）。 */
+        /** 有副本，但证明不了（空 / 半份 / 正文不是这一条 / 旧行解不开没法比）。 */
         object Unproven : Proof()
 
         /** 现在核对不了（读失败 / 密钥不可用）。 */
         object Unavailable : Proof()
+
+        /** 旧行这一轮读不出来：下一轮再试，不当成"证明不了"。 */
+        object Retry : Proof()
     }
 
     /** 本轮已经算过的文件证据。同一轮里文件不会自己变，重复解密没有意义。 */
@@ -771,8 +817,41 @@ class LegacySpoolMigrator(
         return verdict
     }
 
+    /**
+     * 一行**没有进度记录时**的文件证据。
+     *
+     * V2.18.8 的改动集中在这里：判断暂存副本时不再只问"能不能解开、ID 对不对"，
+     * 而是先**把旧行解出来**，把那份明文当作期望值交给 [Codec.verifyCopy]。
+     * 旧行解不开时，副本再漂亮也无法比较——那就不猜，报 [Proof.Unproven]
+     * 或 [Proof.Retry]，保留文件。
+     */
     private fun computeProof(entryId: String, line: String): Proof {
         val copy = File(pendingDir, "$entryId${SpoolRules.ENTRY_SUFFIX}")
+        val quarantine = File(badDir, "$entryId$LEGACY_QUARANTINE_SUFFIX")
+
+        // 隔离原文先看：它就是旧队列那一行的原样字节，不需要解密，比较成本最低，
+        // 也不受密钥可用性影响。
+        if (quarantine.isFile) {
+            val stored = try {
+                quarantine.readText(Charsets.UTF_8)
+            } catch (_: Exception) {
+                // 读不出来：不知道它是什么，但也不能因此就说"没有证据"。
+                if (!copy.isFile) {
+                    return Proof.Unavailable
+                }
+                null
+            }
+            if (stored != null && stored.isNotEmpty() && stored == line) {
+                return Proof.Settled(SpoolRules.LegacyState.Quarantined)
+            }
+            if (!copy.isFile) {
+                // 只有一份核对不上的隔离原文：这一行证明不了。
+                return Proof.Unproven
+            }
+            // 隔离原文不一致，但还有副本：交给下面按正文比。副本若真是这一条，
+            // 说明上次是"搬进了暂存"而不是"隔离"，仍然算有归宿。
+        }
+
         if (copy.isFile) {
             val payload = try {
                 copy.readBytes()
@@ -780,24 +859,19 @@ class LegacySpoolMigrator(
                 // 读不出来不代表内容坏了，也不代表它可用。
                 return Proof.Unavailable
             }
-            return when (codec.verifyCopy(entryId, payload)) {
+            // **先解旧行**：没有期望值就没法比正文，这时不许拿副本碰运气。
+            val expected = when (val decoded = codec.decode(line, entryId)) {
+                is Decoded.Ok -> decoded.plain
+                // 旧行本身确定坏掉：这一行要走的路径是隔离，不是"已搬过"。
+                // 副本再完整也不能证明它曾成功搬过——不猜，保守停。
+                is Decoded.Corrupt -> return Proof.Unproven
+                is Decoded.KeyUnavailable -> return Proof.Unavailable
+                is Decoded.Retry -> return Proof.Retry
+            }
+            return when (codec.verifyCopy(entryId, payload, expected)) {
                 CopyCheck.Intact -> Proof.Settled(SpoolRules.LegacyState.Migrated)
                 CopyCheck.Mismatch -> Proof.Unproven
                 CopyCheck.Unavailable -> Proof.Unavailable
-            }
-        }
-        val quarantine = File(badDir, "$entryId$LEGACY_QUARANTINE_SUFFIX")
-        if (quarantine.isFile) {
-            val stored = try {
-                quarantine.readText(Charsets.UTF_8)
-            } catch (_: Exception) {
-                return Proof.Unavailable
-            }
-            // 隔离文件就是旧队列那一行的原文。逐字节比，比"文件在"强得多。
-            return if (stored.isNotEmpty() && stored == line) {
-                Proof.Settled(SpoolRules.LegacyState.Quarantined)
-            } else {
-                Proof.Unproven
             }
         }
         return Proof.None

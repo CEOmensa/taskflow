@@ -355,4 +355,82 @@ class SpoolRulesTest {
         assertNull(SpoolRules.entryIdOrNull(""))
         assertNull(SpoolRules.entryIdOrNull(null))
     }
+
+    // ------------------------------------------------- 旧队列在不在（三态）
+
+    @Test
+    fun `父目录列得出来、里面没有它：确认不存在`() {
+        val verdict = SpoolRules.legacyPresence(
+            name = "spool.bin",
+            exists = false,
+            isFile = false,
+            siblings = { listOf("pending", "bad") },
+        )
+        assertEquals(SpoolRules.LegacyPresence.Absent, verdict)
+    }
+
+    @Test
+    fun `父目录列不出来：判断不了，不能当成不存在`() {
+        // 这正是 V2.18.7 的洞：`File.exists()` 为 false 时说不出是哪种情况，
+        // 而隔离裁剪据此就不再保护 `.legacy`。
+        val verdict = SpoolRules.legacyPresence(
+            name = "spool.bin",
+            exists = false,
+            isFile = false,
+            siblings = { null },
+        )
+        assertEquals(SpoolRules.LegacyPresence.Unknown, verdict)
+    }
+
+    @Test
+    fun `列目录时抛异常：同样算判断不了`() {
+        val verdict = SpoolRules.legacyPresence(
+            name = "spool.bin",
+            exists = false,
+            isFile = false,
+            siblings = { throw IllegalStateException("io") },
+        )
+        assertEquals(SpoolRules.LegacyPresence.Unknown, verdict)
+    }
+
+    @Test
+    fun `文件在、而且是普通文件：确认存在`() {
+        val verdict = SpoolRules.legacyPresence(
+            name = "spool.bin",
+            exists = true,
+            isFile = true,
+            siblings = { emptyList() },
+        )
+        assertEquals(SpoolRules.LegacyPresence.Present, verdict)
+    }
+
+    @Test
+    fun `路径被目录占住：说不清，不当成不存在`() {
+        val verdict = SpoolRules.legacyPresence(
+            name = "spool.bin",
+            exists = true,
+            isFile = false,
+            siblings = { listOf("spool.bin") },
+        )
+        assertEquals(SpoolRules.LegacyPresence.Unknown, verdict)
+    }
+
+    @Test
+    fun `exists 为假但目录里有这个名字：仍然算存在`() {
+        // 竞态或权限抖动下 `exists()` 可能说谎，目录列表更接近事实。
+        val verdict = SpoolRules.legacyPresence(
+            name = "spool.bin",
+            exists = false,
+            isFile = false,
+            siblings = { listOf("spool.bin") },
+        )
+        assertEquals(SpoolRules.LegacyPresence.Present, verdict)
+    }
+
+    @Test
+    fun `只有确认不存在才放行裁剪`() {
+        assertFalse(SpoolRules.protectsLegacyEvidence(SpoolRules.LegacyPresence.Absent))
+        assertTrue(SpoolRules.protectsLegacyEvidence(SpoolRules.LegacyPresence.Present))
+        assertTrue("判断不了时保守保护", SpoolRules.protectsLegacyEvidence(SpoolRules.LegacyPresence.Unknown))
+    }
 }

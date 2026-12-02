@@ -1202,6 +1202,73 @@ class LegacySpoolMigratorTest {
     }
 
     @Test
+    fun `能解开、ID 也对得上、正文却是另一版：不能当归宿，旧队列不删`() {
+        prepare("A", "B")
+        assertEquals(0, migrator(deleteOverride = { false }).run().pending)
+        // 文件名（= entryId）没动，密文也仍然是完整可解的，只有正文被换掉。
+        // 这一档 V2.18.7 的生产实现会判 Intact（它只比 entryId），
+        // 于是重建"成功"、旧队列被删——这条用例守的是编排层不能接受这种证明。
+        copyFile(0, "A").writeText("A 的另一版正文", Charsets.UTF_8)
+        corruptJournal()
+
+        val result = migrator().run()
+
+        assertEquals("legacy_rebuild_unproven", result.error)
+        assertTrue("正文对不上就证明不了这一行搬过", result.halted)
+        assertTrue("旧队列是唯一完好的那份，不许删", legacyFile.exists())
+        assertEquals("A\nB", legacyFile.readText(Charsets.UTF_8))
+        assertTrue(
+            "副本本身也要留着，人工还能拿来比对",
+            copyFile(0, "A").exists(),
+        )
+    }
+
+    @Test
+    fun `旧行解不开时，副本再完整也不能算归宿`() {
+        prepare("A")
+        // 副本内容与旧行一字不差，看起来毫无问题。
+        seedUnrecordedPending(0, "A")
+        corruptJournal()
+
+        // 但旧行这一轮确定解不开：没有"期望正文"可比，凭什么说副本是这一条？
+        val result = migrator(codec = FakeCodec(corruptLines = setOf("A"))).run()
+
+        assertEquals("legacy_rebuild_unproven", result.error)
+        assertTrue(result.halted)
+        assertTrue("说不清就不能动旧文件", legacyFile.exists())
+        assertEquals("A", legacyFile.readText(Charsets.UTF_8))
+    }
+
+    @Test
+    fun `一干二净：没有进度、没有标记、也没有副本，才按首次迁移`() {
+        prepare("A")
+        // 什么都没跑过：这才是真正的首次迁移。
+        val result = migrator().run()
+
+        assertEquals(null, result.error)
+        assertEquals(1, pendingNames().size)
+        assertFalse("首次迁移搬完才删旧文件", legacyFile.exists())
+    }
+
+    @Test
+    fun `旧行这一轮读不出来：报可重试，不当成证明不了`() {
+        prepare("A")
+        seedUnrecordedPending(0, "A")
+        corruptJournal()
+
+        val result = migrator(codec = FakeCodec(retryLines = setOf("A"))).run()
+
+        assertEquals(
+            "读不出来是临时的，原因码不能让人以为要去处理密钥",
+            "legacy_retry_later",
+            result.error,
+        )
+        assertFalse("这一档不是「永远停住」，不该置 halted", result.halted)
+        assertTrue("下一轮还要用它核对，必须原样留着", legacyFile.exists())
+        assertEquals("A", legacyFile.readText(Charsets.UTF_8))
+    }
+
+    @Test
     fun `核对副本时密钥不可用：保留并报告，不重建也不删`() {
         prepare("A", "B")
         assertEquals(0, migrator(deleteOverride = { false }).run().pending)
@@ -1335,7 +1402,11 @@ class LegacySpoolMigratorTest {
         override fun encode(plain: ByteArray): ByteArray? =
             if (keyAvailable) plain else null
 
-        override fun verifyCopy(entryId: String, payload: ByteArray): LegacySpoolMigrator.CopyCheck {
+        override fun verifyCopy(
+            entryId: String,
+            payload: ByteArray,
+            expected: ByteArray,
+        ): LegacySpoolMigrator.CopyCheck {
             if (verifyUnavailable || !keyAvailable) {
                 return LegacySpoolMigrator.CopyCheck.Unavailable
             }
@@ -1344,9 +1415,12 @@ class LegacySpoolMigratorTest {
             } catch (_: Exception) {
                 return LegacySpoolMigrator.CopyCheck.Mismatch
             }
-            val expected = expectedCopies[entryId]
-                ?: return LegacySpoolMigrator.CopyCheck.Mismatch
-            return if (text == expected) {
+            // 生产实现拿"旧行解出来的明文"当期望值（V2.18.8 起比正文，
+            // 不再只比 entryId）。替身照同一个口径：内容必须逐字节等于它。
+            // `expectedCopies` 只在测试想构造"生产会判 Intact、按内容不该判
+            // Intact"的场景时覆盖期望值。
+            val want = expectedCopies[entryId] ?: String(expected, Charsets.UTF_8)
+            return if (text == want) {
                 LegacySpoolMigrator.CopyCheck.Intact
             } else {
                 LegacySpoolMigrator.CopyCheck.Mismatch

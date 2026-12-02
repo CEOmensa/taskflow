@@ -909,54 +909,56 @@ object NotificationSpool {
      *
      * @return 是否因为保护证据而**没能**裁到上限以内。
      */
-    private fun pruneQuarantine(context: Context): Boolean {
-        return try {
-            val dir = badDir(context)
-            val files = dir.listFiles { file: File ->
-                file.isFile &&
-                    (file.name.endsWith(ENTRY_SUFFIX) || file.name.endsWith(LEGACY_QUARANTINE_SUFFIX))
-            } ?: return false
-            if (files.isEmpty()) {
-                return false
-            }
-            // 旧队列还可能在：隔离原文就是恢复时要用的证据。
-            val protectLegacy = legacyFileStillPresent(context)
-            val guarded = if (protectLegacy) {
-                files.filter { it.name.endsWith(LEGACY_QUARANTINE_SUFFIX) }
-            } else {
-                emptyList()
-            }
-            val prunable = if (guarded.isEmpty()) {
-                files.toList()
-            } else {
-                files.filterNot { guarded.contains(it) }
-            }
-            val oldestFirst = prunable.sortedBy { it.lastModified() }
-            val plan = SpoolRules.prunePlan(
-                sizesOldestFirst = oldestFirst.map { it.length() },
-                protectedCount = guarded.size,
-                protectedBytes = guarded.sumOf { it.length() },
-            )
-            for (index in 0 until plan.removeOldest) {
-                oldestFirst[index].delete()
-            }
-            plan.deferred
-        } catch (_: Exception) {
-            // 清理失败不影响这一轮收取。
-            false
-        }
+    /**
+     * 清理隔离目录，返回"删完仍超限"这一事实。
+     *
+     * 具体规则在 [QuarantinePruner] 里（只碰 `File`，因此可以在 JVM 单测里
+     * 注入"旧文件状态不明"来验证不会误删证据）。这里只负责把 Context 侧
+     * 的两样东西取出来：目录与旧队列的状态。
+     */
+    private fun pruneQuarantine(context: Context): Boolean = try {
+        QuarantinePruner.prune(
+            dir = badDir(context),
+            presence = legacyPresence(context),
+        ).deferred
+    } catch (_: Exception) {
+        // 清理失败不影响这一轮收取。
+        false
     }
 
     /**
-     * 旧队列文件还在不在——在就意味着隔离目录里的 `.legacy` 还是证据。
+     * 旧队列文件的状态：在 / 不在 / 判断不了。
      *
-     * 判断不了（拿不到目录）时按"在"处理：少清理一次只是占点空间，
-     * 删掉证据则会让恢复永久停住。
+     * V2.18.7 这里用的是 `File.exists()`，而它返回 `false` 有两种完全不同的
+     * 意思——"确实没有了"和"现在看不见"（目录列不出来、I/O 出错）。把后者
+     * 当成前者，隔离裁剪就会不再保护那些可能还要用的 `.legacy`。
+     *
+     * 现在走 [SpoolRules.legacyPresence]：`exists()` 为假时再列一次父目录，
+     * 列不出来就是 [SpoolRules.LegacyPresence.Unknown]，按"要保护"处理。
      */
-    private fun legacyFileStillPresent(context: Context): Boolean = try {
-        File(spoolRoot(context), LEGACY_FILE).exists()
-    } catch (_: Exception) {
-        true
+    private fun legacyPresence(context: Context): SpoolRules.LegacyPresence {
+        val file = File(spoolRoot(context), LEGACY_FILE)
+        return SpoolRules.legacyPresence(
+            name = file.name,
+            exists = try {
+                file.exists()
+            } catch (_: Exception) {
+                // 连问都问不了：当成判断不了，不是不存在。
+                return SpoolRules.LegacyPresence.Unknown
+            },
+            isFile = try {
+                file.isFile
+            } catch (_: Exception) {
+                false
+            },
+            siblings = {
+                try {
+                    file.absoluteFile.parentFile?.list()?.toList()
+                } catch (_: Exception) {
+                    null
+                }
+            },
+        )
     }
 
     /**
@@ -1041,15 +1043,20 @@ object NotificationSpool {
 
                 /**
                  * 核对暂存里那份副本：解密（GCM 认证通过 = 密文完整）
-                 * + JSON 里的 `entryId` 与期望一致（= 确实是这一条）。
+                 * + 正文与旧行一致（见 [SpoolContent.same]）。
                  *
-                 * 这里**不能**像 [decodeEntry] 那样在 `entryId` 缺失时补上
-                 * 文件名：那是"读取时补全"，而这是"判断能不能当证据"。
-                 * 缺字段、字段不符一律判 [LegacySpoolMigrator.CopyCheck.Mismatch]。
+                 * V2.18.7 这里只比了 `entryId`，那只能证明"自称是这一条"。
+                 * 一份认证有效、ID 相同、正文却是别的东西的副本会被判成
+                 * `Intact`，重建路径据此删掉旧队列，唯一完好的内容就没了。
+                 *
+                 * 现在把旧行**已经解出来的明文**（[expected]）当期望值逐字段比。
+                 * `entryId` 不参与比较：它由 `decode()` 在两侧统一写成本行的 ID，
+                 * 是迁移时必然加入的那一个字段；其余字段一个都不放过。
                  */
                 override fun verifyCopy(
                     entryId: String,
                     payload: ByteArray,
+                    expected: ByteArray,
                 ): LegacySpoolMigrator.CopyCheck {
                     val blob = try {
                         Base64.decode(String(payload, Charsets.UTF_8), Base64.NO_WRAP)
@@ -1062,12 +1069,17 @@ object NotificationSpool {
                     }
                     return when (val opened = openWithReason(blob)) {
                         is OpenResult.Ok -> {
-                            val json = try {
-                                JSONObject(String(opened.bytes, Charsets.UTF_8))
+                            // 副本明文里可能没有 entryId（旧格式），也可能写着
+                            // 别的值。先按与 decode 相同的方式补成本行的 ID 再比，
+                            // 这样"必然加入的字段"不会造成误判，正文也不会被跳过。
+                            val normalized = try {
+                                val json = JSONObject(String(opened.bytes, Charsets.UTF_8))
+                                json.put(SpoolContent.ENTRY_ID, entryId)
+                                json.toString().toByteArray(Charsets.UTF_8)
                             } catch (_: Exception) {
                                 return LegacySpoolMigrator.CopyCheck.Mismatch
                             }
-                            if (json.optString("entryId") == entryId) {
+                            if (SpoolContent.same(normalized, expected)) {
                                 LegacySpoolMigrator.CopyCheck.Intact
                             } else {
                                 LegacySpoolMigrator.CopyCheck.Mismatch
