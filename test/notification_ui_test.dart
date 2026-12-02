@@ -204,6 +204,33 @@ void main() {
       );
     });
 
+    testWidgets('副本核对不上：界面翻成人话，不直接甩错误码',
+        (WidgetTester tester) async {
+      final FakeNotificationListenerGateway gateway = gatewayWith(
+        granted: true,
+        connected: true,
+        lastError: 'legacy_rebuild_unproven',
+        legacyHeldBack: 2,
+        legacyHalted: true,
+      );
+
+      await pumpSettings(tester, gateway);
+
+      expect(
+        find.textContaining('暂存里的副本无法确认完整'),
+        findsOneWidget,
+        reason: '用户看不懂 legacy_rebuild_unproven，但必须知道为什么停住',
+      );
+      expect(
+        find.textContaining('legacy_rebuild_unproven'),
+        findsNothing,
+        reason: '错误码是给日志看的，不该当成给用户的话',
+      );
+      expect(find.textContaining('旧内容原样保留'), findsOneWidget);
+      // 也不能顺手承诺"下次会好"。
+      expect(find.textContaining('下次会再试'), findsNothing);
+    });
+
     testWidgets('没有被挡的条目：不多写一句', (WidgetTester tester) async {
       final FakeNotificationListenerGateway gateway = gatewayWith(
         granted: true,

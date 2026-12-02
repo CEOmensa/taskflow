@@ -383,7 +383,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
           if (_auth.lastError != null) ...<Widget>[
             const SizedBox(height: AppSpacing.s),
             Text(
-              '最近一次异常：${_auth.lastError}',
+              '最近一次异常：${_errorLabel(_auth.lastError!)}',
               style: AppTypography.caption(context).copyWith(color: palette.warning),
             ),
           ],
@@ -435,6 +435,34 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
         ],
       ),
     );
+  }
+
+  /// 把原生错误码翻成一句人话。
+  ///
+  /// 原样显示 `legacy_rebuild_unproven` 对用户没有意义，但也**不能**因此把
+  /// "不知道"写成"没问题"：所以只翻认识的那几个，认不出的原样保留（当诊断
+  /// 信息看）。翻译里也不写"已恢复""不会重复"这类证明不了的保证。
+  String _errorLabel(String code) {
+    switch (code) {
+      case 'legacy_rebuild_unproven':
+        // 进度坏了，暂存里那份副本又证明不了"完整、且是这一条"。
+        // 这时候不删旧文件——旧内容还在原文件里。
+        return '旧版本暂存迁移已暂停：暂存里的副本无法确认完整，旧内容原样保留';
+      case 'legacy_progress_truncated':
+      case 'legacy_progress_unverified':
+      case 'legacy_progress_unreadable':
+        return '旧版本暂存迁移已暂停：迁移进度无法验证完整性';
+      case 'legacy_progress_lost':
+        return '旧版本暂存迁移已暂停：迁移进度文件已不存在';
+      case 'legacy_presence_unknown':
+        return '旧版本暂存迁移已暂停：无法确认旧文件是否还在';
+      case 'legacy_progress_unwritable':
+        return '旧版本暂存迁移已暂停：迁移进度写不进磁盘';
+      case 'keystore_unavailable':
+        return '系统密钥暂时不可用，下一轮会再试';
+      default:
+        return code;
+    }
   }
 
   String _statusHint(NotificationAuthState state) {

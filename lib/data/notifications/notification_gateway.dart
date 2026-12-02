@@ -189,6 +189,7 @@ class NotificationDrainResult {
     this.legacyError,
     this.legacyHalted = false,
     this.legacyHeldBack = 0,
+    this.quarantinePruneDeferred = false,
     this.pending = 0,
     this.errorMessage,
   });
@@ -247,6 +248,12 @@ class NotificationDrainResult {
   /// 迁移证明不了「进度记过这一条」时留在暂存里挡住：交上去会被确认删除，
   /// 而同一行还在旧文件里，下一轮就会被再搬一遍。
   final int legacyHeldBack;
+
+  /// 隔离目录超过保留上限，但为了保住旧队列的恢复证据（`bad/<id>.legacy`）
+  /// 而没有裁到上限以内。
+  ///
+  /// 这是**取舍**，不是"清理完成"：界面不能把它说成一切正常。
+  final bool quarantinePruneDeferred;
 
   /// 原生暂存里还剩下的条目数（含本批与坏项之外的）。
   final int pending;
@@ -531,14 +538,14 @@ class PlatformNotificationListenerGateway
       final Object? raw = await _channel.invokeMethod<Object?>('drain');
       if (raw is Map) {
         final String? failure = _textOrNull(raw['error']);
-        if (failure != null) {
-          // 原生读队列失败：**不能**当成"没有新通知"。项还在暂存里，
-          // 用户需要知道这一轮什么都没收到是故障，不是清空。
-          return NotificationDrainResult(
-            errorMessage: '读取通知队列失败（$failure）',
-          );
-        }
         final _CapturedBatch batch = _capturedOf(raw['items']);
+        // **失败也要把已经发生的事实读出来**（V2.18.7）。
+        //
+        // 原生在提前返回时仍然会带上：隔离了几条、迁移是否停住、挡住了几条。
+        // 旧实现在 `error != null` 时只回一个 errorMessage，其余全部按 0 处理，
+        // 于是「迁移已暂停 + 挡住 4 条」在界面上变成「读取失败」——事实被抹掉。
+        // 上层 [NotificationIngestReport] 的注释明确要求这些字段照常读，
+        // 这里补齐这一层。
         return NotificationDrainResult(
           items: batch.items,
           corrupt: _intOf(raw['corrupt']),
@@ -551,7 +558,9 @@ class PlatformNotificationListenerGateway
           legacyError: _textOrNull(raw['legacyError']),
           legacyHalted: raw['legacyHalted'] == true,
           legacyHeldBack: _intOf(raw['legacyHeldBack']),
+          quarantinePruneDeferred: raw['quarantinePruneDeferred'] == true,
           pending: _intOf(raw['pending']),
+          errorMessage: failure == null ? null : '读取通知队列失败（$failure）',
         );
       }
       // 老原生实现直接返回数组：当成「没有坏项」处理，不要让整批失败。

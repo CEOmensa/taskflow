@@ -32,6 +32,15 @@ class LegacySpoolMigratorTest {
     private lateinit var legacyFile: File
     private lateinit var journal: LegacyProgressJournal
 
+    /**
+     * 每一行**正确的**副本内容（entryId → 明文）。
+     *
+     * 明文替身靠它回答 [LegacySpoolMigrator.Codec.verifyCopy]：内容等于
+     * 这一行的明文才算"完整且是这一条"。生产实现用 AES-GCM 认证 + JSON 里的
+     * `entryId` 回答同一个问题。
+     */
+    private var expectedCopies: Map<String, String> = emptyMap()
+
     private fun prepare(vararg lines: String) {
         root = temp.newFolder("spool")
         pendingDir = File(root, "pending").apply { mkdirs() }
@@ -39,6 +48,11 @@ class LegacySpoolMigratorTest {
         legacyFile = File(root, "spool.bin")
         legacyFile.writeText(lines.joinToString("\n"), Charsets.UTF_8)
         journal = LegacyProgressJournal(File(root, LegacyProgressJournal.FILE_NAME))
+        expectedCopies = lines.withIndex()
+            .filter { it.value.isNotBlank() }
+            .associate { (index, line) ->
+                SpoolRules.legacyEntryId(legacyFile.name, index, SpoolRules.fnv1a32(line)) to line
+            }
     }
 
     private fun migrator(
@@ -182,18 +196,18 @@ class LegacySpoolMigratorTest {
     }
 
     @Test
-    fun `暂存已写入但进度没记：靠文件证据补进度，不重复搬`() {
+    fun `暂存已写入但进度没记：靠核对过的文件证据补进度，不重复搬`() {
         prepare("A", "B")
-        // 模拟「写成功了、记进度前被杀」：B 的目标文件在，进度里却没有它。
+        // 模拟「写成功了、记进度前被杀」：B 的副本内容就是这一行，进度里却没有它。
         val bId = entryIdOf(1, "B")
-        File(pendingDir, "$bId.nentry").writeText("上一次写进去的内容", Charsets.UTF_8)
+        File(pendingDir, "$bId.nentry").writeText("B", Charsets.UTF_8)
 
         // 先让旧文件删不掉，这样进度文件会留下来，能直接看它补了什么。
         val first = migrator(deleteOverride = { false }).run()
 
         assertEquals(0, first.pending)
         assertEquals("legacy_delete_failed", first.error)
-        assertEquals("B 不该被重写一遍", "上一次写进去的内容", File(pendingDir, "$bId.nentry").readText())
+        assertEquals("B 只该有一份副本", "B", File(pendingDir, "$bId.nentry").readText())
         assertEquals(2, pendingNames().size)
         assertEquals(
             "文件就是证据：这一行必须补记为已迁移",
@@ -527,9 +541,13 @@ class LegacySpoolMigratorTest {
     }
 
     /** 模拟「上一轮写完暂存、还没记进度就被杀了」：暂存里有条目，进度里没有。 */
-    private fun seedUnrecordedPending(index: Int, line: String): String {
+    private fun seedUnrecordedPending(
+        index: Int,
+        line: String,
+        content: String = line,
+    ): String {
         val id = entryIdOf(index, line)
-        File(pendingDir, "$id.nentry").writeText(line, Charsets.UTF_8)
+        File(pendingDir, "$id.nentry").writeText(content, Charsets.UTF_8)
         return id
     }
 
@@ -976,9 +994,10 @@ class LegacySpoolMigratorTest {
     @Test
     fun `提前返回时多个未证明副本都要挡住，新通知不受影响`() {
         prepare("A", "B", "C", "D")
-        val idB = seedUnrecordedPending(1, "B")
-        val idC = seedUnrecordedPending(2, "C")
-        val idD = seedUnrecordedPending(3, "D")
+        // 三份副本内容都核对不上：它们是真的"证明不了"，不是"还没核对"。
+        val idB = seedUnrecordedPending(1, "B", "半份")
+        val idC = seedUnrecordedPending(2, "C", "别的内容")
+        val idD = seedUnrecordedPending(3, "D", "")
         val fresh = "0000000000002_000001"
         File(pendingDir, "$fresh.nentry").writeText("新通知", Charsets.UTF_8)
         // 进度完整但为空：迁移可以继续（这不是"不可信"那条路径）。
@@ -1060,6 +1079,223 @@ class LegacySpoolMigratorTest {
         assertTrue("有可信记录就不该挡", result.unproven.isEmpty())
     }
 
+    // ------------------------------ V2.18.7：副本"存在"不等于"可用"
+
+    /**
+     * 这一组针对验收点出的第一条：`rebuildProgressFromFiles` 只判断
+     * `File.isFile`，于是**同名文件存在**就被当成"这一行有归宿"。
+     *
+     * 只要那个文件是空的、半份的、或者根本不是这一行的内容，重建出来的进度
+     * 就是假的：它会让 [LegacySpoolMigrator] 认为每一行都搬完了，然后把
+     * `spool.bin`——唯一还完好的旧内容——删掉。副本随后被当坏条目隔离，
+     * 用户的消息就真的没了。
+     *
+     * 所以先有这一组"必须停下来"的断言，再去改判据。
+     */
+
+    private fun copyFile(index: Int, line: String): File =
+        File(pendingDir, "${entryIdOf(index, line)}.nentry")
+
+    private fun quarantineFile(index: Int, line: String): File =
+        File(badDir, "${entryIdOf(index, line)}${LegacySpoolMigrator.LEGACY_QUARANTINE_SUFFIX}")
+
+    @Test
+    fun `副本是空文件时不得按文件重建进度，更不得删旧文件`() {
+        prepare("A", "B")
+        // 两行都正常搬过；先让旧文件删不掉，进度与副本都留下来。
+        assertEquals(0, migrator(deleteOverride = { false }).run().pending)
+        assertEquals(2, pendingNames().size)
+        // 随后 A 的副本被写空，进度也坏了。
+        copyFile(0, "A").writeText("", Charsets.UTF_8)
+        corruptJournal()
+
+        val result = migrator().run()
+
+        assertEquals("空文件证明不了完整，不能当证据", "legacy_rebuild_unproven", result.error)
+        assertTrue("证明不了就只能停", result.halted)
+        assertTrue("旧文件是唯一完好的内容，一个字节都不能删", legacyFile.exists())
+        assertEquals("A\nB", legacyFile.readText(Charsets.UTF_8))
+        assertEquals("空副本仍留在原地，不替它做决定", 2, pendingNames().size)
+        assertTrue("副本没有被重写", copyFile(0, "A").readText(Charsets.UTF_8).isEmpty())
+    }
+
+    @Test
+    fun `副本只有半份内容时同样不算证据`() {
+        prepare("A", "B")
+        assertEquals(0, migrator(deleteOverride = { false }).run().pending)
+        copyFile(0, "A").writeText("A".dropLast(1) + "半", Charsets.UTF_8)
+        corruptJournal()
+
+        val result = migrator().run()
+
+        assertEquals("legacy_rebuild_unproven", result.error)
+        assertTrue(result.halted)
+        assertTrue("不能因为存在同名文件就删掉唯一完好的旧内容", legacyFile.exists())
+        assertEquals("A\nB", legacyFile.readText(Charsets.UTF_8))
+    }
+
+    @Test
+    fun `一行副本完好、另一行副本为空：整批都不重建`() {
+        prepare("A", "B")
+        assertEquals(0, migrator(deleteOverride = { false }).run().pending)
+        copyFile(1, "B").writeText("", Charsets.UTF_8)
+        corruptJournal()
+
+        val result = migrator().run()
+
+        assertEquals("legacy_rebuild_unproven", result.error)
+        assertTrue(result.halted)
+        assertTrue("B 证明不了，整批就不能继续", legacyFile.exists())
+        assertEquals("A\nB", legacyFile.readText(Charsets.UTF_8))
+    }
+
+    @Test
+    fun `隔离文件内容与对应旧行不一致时不算证据`() {
+        prepare("坏的", "B")
+        assertEquals(
+            0,
+            migrator(
+                codec = FakeCodec(corruptLines = setOf("坏的")),
+                deleteOverride = { false },
+            ).run().pending,
+        )
+        // 隔离文件被换成了别的内容（不是这一行的原文）。
+        quarantineFile(0, "坏的").writeText("另一段内容", Charsets.UTF_8)
+        corruptJournal()
+
+        val result = migrator().run()
+
+        assertEquals("legacy_rebuild_unproven", result.error)
+        assertTrue(result.halted)
+        assertTrue("旧文件必须留着", legacyFile.exists())
+        assertEquals("坏的\nB", legacyFile.readText(Charsets.UTF_8))
+    }
+
+    @Test
+    fun `首次迁移时同名空副本不能当成已搬过`() {
+        prepare("A")
+        // 上一轮写完文件、内容却空了（掉电 / 坏块）；进度里没有它。
+        copyFile(0, "A").writeText("", Charsets.UTF_8)
+
+        val result = migrator().run()
+
+        assertNull(result.error)
+        assertEquals("空副本要按旧行重写，而不是当成已搬", listOf("A"), pendingTexts())
+        assertFalse(legacyFile.exists())
+        assertTrue(result.unproven.isEmpty())
+    }
+
+    @Test
+    fun `副本内容是另一行的：不算证据`() {
+        prepare("A", "B")
+        assertEquals(0, migrator(deleteOverride = { false }).run().pending)
+        // A 的副本被换成了 B 的内容：是一份完整、能解开的东西，但不是这一条。
+        copyFile(0, "A").writeText("B", Charsets.UTF_8)
+        corruptJournal()
+
+        val result = migrator().run()
+
+        assertEquals("legacy_rebuild_unproven", result.error)
+        assertTrue(result.halted)
+        assertTrue("内容对不上就不是归宿，旧文件不能删", legacyFile.exists())
+        assertEquals("A\nB", legacyFile.readText(Charsets.UTF_8))
+    }
+
+    @Test
+    fun `核对副本时密钥不可用：保留并报告，不重建也不删`() {
+        prepare("A", "B")
+        assertEquals(0, migrator(deleteOverride = { false }).run().pending)
+        corruptJournal()
+
+        val result = migrator(codec = FakeCodec(keyAvailable = false)).run()
+
+        assertEquals("keystore_unavailable", result.error)
+        assertFalse("密钥只是暂时取不到，不能报成永远停住", result.halted)
+        assertTrue("核对不了就不做决定", legacyFile.exists())
+        assertEquals(2, pendingNames().size)
+    }
+
+    /**
+     * 从**重建决策**一路走到**读出来并确认删除**，用真实文件跑一遍。
+     *
+     * 只测"重建成功、旧文件被删"是不够的：如果重建出来的记录与暂存里的条目
+     * 对不上，下一轮读的时候会读不出、或者读出来是别的行，用户照样看不到。
+     */
+    @Test
+    fun `按文件重建之后：副本读得出来、能确认删除，不会重搬`() {
+        prepare("A", "B")
+        assertEquals(0, migrator(deleteOverride = { false }).run().pending)
+        corruptJournal()
+
+        val rebuilt = migrator().run()
+
+        assertNull("每一行都有核对通过的副本，可以重建", rebuilt.error)
+        assertTrue("重建成功就不该挡任何副本", rebuilt.unproven.isEmpty())
+        assertFalse("全部有归宿，旧文件可以删了", legacyFile.exists())
+
+        // 生产里这一步是 NotificationSpool.decodeEntry（Keystore）；这里用
+        // 同一套"内容必须对应这一行"的判据，读的是迁移真的写下去的那些文件。
+        val report = SpoolDrainLoop(pendingDir, badDir) { text, id ->
+            if (expectedCopies[id] == text) {
+                SpoolDrainLoop.Decoded.Ok(mapOf("entryId" to id, "text" to text))
+            } else {
+                SpoolDrainLoop.Decoded.Corrupt
+            }
+        }.run(rebuilt.unproven)
+
+        assertEquals("两条都能读出来", 2, report.items.size)
+        assertEquals("不许有读坏的", 0, report.corrupt)
+        assertEquals(setOf("A", "B"), report.items.map { it["text"] }.toSet())
+
+        // Dart 侧写库成功 → 逐条确认删除。
+        for (item in report.items) {
+            assertTrue(File(pendingDir, "${item["entryId"]}.nentry").delete())
+        }
+        assertTrue(pendingNames().isEmpty())
+
+        // 再跑一轮：旧文件没了、暂存空了，干净结束，不会重搬任何一行。
+        val again = migrator().run()
+        assertNull(again.error)
+        assertTrue(again.unproven.isEmpty())
+        assertTrue(pendingNames().isEmpty())
+    }
+
+    // ------------------------------------- V2.18.7：标记的失败与中断
+
+    @Test
+    fun `标记写不进去时迁移整轮停下，不留半条副本`() {
+        prepare("A")
+        // 用同名目录占住标记路径：标记永远建不出来。
+        File(root, LegacyProgressJournal.MARKER_FILE_NAME).mkdirs()
+
+        val result = migrator().run()
+
+        assertEquals("legacy_progress_unwritable", result.error)
+        assertTrue("连「开始过」都记不下，就不能说这一轮搬完了", result.halted)
+        assertTrue("撤销成功，暂存里不留悬空副本", result.unproven.isEmpty())
+        assertTrue(pendingNames().isEmpty())
+        assertTrue("旧文件一行都不能删", legacyFile.exists())
+        assertFalse("进度也不该留下", journal.isPresent())
+    }
+
+    @Test
+    fun `标记在而进度丢了：即使副本已确认删除也不重搬`() {
+        prepare("A", "B")
+        // 正常搬完、记了进度、也落了标记。
+        assertEquals(0, migrator(deleteOverride = { false }).run().pending)
+        // A 被写库并确认删除；随后进度文件丢了，标记还在。
+        File(pendingDir, "${entryIdOf(0, "A")}.nentry").delete()
+        journalFile().delete()
+
+        val result = migrator().run()
+
+        assertEquals("legacy_progress_lost", result.error)
+        assertTrue("说不清 A 收过没有，只能停", result.halted)
+        assertEquals("A 绝不能重搬", 1, pendingNames().size)
+        assertEquals("剩下的那条也没被动过", listOf("B"), pendingTexts())
+        assertTrue("旧文件原样保留", legacyFile.exists())
+    }
+
     // ------------------------------------------------------------ 测试替身
 
     /**
@@ -1067,13 +1303,19 @@ class LegacySpoolMigratorTest {
      *
      * 真实实现里 `encode` 是「AES-GCM + Base64」，这里原样返回明文——
      * 编排代码不知道区别（它只把字节写进文件）。
+     *
+     * [verifyCopy] 是"核对"这一步的替身：生产靠 GCM 认证标签 + JSON 里的
+     * `entryId`，这里靠"内容必须等于这一行的明文"。两边判的是同一件事：
+     * **这份文件完整吗？它确实属于这一条吗？**
      */
-    private class FakeCodec(
+    private inner class FakeCodec(
         var keyAvailable: Boolean = true,
         var corruptLines: Set<String> = emptySet(),
         var retryLines: Set<String> = emptySet(),
         /** 解到这些行时密钥"正好"不可用：用来测「前面隔离、后面整批停」。 */
         var keyUnavailableLines: Set<String> = emptySet(),
+        /** 让核对一律返回"现在核对不了"：模拟密钥在核对阶段不可用。 */
+        var verifyUnavailable: Boolean = false,
     ) : LegacySpoolMigrator.Codec {
 
         override fun decode(line: String, entryId: String): LegacySpoolMigrator.Decoded {
@@ -1092,5 +1334,23 @@ class LegacySpoolMigratorTest {
 
         override fun encode(plain: ByteArray): ByteArray? =
             if (keyAvailable) plain else null
+
+        override fun verifyCopy(entryId: String, payload: ByteArray): LegacySpoolMigrator.CopyCheck {
+            if (verifyUnavailable || !keyAvailable) {
+                return LegacySpoolMigrator.CopyCheck.Unavailable
+            }
+            val text = try {
+                String(payload, Charsets.UTF_8)
+            } catch (_: Exception) {
+                return LegacySpoolMigrator.CopyCheck.Mismatch
+            }
+            val expected = expectedCopies[entryId]
+                ?: return LegacySpoolMigrator.CopyCheck.Mismatch
+            return if (text == expected) {
+                LegacySpoolMigrator.CopyCheck.Intact
+            } else {
+                LegacySpoolMigrator.CopyCheck.Mismatch
+            }
+        }
     }
 }

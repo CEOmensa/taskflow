@@ -273,6 +273,69 @@ class SpoolRulesTest {
         assertEquals(0, remove)
     }
 
+    // --------------------------------- V2.18.7：证据保护优先于容量
+
+    /**
+     * 隔离目录里的 `.legacy` 不只是"坏内容"：旧队列还没搬完时，它是
+     * 「这一行有归宿」的证据。按容量删掉它，会让本来能自动重建的一批
+     * 变成"证据不足、永久暂停"。
+     *
+     * 所以调用方把这类文件放进保护名单：**计容量、不参与删除**。
+     */
+
+    @Test
+    fun `有保护文件时只删可删的那些，保护的一个都不动`() {
+        val plan = SpoolRules.prunePlan(
+            sizesOldestFirst = listOf(10L, 10L, 10L),
+            protectedCount = 2,
+            protectedBytes = 20L,
+            maxEntries = 3,
+            maxBytes = 100L,
+        )
+
+        assertEquals("总数 5 要压到 3，只能删两条可删的", 2, plan.removeOldest)
+        assertFalse("删完就装得下了", plan.deferred)
+    }
+
+    @Test
+    fun `保护文件自己就把容量占满时不删证据，并如实报 deferred`() {
+        val plan = SpoolRules.prunePlan(
+            sizesOldestFirst = listOf(10L),
+            protectedCount = 60,
+            protectedBytes = 0L,
+            maxEntries = 50,
+            maxBytes = 1_000L,
+        )
+
+        assertEquals("可删的那条删掉，剩下的全是证据", 1, plan.removeOldest)
+        assertTrue("删完仍然超限：这是取舍，不能报成清理成功", plan.deferred)
+    }
+
+    @Test
+    fun `没有保护文件时与旧规则完全一致，不改变既有行为`() {
+        val cases = listOf(
+            List(10) { 100L } to 0,
+            List(60) { 10L } to 10,
+            List(5) { 1024L * 1024L } to 3,
+        )
+        for ((sizes, expected) in cases) {
+            assertEquals(
+                "无保护时不能再有额外的裁剪口径",
+                expected,
+                SpoolRules.prunePlan(sizes).removeOldest,
+            )
+            assertEquals(expected, SpoolRules.pruneCount(sizes))
+        }
+    }
+
+    @Test
+    fun `只剩一条且超限时仍然留着它，但要把超限说出来`() {
+        val plan = SpoolRules.prunePlan(listOf(100L), maxEntries = 0, maxBytes = 0)
+
+        assertEquals("最后一条不能删：隔离不等于删除", 0, plan.removeOldest)
+        assertTrue("光留着不等于合规，必须如实上报", plan.deferred)
+    }
+
     // ---------------------------------------------------------------- 确认 ID
 
     @Test

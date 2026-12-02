@@ -60,14 +60,18 @@ import java.io.FileOutputStream
  *
  * 进度文件不存在有两种含义：**还没开始搬**，或者**曾经有、后来丢了**。
  * 只靠这个文件分不出来，所以另写一个不随进度重写的标记文件
- * `legacy_progress.seen`：第一次成功写入进度时创建，整批迁移彻底完成
- * （旧文件已删）时与进度一起删除。于是：
+ * `legacy_progress.seen`：第一次写入进度**之前**创建（见 [write]），整批迁移
+ * 彻底完成（旧文件已删）时与进度一起删除。于是：
  *
  * | 进度 | 标记 | 结论 |
  * |---|---|---|
  * | 在 | 任意 | 按进度本身的完整性判断 |
- * | 不在 | 在 | **进度曾存在后丢失** → 停止迁移 |
- * | 不在 | 不在 | 首次迁移（仍要再看暂存/隔离目录有没有旧队列留下的东西） |
+ * | 不在 | 在 | **进度曾存在后丢失，或两步之间被中断** → 停止迁移 |
+ * | 不在 | 不在 | 首次迁移（是否真有旧内容还要看 `spool.bin` 在不在） |
+ *
+ * 标记是**先**写的，而且写不进去会让整次写入失败。这样「进度写过、标记没写」
+ * 这条会让系统失去区分能力的路径就不存在了。代价是两步之间被中断时，
+ * 下一次会保守停下（标记在、进度不在）——误停可以人工核对，误搬会制造重复。
  *
  * 标记文件解决不了的那一种：进度与标记**同时**丢失、且暂存与隔离目录里
  * 一条旧迁移产物都不剩。此时从文件层面与全新升级完全一样，无法区分。
@@ -344,16 +348,33 @@ class LegacyProgressJournal(
     /**
      * 写一份新的进度（整份重写）。
      *
-     * 成功之后补写「开始过」标记：**先**落进度再落标记，是因为标记只用来
-     * 判断「进度丢没丢过」，晚一步写最多让一次崩溃后的判断退回"首次迁移"
-     * 的旧行为，反过来（先标记后进度）会在首次迁移失败时留下一个永远对不上
-     * 的"开始过"，把正常升级挡在门外。
+     * ## 顺序：标记在前，进度在后（V2.18.7 改了）
+     *
+     * 「开始过」标记记的是一条事实：这一批迁移动过进度。它唯一的用途是
+     * 在进度文件消失之后，把「曾经有、后来丢了」与「从没开始」分开。
+     *
+     * 旧实现反过来——先进度、后标记，而且标记写失败**静默忽略**、仍然返回
+     * 成功。于是「进度成功落盘、标记从未落盘」这条路径上，调用方以为一切可靠，
+     * 实际上已经失去区分能力：等进度哪天丢了，系统会按首次迁移处理，把已经
+     * 入库并确认删除的行再搬一遍。
+     *
+     * 现在标记先落盘，并且**写不进去就整份失败**。代价是首次写入时若在两步
+     * 之间被杀，会留下「标记在、进度不在」，下一次保守停下（见 [LegacySpoolMigrator]
+     * 的恢复边界）——这是刻意选的：误停可以人工核对，误搬会制造重复消息。
      */
     private fun write(entries: Map<String, Record>): Boolean {
         val parent = file.parentFile ?: return false
         if (!parent.isDirectory && !parent.mkdirs()) {
             return false
         }
+
+        // 标记先落。失败就直接放弃，**不要**退回到「先写进度、回头再说」。
+        val hadJournal = file.isFile
+        val markerState = noteStarted()
+        if (markerState == MarkerState.Failed) {
+            return false
+        }
+
         val temp = File(parent, "${file.name}.tmp")
 
         // 记录区单独拼一份：尾部的校验和只覆盖它，不含头部与尾部本身。
@@ -378,26 +399,74 @@ class LegacyProgressJournal(
                 stream.fd.sync()
             }
             if (!renameOver(temp, file)) {
+                dropMarkerIfCreated(markerState, hadJournal)
                 false
             } else {
-                noteStarted()
                 true
             }
         } catch (_: Exception) {
             temp.delete()
+            dropMarkerIfCreated(markerState, hadJournal)
             false
         }
     }
 
-    /** 记下「迁移写过进度」。写不进去不影响本轮迁移本身，只是下次判断会退化。 */
-    private fun noteStarted() {
-        try {
-            if (!marker.isFile) {
-                marker.parentFile?.let { if (!it.isDirectory) it.mkdirs() }
-                marker.writeText(MARKER_VERSION, Charsets.UTF_8)
+    /** 标记这次写没写、有没有、写失败。 */
+    private enum class MarkerState { Present, Created, Failed }
+
+    /**
+     * 落下「迁移写过进度」的标记；返回它现在的状态。
+     *
+     * 写不进去**不能**当成没事：调用方要靠它区分「进度丢过」与「首次迁移」。
+     * 所以这里如实返回 [MarkerState.Failed]，由 [write] 把整次写入判为失败。
+     */
+    private fun noteStarted(): MarkerState {
+        if (marker.isFile) {
+            return MarkerState.Present
+        }
+        val parent = marker.absoluteFile.parentFile ?: return MarkerState.Failed
+        val temp = File(parent, "${marker.name}.tmp")
+        return try {
+            if (!parent.isDirectory && !parent.mkdirs()) {
+                return MarkerState.Failed
+            }
+            // 先写临时文件再改名：中途被杀不会留下半份标记。
+            // 内容不参与判断（只看文件在不在），但仍写一个版本串便于排查。
+            FileOutputStream(temp).use { stream ->
+                stream.write(MARKER_VERSION.toByteArray(Charsets.UTF_8))
+                stream.flush()
+                stream.fd.sync()
+            }
+            if (renameOver(temp, marker)) {
+                MarkerState.Created
+            } else {
+                temp.delete()
+                MarkerState.Failed
             }
         } catch (_: Exception) {
-            // 忽略：标记只是旁证，缺了它退回「按暂存/隔离目录判断」。
+            try {
+                temp.delete()
+            } catch (_: Exception) {
+                // 删不掉临时文件不影响结论。
+            }
+            MarkerState.Failed
+        }
+    }
+
+    /**
+     * 进度没写成时，把这次刚建出来的标记撤掉。
+     *
+     * 只撤**本次新建**、且**原本没有进度文件**的那一个：否则等于把一条真实的
+     * 「曾经开始过」擦掉，那比多一个标记危险得多。
+     */
+    private fun dropMarkerIfCreated(state: MarkerState, hadJournal: Boolean) {
+        if (state != MarkerState.Created || hadJournal || file.exists()) {
+            return
+        }
+        try {
+            marker.delete()
+        } catch (_: Exception) {
+            // 撤不掉就留着：多一条「开始过」最多让下次保守停下。
         }
     }
 

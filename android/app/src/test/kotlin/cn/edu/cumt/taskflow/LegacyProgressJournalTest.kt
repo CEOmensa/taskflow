@@ -438,4 +438,49 @@ class LegacyProgressJournalTest {
             journal().migrationStarted(),
         )
     }
+
+    // ------------------------------------- V2.18.7：标记的失败与两步之间的中断
+
+    @Test
+    fun `标记创建失败时进度写入必须报失败`() {
+        // 用同名目录占住标记路径：临时文件写得进去，改名一定失败。
+        // 旧实现在这里把异常咽掉、仍然返回 true，于是"进度写过"这条事实
+        // 根本没落到盘上，而调用方以为已经可靠了。
+        val markerPath = File(folder.root, LegacyProgressJournal.MARKER_FILE_NAME)
+        markerPath.mkdirs()
+
+        val ok = journal().mark("mig_aaaa0001_00000", LegacyProgressJournal.State.Migrated)
+
+        assertFalse("标记没落盘就不能说进度写成功了", ok)
+        assertFalse(
+            "进度文件也不该留下：留着就是一份「没有标记的进度」，下次没法判断它丢没丢",
+            journal().isPresent(),
+        )
+        assertTrue("占位的目录不能被顺手删掉", markerPath.isDirectory)
+    }
+
+    @Test
+    fun `标记已落盘但进度不存在：这是中断，不是首次迁移`() {
+        // 模拟「标记写完、进度还没写就被杀」。新旧实现都不该把它当成首次迁移。
+        File(folder.root, LegacyProgressJournal.MARKER_FILE_NAME)
+            .writeText("started", Charsets.UTF_8)
+
+        assertTrue("标记在就说明动过进度", journal().migrationStarted())
+        assertTrue(
+            "进度文件不在时读出来是空表（事实），但调用方要靠标记知道这不是首次迁移",
+            journal().load() is LegacyProgressJournal.Snapshot.Ok,
+        )
+    }
+
+    @Test
+    fun `清掉进度时标记也要清，顺序颠倒不会留下假标记`() {
+        val journal = journal()
+        assertTrue(journal.mark("mig_aaaa0001_00000", LegacyProgressJournal.State.Migrated))
+        assertTrue(journal.migrationStarted())
+
+        assertTrue(journal.forget())
+        assertFalse(journal.isPresent())
+        assertFalse("整批结束就只剩「没开始过」这一种解释", journal.migrationStarted())
+        assertTrue("再清一次也算成功（幂等）", journal.forget())
+    }
 }

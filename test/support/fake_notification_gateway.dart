@@ -61,6 +61,9 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
   /// 已搬进新暂存、这一轮却不会被交出来的旧队列条数。
   int legacyHeldBack = 0;
 
+  /// 隔离目录超限、但为保住旧队列恢复证据而没有裁到上限以内。
+  bool quarantinePruneDeferred = false;
+
   /// 结构不合格、`fromMap` 会拒收的条目（模拟坏字段）。
   ///
   /// 它们会出现在 drain 结果之外，但带 entryId：验证「坏项不静默消失、
@@ -149,6 +152,7 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
         legacyError: legacyError,
         legacyHalted: legacyHalted,
         legacyHeldBack: legacyHeldBack,
+        quarantinePruneDeferred: quarantinePruneDeferred,
       );
     }
     // **不删除**：模拟 V2.18「读不删、ack 才删」。
@@ -165,6 +169,7 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
       legacyError: legacyError,
       legacyHalted: legacyHalted,
       legacyHeldBack: legacyHeldBack,
+      quarantinePruneDeferred: quarantinePruneDeferred,
       pending: items.length + invalidEntryIds.length,
     );
   }

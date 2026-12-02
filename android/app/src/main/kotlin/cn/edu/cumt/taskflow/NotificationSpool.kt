@@ -123,6 +123,15 @@ object NotificationSpool {
     private const val LEGACY_FILE = "spool.bin"
 
     /**
+     * 隔离目录里「旧队列原文」的后缀（`bad/<entryId>.legacy`）。
+     *
+     * 旧队列还没搬完时，这些文件是进度损坏后按文件重建的证据，
+     * 不能按容量清理掉。
+     */
+    private const val LEGACY_QUARANTINE_SUFFIX =
+        LegacySpoolMigrator.LEGACY_QUARANTINE_SUFFIX
+
+    /**
      * 单条通知（JSON）序列化后的上限。
      *
      * 64 KiB 的依据：一条通知正文是给人读的，正常聊天/邮件远小于此；
@@ -737,7 +746,9 @@ object NotificationSpool {
             recordCorrupt(report.corrupt)
         }
         // 隔离目录也要有上限：否则它只会越来越大，而里面的内容早已不可恢复。
-        pruneQuarantine(context)
+        // 但旧队列还在时，`.legacy` 是恢复证据，只能计容量、不能删——
+        // 真被证据占满就如实返回 true，不假装清理成功。
+        val pruneDeferred = pruneQuarantine(context)
 
         if (report.keyUnavailable) {
             // 中途密钥不可用：剩下的条目一条都没动，报错让 Dart 下次再试。
@@ -755,6 +766,7 @@ object NotificationSpool {
                 legacyError = migration.error,
                 legacyHalted = migration.halted,
                 legacyHeldBack = migration.unproven.size,
+                quarantinePruneDeferred = pruneDeferred,
             )
         }
 
@@ -778,6 +790,9 @@ object NotificationSpool {
             // （读得出来、写得进去），只是证明不了记过进度；不报的话用户只会
             // 看到"旧内容原样保留"却不知道有一部分已经搬进新队列、暂时收不了。
             "legacyHeldBack" to migration.unproven.size,
+            // 隔离目录超限、但为了保住恢复证据而没有裁到上限以内。
+            // 不说的话，界面上一切正常，实际上私有空间在涨。
+            "quarantinePruneDeferred" to pruneDeferred,
         )
     }
 
@@ -880,31 +895,68 @@ object NotificationSpool {
     /**
      * 给隔离目录设上限：超了就从最旧的开始删。
      *
-     * 隔离只保留密文，本来就已经不可恢复，删掉不影响用户能看到的任何东西；
-     * 反过来，不清理会让它随使用时间无限增长。规则在
-     * [SpoolRules.pruneCount] 里（纯函数，有 JVM 单测）。
+     * 隔离的**普通条目**（`.nentry`）只保留密文，本来就已经不可恢复，删掉不影响
+     * 用户能看到的任何东西；反过来，不清理会让它随使用时间无限增长。规则在
+     * [SpoolRules.prunePlan] 里（纯函数，有 JVM 单测）。
      *
-     * 只允许删「真正的隔离文件」（`.nentry` / `.legacy`），不碰临时文件以外
-     * 的任何东西——清理动作出错远比不上误删严重。
+     * ## `.legacy` 在旧队列没搬完之前不能删（V2.18.7）
+     *
+     * 旧队列还在时，`bad/<id>.legacy` 是「这一行已经有归宿」的证据之一：
+     * 进度损坏后要靠它按文件重建（见 [LegacySpoolMigrator]）。按容量把它删了，
+     * 本来能自动重建的一批就变成"证据不足、永久暂停"。所以这一档文件放进
+     * 保护名单，只计容量、不参与删除；如果因此仍然超限，如实返回 true
+     * （`deferred`），不假装清理成功。
+     *
+     * @return 是否因为保护证据而**没能**裁到上限以内。
      */
-    private fun pruneQuarantine(context: Context) {
-        try {
+    private fun pruneQuarantine(context: Context): Boolean {
+        return try {
             val dir = badDir(context)
             val files = dir.listFiles { file: File ->
                 file.isFile &&
-                    (file.name.endsWith(ENTRY_SUFFIX) || file.name.endsWith(".legacy"))
-            } ?: return
-            if (files.size <= 1) {
-                return
+                    (file.name.endsWith(ENTRY_SUFFIX) || file.name.endsWith(LEGACY_QUARANTINE_SUFFIX))
+            } ?: return false
+            if (files.isEmpty()) {
+                return false
             }
-            val oldestFirst = files.sortedBy { it.lastModified() }
-            val remove = SpoolRules.pruneCount(oldestFirst.map { it.length() })
-            for (index in 0 until remove) {
+            // 旧队列还可能在：隔离原文就是恢复时要用的证据。
+            val protectLegacy = legacyFileStillPresent(context)
+            val guarded = if (protectLegacy) {
+                files.filter { it.name.endsWith(LEGACY_QUARANTINE_SUFFIX) }
+            } else {
+                emptyList()
+            }
+            val prunable = if (guarded.isEmpty()) {
+                files.toList()
+            } else {
+                files.filterNot { guarded.contains(it) }
+            }
+            val oldestFirst = prunable.sortedBy { it.lastModified() }
+            val plan = SpoolRules.prunePlan(
+                sizesOldestFirst = oldestFirst.map { it.length() },
+                protectedCount = guarded.size,
+                protectedBytes = guarded.sumOf { it.length() },
+            )
+            for (index in 0 until plan.removeOldest) {
                 oldestFirst[index].delete()
             }
+            plan.deferred
         } catch (_: Exception) {
             // 清理失败不影响这一轮收取。
+            false
         }
+    }
+
+    /**
+     * 旧队列文件还在不在——在就意味着隔离目录里的 `.legacy` 还是证据。
+     *
+     * 判断不了（拿不到目录）时按"在"处理：少清理一次只是占点空间，
+     * 删掉证据则会让恢复永久停住。
+     */
+    private fun legacyFileStillPresent(context: Context): Boolean = try {
+        File(spoolRoot(context), LEGACY_FILE).exists()
+    } catch (_: Exception) {
+        true
     }
 
     /**
@@ -985,6 +1037,54 @@ object NotificationSpool {
                     val sealed = seal(plain) ?: return null
                     return Base64.encodeToString(sealed, Base64.NO_WRAP)
                         .toByteArray(Charsets.UTF_8)
+                }
+
+                /**
+                 * 核对暂存里那份副本：解密（GCM 认证通过 = 密文完整）
+                 * + JSON 里的 `entryId` 与期望一致（= 确实是这一条）。
+                 *
+                 * 这里**不能**像 [decodeEntry] 那样在 `entryId` 缺失时补上
+                 * 文件名：那是"读取时补全"，而这是"判断能不能当证据"。
+                 * 缺字段、字段不符一律判 [LegacySpoolMigrator.CopyCheck.Mismatch]。
+                 */
+                override fun verifyCopy(
+                    entryId: String,
+                    payload: ByteArray,
+                ): LegacySpoolMigrator.CopyCheck {
+                    val blob = try {
+                        Base64.decode(String(payload, Charsets.UTF_8), Base64.NO_WRAP)
+                    } catch (_: Exception) {
+                        return LegacySpoolMigrator.CopyCheck.Mismatch
+                    }
+                    if (blob.size <= IV_BYTES) {
+                        // 连 IV 都不够：确定不完整，不是"暂时读不了"。
+                        return LegacySpoolMigrator.CopyCheck.Mismatch
+                    }
+                    return when (val opened = openWithReason(blob)) {
+                        is OpenResult.Ok -> {
+                            val json = try {
+                                JSONObject(String(opened.bytes, Charsets.UTF_8))
+                            } catch (_: Exception) {
+                                return LegacySpoolMigrator.CopyCheck.Mismatch
+                            }
+                            if (json.optString("entryId") == entryId) {
+                                LegacySpoolMigrator.CopyCheck.Intact
+                            } else {
+                                LegacySpoolMigrator.CopyCheck.Mismatch
+                            }
+                        }
+
+                        is OpenResult.Failed -> when (opened.kind) {
+                            SpoolRules.FailureKind.AuthFailed ->
+                                LegacySpoolMigrator.CopyCheck.Mismatch
+
+                            // 密钥取不到 / 读失败：现在核对不了，不代表副本坏了。
+                            SpoolRules.FailureKind.KeyUnavailable,
+                            SpoolRules.FailureKind.IoError,
+                            SpoolRules.FailureKind.Unknown,
+                            -> LegacySpoolMigrator.CopyCheck.Unavailable
+                        }
+                    }
                 }
             },
             maxLineBytes = MAX_LINE_BYTES,

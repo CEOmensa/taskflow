@@ -92,10 +92,30 @@ class DrainReportTest {
         for (key in listOf(
             "items", "corrupt", "quarantineFailed", "readFailed", "unknownFailed",
             "pending", "legacyPending", "legacyError", "legacyHalted",
-            "legacyHeldBack", "error",
+            "legacyHeldBack", "quarantinePruneDeferred", "error",
         )) {
             assertTrue("缺字段 $key 会让 Dart 侧按 0 处理，等于悄悄改口径", report.containsKey(key))
         }
         assertFalse(report.containsKey("legacyFatal"))
+    }
+
+    @Test
+    fun `为保住恢复证据而没裁到上限，要如实带出这个取舍`() {
+        val deferred = DrainReport.earlyReturn(
+            pending = 2,
+            legacyPending = 3,
+            error = "keystore_unavailable",
+            legacyError = "legacy_progress_truncated",
+            legacyHalted = true,
+            quarantinePruneDeferred = true,
+        )
+
+        assertEquals(
+            "删了证据就等于把可恢复变成不可恢复，界面必须知道这次没按容量清理",
+            true,
+            deferred["quarantinePruneDeferred"],
+        )
+        // 没发生的事不许编。
+        assertEquals(false, DrainReport.earlyReturn(0, 0, "drain_failed")["quarantinePruneDeferred"])
     }
 }

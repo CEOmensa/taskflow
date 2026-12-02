@@ -96,6 +96,7 @@ class NotificationIngestReport {
     this.legacyError,
     this.legacyHalted = false,
     this.legacyHeldBack = 0,
+    this.quarantinePruneDeferred = false,
     this.retryPending = 0,
     this.ackError,
     this.error,
@@ -185,6 +186,14 @@ class NotificationIngestReport {
   /// 必须报出来：这批内容**确实在暂存里**、读得出来，只是这一轮不收取。
   /// 不报的话，用户只看到「旧内容原样保留」，不知道有一部分已经换了个地方待着。
   final int legacyHeldBack;
+
+  /// 隔离目录超限、但为保住旧队列恢复证据（`bad/<id>.legacy`）而没有裁到
+  /// 上限以内。
+  ///
+  /// 这是**取舍**：删掉证据会让本来能自动重建的一批变成永久暂停，所以宁可
+  /// 让隔离目录大一点。但它同样**不是"清理完成"**——必须说出来，否则用户
+  /// 只看到一切正常，实际上私有空间在涨。
+  final bool quarantinePruneDeferred;
 
   /// 「这轮没拿到确认结果」的条数：**确认状态未知或待核对**。
   ///
@@ -280,6 +289,10 @@ class NotificationIngestReport {
     if (legacyHint != null) {
       parts.add(legacyHint);
     }
+    final String pruneFact = _pruneDeferredFact();
+    if (pruneFact.isNotEmpty) {
+      parts.add(pruneFact);
+    }
     if (failed > 0) {
       parts.add('$failed 条保存失败，已留在暂存里等下次重试');
     }
@@ -317,7 +330,23 @@ class NotificationIngestReport {
     if (legacyHint != null) {
       facts.add(legacyHint);
     }
+    final String pruneFact = _pruneDeferredFact();
+    if (pruneFact.isNotEmpty) {
+      facts.add(pruneFact);
+    }
     return facts;
+  }
+
+  /// 隔离目录没按容量裁到上限以内的那句话。
+  ///
+  /// 只在真的发生时才出现。措辞必须点明**原因**（旧队列还没搬完、里面的原文
+  /// 是恢复证据）和**取舍**（宁可多占空间也不删证据），不能写成"已清理"。
+  String _pruneDeferredFact() {
+    if (!quarantinePruneDeferred) {
+      return '';
+    }
+    return '隔离目录超过保留上限，但旧版本队列还没搬完，其中保留的原文是恢复依据，'
+        '暂时没有按容量清理';
   }
 
   /// 旧队列迁移这一档该怎么跟用户说。
@@ -359,6 +388,12 @@ class NotificationIngestReport {
         // 连"旧文件还在不在"都判断不了（路径读不出 / 被别的东西占住）。
         base = '无法确认旧版本暂存文件是否还在（读取异常），已暂停搬迁；'
             '暂存里已有的内容不受影响';
+      case 'legacy_rebuild_unproven':
+        // 进度坏了，本来想按文件重建；但暂存里那份副本证明不了"完整、且是
+        // 这一条"（空文件 / 半份 / 别的条目 / 与隔离原文不符）。
+        // 这时删旧文件就会把唯一完好的内容弄丢，所以停下来。
+        base = '旧版本暂存的迁移进度无法验证完整性，暂存里保存的副本也无法确认'
+            '是否完整，已暂停搬迁；旧内容（$n 条）仍原样保留在原文件里';
       case 'legacy_read_failed':
         base = '旧版本暂存文件这次读不出来，本轮没有搬迁任何一条；旧文件未被删除';
       case 'spool_full':
@@ -412,6 +447,7 @@ class NotificationIngestReport {
     Object? legacyError = _unset,
     bool? legacyHalted,
     int? legacyHeldBack,
+    bool? quarantinePruneDeferred,
     int? unparsable,
     int? retryPending,
     String? ackError,
@@ -433,6 +469,8 @@ class NotificationIngestReport {
           identical(legacyError, _unset) ? this.legacyError : legacyError as String?,
       legacyHalted: legacyHalted ?? this.legacyHalted,
       legacyHeldBack: legacyHeldBack ?? this.legacyHeldBack,
+      quarantinePruneDeferred:
+          quarantinePruneDeferred ?? this.quarantinePruneDeferred,
       retryPending: retryPending ?? this.retryPending,
       ackError: ackError ?? this.ackError,
       error: error,
@@ -1105,6 +1143,7 @@ class NotificationIngest {
         legacyError: drained.legacyError,
         legacyHalted: drained.legacyHalted,
         legacyHeldBack: drained.legacyHeldBack,
+        quarantinePruneDeferred: drained.quarantinePruneDeferred,
         unparsable: drained.invalid,
       );
     }
@@ -1119,6 +1158,7 @@ class NotificationIngest {
         legacyError: drained.legacyError,
         legacyHalted: drained.legacyHalted,
         legacyHeldBack: drained.legacyHeldBack,
+        quarantinePruneDeferred: drained.quarantinePruneDeferred,
         unparsable: drained.invalid,
       );
     }
@@ -1133,6 +1173,7 @@ class NotificationIngest {
       legacyError: drained.legacyError,
       legacyHalted: drained.legacyHalted,
       legacyHeldBack: drained.legacyHeldBack,
+      quarantinePruneDeferred: drained.quarantinePruneDeferred,
       invalid: drained.invalid,
       extraAckable: drained.invalidEntryIds,
     );
@@ -1190,6 +1231,7 @@ class NotificationIngest {
     String? legacyError,
     bool legacyHalted = false,
     int legacyHeldBack = 0,
+    bool quarantinePruneDeferred = false,
     int invalid = 0,
     List<String> extraAckable = const <String>[],
   }) async {
@@ -1202,6 +1244,7 @@ class NotificationIngest {
       legacyError: legacyError,
       legacyHalted: legacyHalted,
       legacyHeldBack: legacyHeldBack,
+      quarantinePruneDeferred: quarantinePruneDeferred,
       unparsable: outcome.report.unparsable + invalid,
     );
     final List<String> ackable = <String>[

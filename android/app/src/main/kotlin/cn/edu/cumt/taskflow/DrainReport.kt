@@ -37,6 +37,8 @@ object DrainReport {
      * @param legacyHalted 旧队列迁移是否**停住且不会自动恢复**。固定 false
      *        会让界面把"已暂停"说成"下次会再试"。
      * @param legacyHeldBack 已搬进新暂存、但本轮不交给上层的旧队列条数。
+     * @param quarantinePruneDeferred 隔离目录超限、但为了保住旧队列恢复证据
+     *        而没有裁到上限以内。**这是取舍，不是"清理完成"**，必须如实带出。
      */
     fun earlyReturn(
         pending: Int,
@@ -49,6 +51,7 @@ object DrainReport {
         legacyError: String? = null,
         legacyHalted: Boolean = false,
         legacyHeldBack: Int = 0,
+        quarantinePruneDeferred: Boolean = false,
     ): Map<String, Any?> = mapOf(
         "items" to emptyList<Map<String, Any?>>(),
         "corrupt" to corrupt,
@@ -60,6 +63,7 @@ object DrainReport {
         "legacyError" to legacyError,
         "legacyHalted" to legacyHalted,
         "legacyHeldBack" to legacyHeldBack,
+        "quarantinePruneDeferred" to quarantinePruneDeferred,
         "error" to error,
     )
 }

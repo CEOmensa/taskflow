@@ -33,19 +33,24 @@ import java.io.File
  * 满了就停在原地：旧内容一条不丢，等上层把暂存条目写库并确认删除、
  * 腾出空间之后，下一轮接着搬。
  *
- * ## 证据分级（V2.18.6）
+ * ## 证据分级（V2.18.7：文件存在不再等于"有归宿"）
  *
- * 「这一行搬过了」只认两种证据，而且**都必须是真的能证明**：
+ * 「这一行搬过了」只认**能证明**的两种证据：
  *
  * | 证据 | 能证明什么 | 不能证明什么 |
  * |---|---|---|
- * | 进度记录（且 [LegacyProgressJournal.Snapshot.trusted]） | 这一行确实走过「写暂存」这一步 | 暂存副本现在还在不在 |
- * | 暂存里那个目标文件存在 | 这一行至少写过暂存 | 是否已经被写库、被确认删除 |
+ * | 进度记录（且 [LegacyProgressJournal.Snapshot.trusted]） | 这一行确实走过「写暂存 / 写隔离」这一步 | 那份副本现在还在不在 |
+ * | 暂存副本**核对通过**（解密成功、`entryId` 对得上） | 这一行有一份完整、且确实属于它的副本 | 它有没有被上层写库、确认删除 |
+ * | 隔离文件**逐字节等于旧行** | 这一行的原文确实被隔离了 | 同上 |
+ *
+ * 第二、三行是 V2.18.7 加的。旧实现只判断 `File.isFile`，于是空文件、
+ * 半份密文、别的条目的密文都能冒充"归宿"；一旦按它重建进度，`spool.bin`
+ * 就会被删掉，而唯一完好的内容在那里面。
  *
  * 进度**不可信**时（校验和不符 / 条数不符 / 尾部缺失 / 无校验的 v1 / 读不出），
- * 一条证据都不成立：此时暂存里凡是 `mig_` 前缀的条目都**不能**交给上层确认
- * 删除，见 [Result.unproven]。这不是保守过度——暂存副本一旦被确认删除，
- * 而旧文件里还留着同一行，下一轮就会再搬一遍。
+ * 按文件重建也必须逐行核对通过；只要有一行核对不上，就整批停下并报
+ * `legacy_rebuild_unproven`。核对不了（密钥取不到、读失败）不算通过，
+ * 也不算失败——原样保留，等下一轮。
  *
  * ## 恢复边界（哪些情况可以自己继续，哪些必须停下）
  *
@@ -54,8 +59,9 @@ import java.io.File
  * | 进度完整且可信 | 能 | 每一行搬没搬都有记录 |
  * | 旧文件**确认**不存在 | 能（放行遗留副本） | 没有一行能再搬一遍 |
  * | 全部行有归宿 + 旧文件已删 | 能（放行遗留副本） | 同上 |
- * | 进度不可信 / 丢失，但**每一行都还留着**暂存副本或隔离原文 | 能：按文件重建进度 | 有副本 ⟺ 没走过确认删除，见 [rebuildProgressFromFiles] |
- * | 进度不可信 / 丢失，且**至少一行没有任何文件证据** | **不能** | 那一行可能已经写库并确认删除，再搬就是重复 |
+ * | 进度不可信 / 丢失，且**每一行都有核对通过的副本或隔离原文** | 能：按文件重建进度 | 见 [rebuildProgressFromFiles] |
+ * | 进度不可信 / 丢失，且至少一行**没有副本** | **不能** | 那一行可能已经写库并确认删除，再搬就是重复 |
+ * | 进度不可信 / 丢失，且某行的副本**核对不上** | **不能** | 那份文件证明不了完整，也证明不了是这一条 |
  * | 旧文件是否存在说不清 | **不能** | 连"有没有旧数据"都不知道 |
  * | 旧文件读不出来 | **不能** | 读不到不等于没有，保留重试 |
  *
@@ -64,9 +70,9 @@ import java.io.File
  * 自动"清空进度再重搬一遍"不是恢复：重搬会让已经入库的行再出现一次；
  * 静默跳过则是把用户的旧消息直接丢掉。两条都比停下来更糟。
  *
- * 唯一会重写坏进度的情形是上表第 4 行：**每一行都还留着文件**，重写出来
- * 的记录与文件一一对应，既没有"补一条假的"也没有"漏一条真的"，重写之后
- * 立刻就能收尾（所有行都有归宿 → 删旧文件 → 清进度）。
+ * 唯一会重写坏进度的情形是上表第 4 行：**每一行的副本都核对通过**，重写
+ * 出来的记录与文件一一对应，既没有"补一条假的"也没有"漏一条真的"，重写
+ * 之后立刻就能收尾（所有行都有归宿 → 删旧文件 → 清进度）。
  */
 class LegacySpoolMigrator(
     private val legacyFile: File,
@@ -116,6 +122,41 @@ class LegacySpoolMigrator(
 
         /** 加密明文，返回**要写进 `.nentry` 的完整字节**（含 Base64 编码）。 */
         fun encode(plain: ByteArray): ByteArray?
+
+        /**
+         * 核对一份**已经躺在暂存里**的副本：它是完整的吗？它确实属于
+         * [entryId] 这一条吗？
+         *
+         * 这是 V2.18.7 新加的：进度不可信时要靠文件重建，而「同名文件存在」
+         * 什么也证明不了——空文件、写了一半的文件、别的条目的文件都可能
+         * 顶着同一个名字。判据必须能回答"完整"和"是这一条"两个问题：
+         *
+         * - 生产实现：Base64 → AES-GCM 解密（认证标签通过 = 密文完整）→
+         *   JSON 里的 `entryId` 与期望值一致（= 确实是这一条）；
+         * - 测试实现：明文替身，按"内容必须等于该行的明文"判断。
+         *
+         * **不能证明时必须返回 [CopyCheck.Mismatch] 或 [CopyCheck.Unavailable]**，
+         * 不许猜。返回 `Intact` 的后果是：这一行会被当成有归宿，旧文件随后
+         * 可能被删掉。
+         */
+        fun verifyCopy(entryId: String, payload: ByteArray): CopyCheck
+    }
+
+    /** 一份暂存副本的核对结果。 */
+    sealed class CopyCheck {
+        /** 完整，且确实属于这一条。 */
+        object Intact : CopyCheck()
+
+        /**
+         * 证明不了：内容为空 / 解不开 / 认证失败 / 不是这一条。
+         *
+         * 这不等于"内容没了"——旧文件里那一行还在，可以按它重写一份。
+         * 它只意味着**不能把这份副本当成这一行的归宿**。
+         */
+        object Mismatch : CopyCheck()
+
+        /** 现在核对不了（密钥取不到、文件读失败），过一会儿可能就能核对。 */
+        object Unavailable : CopyCheck()
     }
 
     /** 一条旧记录的解码结果。 */
@@ -161,6 +202,9 @@ class LegacySpoolMigrator(
     )
 
     fun run(): Result {
+        // 每一轮重新核对：上一轮的文件证据这一轮未必还成立。
+        proofs.clear()
+
         when (legacyPresence()) {
             LegacyPresence.Absent -> {
                 // 旧文件确认不在 = 旧队列里**没有任何一行**还能再搬一遍，暂存里
@@ -204,21 +248,41 @@ class LegacySpoolMigrator(
             } else {
                 // 进度不可用（丢失 / 不完整）。先问一句：能不能**证明**按文件
                 // 重建是安全的？能就重建，不能就停。
-                val rebuilt = rebuildProgressFromFiles(lines)
-                    ?: return result(
+                when (val rebuilt = rebuildProgressFromFiles(lines)) {
+                    is Rebuild.Done -> {
+                        if (!journal.rewrite(rebuilt.entries)) {
+                            // 连重建都写不进去（目录只读、盘满）：不能假装记下了进度。
+                            return result(
+                                pending = lines.count { it.isNotBlank() },
+                                error = "legacy_progress_unwritable",
+                                halted = true,
+                            )
+                        }
+                        rebuilt.entries
+                    }
+
+                    // 有一行两手空空：说不清它是"从没搬过"还是"搬完、写库、删掉了"。
+                    Rebuild.NoCopy -> return result(
                         pending = lines.count { it.isNotBlank() },
                         error = haltCode(snapshot),
                         halted = true,
                     )
-                if (!journal.rewrite(rebuilt)) {
-                    // 连重建都写不进去（目录只读、盘满）：不能假装记下了进度。
-                    return result(
+
+                    // 有副本，但证明不了它是完整的、是这一条的。**不能猜**：
+                    // 猜错的后果是把唯一完好的旧内容删掉。
+                    Rebuild.Unproven -> return result(
                         pending = lines.count { it.isNotBlank() },
-                        error = "legacy_progress_unwritable",
+                        error = "legacy_rebuild_unproven",
                         halted = true,
                     )
+
+                    // 核对副本要解密，密钥现在取不到。这一轮什么都不能决定，
+                    // 但这不是"永远停住"：密钥恢复后还能核对。
+                    Rebuild.KeyUnavailable -> return result(
+                        pending = lines.count { it.isNotBlank() },
+                        error = "keystore_unavailable",
+                    )
                 }
-                rebuilt
             }
 
         // 暂存当前占用：迁移写进去的条目要和正常收取共用同一份预算。
@@ -239,27 +303,44 @@ class LegacySpoolMigrator(
                 index,
                 SpoolRules.fnv1a32(line),
             )
-            val state = legacyStateOf(entryId, recorded)
 
-            // 上一轮写完暂存、还没记进度就被杀了：用文件证据把进度补上。
-            if (recorded[entryId] == null && state != SpoolRules.LegacyState.Pending) {
-                val journalState = state.toJournalState()
-                if (journalState == null || !journal.mark(entryId, journalState)) {
-                    // 暂存里确实有这条，但进度补不上：交出去就会被确认删除，
-                    // 而它还在旧文件里。下一轮进度恢复后又会重搬一次。
-                    // 只能留在原地挡住，等下次迁移把进度补记上。
-                    return result(
+            // 有进度记录就按记录走。**没有记录时不能只看文件在不在**：
+            // 同名文件可能是空的、半份的、别的条目的，把它当成"已搬过"，
+            // 后面就会删掉唯一完好的旧内容。
+            var settled: SpoolRules.LegacyState? = recorded[entryId]?.state?.toLegacyState()
+            if (settled == null) {
+                when (val proof = proofOf(entryId, line)) {
+                    is Proof.Unavailable -> return result(
+                        // 核对不了就先不做决定：什么都没写、也没删。
                         pending = countPending(lines, recorded),
                         quarantined = quarantinedNow,
-                        error = "legacy_progress_unwritable",
-                        halted = true,
+                        error = "keystore_unavailable",
                     )
+
+                    is Proof.Settled -> {
+                        // 上一轮写完文件、还没记进度就被杀了：用**核对过的**
+                        // 文件证据把进度补上。
+                        val journalState = proof.state.toJournalState()
+                        if (journalState == null || !journal.mark(entryId, journalState)) {
+                            return result(
+                                pending = countPending(lines, recorded),
+                                quarantined = quarantinedNow,
+                                error = "legacy_progress_unwritable",
+                                halted = true,
+                            )
+                        }
+                        recorded[entryId] =
+                            LegacyProgressJournal.Record(journalState, System.currentTimeMillis())
+                        settled = proof.state
+                    }
+
+                    // 有副本但证明不了：按"还没搬"处理，下面会按旧行重写一份。
+                    // 内容仍在旧文件里，重写不丢东西；反过来把它当归宿才是丢。
+                    Proof.Unproven, Proof.None -> Unit
                 }
-                recorded[entryId] =
-                    LegacyProgressJournal.Record(journalState, System.currentTimeMillis())
             }
 
-            if (SpoolRules.legacySettled(state)) {
+            if (SpoolRules.legacySettled(settled)) {
                 // 已搬过 / 已隔离：**不再解码**。这一行哪怕现在解不开，
                 // 也不能再搬一次，更不能被搬进 bad/。
                 continue
@@ -344,28 +425,30 @@ class LegacySpoolMigrator(
                     // 的密文算进去。旧实现直接写文件，旧队列加上已有暂存可以
                     // 轻松越过 512 条 / 4 MiB，之后正常收取就再也写不进东西。
                     val target = File(pendingDir, "$entryId${SpoolRules.ENTRY_SUFFIX}")
-                    val alreadyThere = target.isFile
-                    if (!alreadyThere) {
-                        val verdict = SpoolRules.capacityFor(
-                            entryCount = entryCount,
-                            currentBytes = totalBytes,
-                            addingBytes = payload.size.toLong(),
-                            maxEntries = maxEntries,
-                            maxBytes = maxSpoolBytes,
+                    // 走到这里还被占着的那份副本**没有通过核对**：它占的位置
+                    // 本来就要让出来，所以容量按"替换后"的占用算。
+                    val existingBytes = if (target.isFile) target.length() else -1L
+                    val baseCount = if (existingBytes >= 0) entryCount - 1 else entryCount
+                    val baseBytes = if (existingBytes >= 0) totalBytes - existingBytes else totalBytes
+                    val verdict = SpoolRules.capacityFor(
+                        entryCount = baseCount,
+                        currentBytes = baseBytes,
+                        addingBytes = payload.size.toLong(),
+                        maxEntries = maxEntries,
+                        maxBytes = maxSpoolBytes,
+                    )
+                    if (verdict != SpoolRules.Capacity.Ok) {
+                        // 满了就停在这里：这一行及后面几行都还没动，
+                        // 旧文件保留。等上层把暂存的条目确认删除、
+                        // 腾出空间后，下一轮从这里接着搬。
+                        return result(
+                            pending = countPending(lines, recorded),
+                            quarantined = quarantinedNow,
+                            error = "spool_full",
                         )
-                        if (verdict != SpoolRules.Capacity.Ok) {
-                            // 满了就停在这里：这一行及后面几行都还没动，
-                            // 旧文件保留。等上层把暂存的条目确认删除、
-                            // 腾出空间后，下一轮从这里接着搬。
-                            return result(
-                                pending = countPending(lines, recorded),
-                                quarantined = quarantinedNow,
-                                error = "spool_full",
-                            )
-                        }
                     }
 
-                    when (writeEntry(entryId, payload)) {
+                    when (writeEntry(entryId, payload, replaceExisting = existingBytes >= 0)) {
                         WriteOutcome.Failed -> return result(
                             pending = countPending(lines, recorded),
                             quarantined = quarantinedNow,
@@ -377,7 +460,7 @@ class LegacySpoolMigrator(
                             totalBytes += payload.size
                         }
 
-                        WriteOutcome.AlreadyThere -> Unit
+                        WriteOutcome.Replaced -> totalBytes += payload.size - existingBytes
                     }
                     // **先记进度**再往下走：第一次写暂存却没记进度时，
                     // 下一轮还有目标文件兜底；可一旦这一行被确认删除，
@@ -387,11 +470,14 @@ class LegacySpoolMigrator(
                         // 内容仍在旧文件里，删掉暂存副本不丢东西；留着反而
                         // 会让「暂存里有、进度里没有」的行被上层确认删除，
                         // 之后再也说不清它搬过没有。
-                        if (!alreadyThere) {
-                            // 删除**不一定成功**（磁盘只读、文件被占、权限不足）。
-                            // 没删掉就不能假装它不在：那条同样无法证明记过进度。
-                            val removed = deleteEntryOverride?.invoke(target) ?: target.delete()
-                            if (removed) {
+                        //
+                        // 删除**不一定成功**（磁盘只读、文件被占、权限不足）。
+                        // 没删掉就不能假装它不在：那条同样无法证明记过进度。
+                        val removed = deleteEntryOverride?.invoke(target) ?: target.delete()
+                        if (removed) {
+                            if (existingBytes >= 0) {
+                                totalBytes -= payload.size - existingBytes
+                            } else {
                                 entryCount -= 1
                                 totalBytes -= payload.size
                             }
@@ -570,27 +656,34 @@ class LegacySpoolMigrator(
     /**
      * 能不能**只凭文件证据**把进度重建出来。
      *
-     * ## 判据
+     * ## 判据（V2.18.7 收紧）
      *
-     * 旧文件的**每一行**都还留着至少一样东西：暂存副本（`.nentry`）或隔离
-     * 原文（`.legacy`）。任一行为空，就返回 null（不能重建）。
+     * 旧文件**每一行**都还留着副本、并且那份副本**被核对过**：
      *
-     * ## 为什么这就能证明安全
+     * - 暂存副本（`.nentry`）要能解开、且明文里的 `entryId` 就是这一条
+     *   （见 [Codec.verifyCopy]）；
+     * - 隔离原文（`.legacy`）要逐字节等于旧文件的这一行。
+     *
+     * 只有"同名文件存在"是不够的：空文件、半份密文、别的条目的密文都可能
+     * 顶着同一个名字。把它们当成归宿，下一步就会删掉 `spool.bin`，而它才是
+     * 唯一完好的那份内容。
+     *
+     * ## 为什么"核对通过 + 还有副本"就能证明安全
      *
      * 一条旧记录被搬走、写库、**确认删除**之后，它的暂存副本就没了，而且
-     * 没有任何代码会给同一个 entryId 再造一份。所以「这一行还有副本」等价于
-     * 「它没走过确认删除」——也就没有"库里已经有一条、重搬会变成两条"的风险。
+     * 没有任何代码会给同一个 entryId 再造一份。所以「这一行还有**可用的**
+     * 副本」等价于「它没走过确认删除」——也就没有"库里已经有一条、重搬会
+     * 变成两条"的风险。
      *
      * 反过来，只要有**一行**两手空空，就说不清它是"从来没搬过"还是"搬完、
-     * 写库、删掉了"：前者该搬，后者再搬就是重复。这时候只能停下。这也正是
-     * 验收里点出的那条路径（多行旧队列、其中一行已确认删除、随后进度损坏）。
+     * 写库、删掉了"：前者该搬，后者再搬就是重复。这时候只能停下。
      *
-     * 行身份是「文件名 + 行号 + 行内容哈希」，和迁移写入时算的是同一个，
-     * 所以重建出来的记录与原来的记录指向同一批条目，不会把 A 的证据算到 B 上。
+     * ## 核对不了 ≠ 没事
+     *
+     * 密钥取不到、文件读不出来时**不猜**：返回 [Rebuild.KeyUnavailable]，
+     * 调用方原样保留并如实上报，等下次再核对。
      */
-    private fun rebuildProgressFromFiles(
-        lines: List<String>,
-    ): LinkedHashMap<String, LegacyProgressJournal.Record>? {
+    private fun rebuildProgressFromFiles(lines: List<String>): Rebuild {
         val rebuilt = LinkedHashMap<String, LegacyProgressJournal.Record>()
         for ((index, line) in lines.withIndex()) {
             if (line.isBlank()) {
@@ -601,19 +694,113 @@ class LegacySpoolMigrator(
                 index,
                 SpoolRules.fnv1a32(line),
             )
-            val state = when {
-                File(pendingDir, "$entryId${SpoolRules.ENTRY_SUFFIX}").isFile ->
-                    LegacyProgressJournal.State.Migrated
-
-                File(badDir, "$entryId$LEGACY_QUARANTINE_SUFFIX").isFile ->
-                    LegacyProgressJournal.State.Quarantined
+            when (val proof = proofOf(entryId, line)) {
+                is Proof.Settled -> {
+                    val journalState = proof.state.toJournalState() ?: return Rebuild.Unproven
+                    rebuilt[entryId] =
+                        LegacyProgressJournal.Record(journalState, System.currentTimeMillis())
+                }
 
                 // 这一行没有任何文件证据：可能已经写库并确认删除。停。
-                else -> return null
+                Proof.None -> return Rebuild.NoCopy
+
+                // 有文件，但证明不了完整 / 证明不了是这一条。
+                Proof.Unproven -> return Rebuild.Unproven
+
+                // 需要解密才能核对，而密钥现在不可用。
+                Proof.Unavailable -> return Rebuild.KeyUnavailable
             }
-            rebuilt[entryId] = LegacyProgressJournal.Record(state, System.currentTimeMillis())
         }
-        return rebuilt
+        return Rebuild.Done(rebuilt)
+    }
+
+    /** 重建进度的三种失败，分别对应三种不同的如实报告。 */
+    private sealed class Rebuild {
+        class Done(val entries: LinkedHashMap<String, LegacyProgressJournal.Record>) : Rebuild()
+
+        /** 至少一行没有任何副本。 */
+        object NoCopy : Rebuild()
+
+        /** 有副本，但核对不上（空 / 半份 / 不是这一条 / 隔离原文不一致）。 */
+        object Unproven : Rebuild()
+
+        /** 核对需要密钥，现在取不到。 */
+        object KeyUnavailable : Rebuild()
+    }
+
+    /**
+     * 一行**没有进度记录时**的文件证据。
+     *
+     * 与 [SpoolRules.legacyStateFor] 的区别：那里把"文件在不在"当输入，
+     * 这里把"文件**能不能证明**是这一行的完整副本"当输入。
+     */
+    private sealed class Proof {
+        /** 已证明：这一行有归宿。 */
+        class Settled(val state: SpoolRules.LegacyState) : Proof()
+
+        /** 没有任何副本。 */
+        object None : Proof()
+
+        /** 有副本，但证明不了（空 / 半份 / 不是这一条）。 */
+        object Unproven : Proof()
+
+        /** 现在核对不了（读失败 / 密钥不可用）。 */
+        object Unavailable : Proof()
+    }
+
+    /** 本轮已经算过的文件证据。同一轮里文件不会自己变，重复解密没有意义。 */
+    private val proofs = HashMap<String, Proof>()
+
+    /**
+     * 这一行有没有**可用的**副本。
+     *
+     * 判据只看内容，不只看文件名：
+     *
+     * | 现状 | 结论 |
+     * |---|---|
+     * | `.nentry` 能解开且 `entryId` 对得上 | 已迁移（有归宿） |
+     * | `.legacy` 逐字节等于旧行 | 已隔离（有归宿） |
+     * | 文件在但核对不上 / 读不出（非 I/O） | 证明不了 |
+     * | 读失败 / 密钥不可用 | 现在核对不了 |
+     * | 什么都没有 | 没有副本 |
+     */
+    private fun proofOf(entryId: String, line: String): Proof {
+        proofs[entryId]?.let { return it }
+        val verdict = computeProof(entryId, line)
+        proofs[entryId] = verdict
+        return verdict
+    }
+
+    private fun computeProof(entryId: String, line: String): Proof {
+        val copy = File(pendingDir, "$entryId${SpoolRules.ENTRY_SUFFIX}")
+        if (copy.isFile) {
+            val payload = try {
+                copy.readBytes()
+            } catch (_: Exception) {
+                // 读不出来不代表内容坏了，也不代表它可用。
+                return Proof.Unavailable
+            }
+            return when (codec.verifyCopy(entryId, payload)) {
+                CopyCheck.Intact -> Proof.Settled(SpoolRules.LegacyState.Migrated)
+                CopyCheck.Mismatch -> Proof.Unproven
+                CopyCheck.Unavailable -> Proof.Unavailable
+            }
+        }
+        val quarantine = File(badDir, "$entryId$LEGACY_QUARANTINE_SUFFIX")
+        if (quarantine.isFile) {
+            val stored = try {
+                quarantine.readText(Charsets.UTF_8)
+            } catch (_: Exception) {
+                return Proof.Unavailable
+            }
+            // 隔离文件就是旧队列那一行的原文。逐字节比，比"文件在"强得多。
+            return if (stored.isNotEmpty() && stored == line) {
+                Proof.Settled(SpoolRules.LegacyState.Quarantined)
+            } else {
+                Proof.Unproven
+            }
+        }
+        return Proof.None
     }
 
     /** 暂存里现有的条目（只看 `.nentry`，临时文件不算容量）。 */
@@ -624,15 +811,18 @@ class LegacySpoolMigrator(
         return files.toList()
     }
 
-    /** 一行当前状态：持久进度优先，其次是文件证据。 */
+    /** 一行当前状态：持久进度优先，其次是**核对过**的文件证据。 */
     private fun legacyStateOf(
         entryId: String,
         recorded: Map<String, LegacyProgressJournal.Record>,
-    ): SpoolRules.LegacyState = SpoolRules.legacyStateFor(
-        recorded = recorded[entryId]?.state?.toLegacyState(),
-        pendingExists = File(pendingDir, "$entryId${SpoolRules.ENTRY_SUFFIX}").isFile,
-        quarantinedExists = File(badDir, "$entryId$LEGACY_QUARANTINE_SUFFIX").isFile,
-    )
+        line: String,
+    ): SpoolRules.LegacyState {
+        recorded[entryId]?.let { return it.state.toLegacyState() }
+        return when (val proof = proofOf(entryId, line)) {
+            is Proof.Settled -> proof.state
+            else -> SpoolRules.LegacyState.Pending
+        }
+    }
 
     /** 还没确认搬完的行数（用于如实上报）。 */
     private fun countPending(
@@ -649,7 +839,7 @@ class LegacySpoolMigrator(
                 index,
                 SpoolRules.fnv1a32(line),
             )
-            if (!SpoolRules.legacySettled(legacyStateOf(entryId, recorded))) {
+            if (!SpoolRules.legacySettled(legacyStateOf(entryId, recorded, line))) {
                 pending += 1
             }
         }
@@ -659,13 +849,17 @@ class LegacySpoolMigrator(
     /** 隔离结果：只有原文件真的不在了才算搬走。 */
     private enum class QuarantineResult { Moved, Failed }
 
-    /** 写暂存的结果。要区分「这次写的」与「上一轮就写好的」，否则容量会重复计数。 */
-    private enum class WriteOutcome { Created, AlreadyThere, Failed }
+    /** 写暂存的结果。替换与新建要分开，否则字节统计会算错。 */
+    private enum class WriteOutcome { Created, Replaced, Failed }
 
     /**
      * 把一条旧记录原样（密文那一行）写进 `bad/`，可重复执行。
      *
-     * 已经隔离过的直接算成功：重试时不该把同一行再搬一次，也不该重复计数。
+     * 已经隔离过的、而且内容确实是这一行的直接算成功：重试时不该把同一行
+     * 再搬一次，也不该重复计数。
+     *
+     * 内容对不上时要**重写**：那份隔离文件会在重建进度时被当作"这一行已隔离"
+     * 的证据，内容不是这一行就成了假证据。
      */
     private fun quarantineLine(entryId: String, line: String): QuarantineResult {
         return try {
@@ -674,11 +868,18 @@ class LegacySpoolMigrator(
             }
             val target = File(badDir, "$entryId$LEGACY_QUARANTINE_SUFFIX")
             if (target.isFile) {
-                return QuarantineResult.Moved
+                val stored = try {
+                    target.readText(Charsets.UTF_8)
+                } catch (_: Exception) {
+                    null
+                }
+                if (stored != null && stored == line) {
+                    return QuarantineResult.Moved
+                }
             }
             val temp = File(badDir, "$entryId.tmp")
             temp.writeText(line, Charsets.UTF_8)
-            if (temp.renameTo(target)) {
+            if (renameOver(temp, target)) {
                 QuarantineResult.Moved
             } else {
                 temp.delete()
@@ -689,22 +890,32 @@ class LegacySpoolMigrator(
         }
     }
 
-    /** 先写临时文件再改名：中途被杀不会留半行密文，也不会覆盖已有条目。 */
-    private fun writeEntry(entryId: String, payload: ByteArray): WriteOutcome {
+    /**
+     * 写一份暂存副本。先写临时文件再改名：中途被杀不会留半份密文。
+     *
+     * [replaceExisting] 为 true 表示目标位置上那份副本**没有通过核对**
+     * （空 / 半份 / 不是这一条），要按旧行重写一份。这种情况不能返回
+     * "已存在就跳过"——那等于把一份假的归宿留在原地。
+     */
+    private fun writeEntry(
+        entryId: String,
+        payload: ByteArray,
+        replaceExisting: Boolean,
+    ): WriteOutcome {
         return try {
             if (!pendingDir.isDirectory && !pendingDir.mkdirs()) {
                 return WriteOutcome.Failed
             }
             val target = File(pendingDir, "$entryId${SpoolRules.ENTRY_SUFFIX}")
-            if (target.isFile) {
-                // 同一 entryId = 同一行（文件名 + 行号 + 行哈希），内容必然相同。
-                // 上一轮写成功但没记进度：直接算写成，不重写一遍。
-                return WriteOutcome.AlreadyThere
+            if (target.isFile && !replaceExisting) {
+                // 调用方认为这里没有文件，实际却有：说不清是谁写的。
+                // 不覆盖、也不当成写成，留给下一轮重新核对。
+                return WriteOutcome.Failed
             }
             val temp = File(pendingDir, "$entryId.tmp")
             temp.writeBytes(payload)
-            if (temp.renameTo(target)) {
-                WriteOutcome.Created
+            if (renameOver(temp, target)) {
+                if (replaceExisting) WriteOutcome.Replaced else WriteOutcome.Created
             } else {
                 temp.delete()
                 WriteOutcome.Failed
@@ -712,6 +923,22 @@ class LegacySpoolMigrator(
         } catch (_: Exception) {
             WriteOutcome.Failed
         }
+    }
+
+    /**
+     * 用 [source] 覆盖 [target]。
+     *
+     * Android（Linux）上 `renameTo` 直接覆盖；JVM 单测跑在 Windows 上时
+     * 目标存在会让重命名失败，所以先删再试一次。
+     */
+    private fun renameOver(source: File, target: File): Boolean {
+        if (source.renameTo(target)) {
+            return true
+        }
+        if (target.isFile && target.delete() && source.renameTo(target)) {
+            return true
+        }
+        return false
     }
 
     /**

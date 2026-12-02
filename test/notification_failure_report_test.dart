@@ -380,6 +380,70 @@ void main() {
     }
   });
 
+  // ------------------------------------- V2.18.7：副本核对与裁剪取舍
+
+  test('有副本但核对不上：说清"副本也无法确认"，不承诺内容可读', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.legacyPending = 2;
+    gateway.legacyError = 'legacy_rebuild_unproven';
+    gateway.legacyHalted = true;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.legacyHalted, isTrue);
+    expect(report.summary, contains('副本也无法确认'));
+    expect(report.summary, contains('原文件里'), reason: '要说清旧内容还在哪儿');
+    for (final String promise in <String>['不会重复', '一定会', '自动恢复', '内容可读']) {
+      expect(
+        report.summary,
+        isNot(contains(promise)),
+        reason: '副本核对不上时这句话证明不了：$promise',
+      );
+    }
+  });
+
+  test('隔离目录没按容量清理：如实说是取舍，不说"已清理"', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.legacyPending = 2;
+    gateway.legacyError = 'write_failed';
+    gateway.quarantinePruneDeferred = true;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.quarantinePruneDeferred, isTrue);
+    expect(report.summary, contains('超过保留上限'));
+    expect(report.summary, contains('暂时没有按容量清理'));
+    expect(report.summary, contains('恢复依据'), reason: '要说清为什么宁可多占空间');
+    expect(
+      report.summary,
+      isNot(contains('已清理')),
+      reason: '没清就是没清，不能把取舍写成完成',
+    );
+  });
+
+  test('没有裁剪取舍时不画蛇添足', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.legacyPending = 2;
+    gateway.legacyError = 'write_failed';
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.quarantinePruneDeferred, isFalse);
+    expect(report.summary, isNot(contains('保留上限')));
+  });
+
+  test('整轮报错时裁剪取舍也不能丢', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.drainErrorCode = 'keystore_unavailable';
+    gateway.quarantinePruneDeferred = true;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.ok, isFalse);
+    expect(report.quarantinePruneDeferred, isTrue);
+    expect(report.summary, contains('暂时没有按容量清理'));
+  });
+
   // ---------------------------------------------------------------------------
   // 原生侧的接线（结构断言）
   //

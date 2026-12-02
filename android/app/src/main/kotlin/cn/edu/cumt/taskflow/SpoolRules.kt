@@ -199,20 +199,52 @@ object SpoolRules {
         sizesOldestFirst: List<Long>,
         maxEntries: Int = MAX_QUARANTINE_ENTRIES,
         maxBytes: Long = MAX_QUARANTINE_BYTES,
-    ): Int {
-        if (sizesOldestFirst.isEmpty()) {
-            return 0
-        }
-        var count = sizesOldestFirst.size
-        var bytes = sizesOldestFirst.sum()
+    ): Int = prunePlan(sizesOldestFirst, 0, 0, maxEntries, maxBytes).removeOldest
+
+    /**
+     * 一次裁剪的方案。
+     *
+     * @param removeOldest 该删掉最旧的几个
+     * @param deferred 删完之后**仍然**超限：被保护的文件占住了容量。
+     *        这时不能对外说"已经清理过、没问题了"，调用方要如实报出去。
+     */
+    class PrunePlan(val removeOldest: Int, val deferred: Boolean)
+
+    /**
+     * 带**保护名单**的裁剪（V2.18.7）。
+     *
+     * ## 为什么需要它
+     *
+     * 隔离目录里的 `.legacy` 不只是"已经不可恢复的坏内容"：旧队列还没搬完时，
+     * 它同时是「这一行已经有归宿」的证据——进度损坏后要靠它按文件重建
+     * （见 [LegacySpoolMigrator]）。按容量把它删掉，会让本来能自动重建的一批
+     * 变成"证据不足、永久暂停"。
+     *
+     * 所以调用方把**不能删的那些**作为 [protectedCount] / [protectedBytes]
+     * 传进来：它们照样计入总量，但不参与删除。容量与证据保护冲突时，
+     * **保护优先**，并把 `deferred = true` 如实报出去——宁可隔离目录大一点，
+     * 也不能把恢复所需的证据删掉。
+     */
+    fun prunePlan(
+        sizesOldestFirst: List<Long>,
+        protectedCount: Int = 0,
+        protectedBytes: Long = 0,
+        maxEntries: Int = MAX_QUARANTINE_ENTRIES,
+        maxBytes: Long = MAX_QUARANTINE_BYTES,
+    ): PrunePlan {
+        var count = sizesOldestFirst.size + protectedCount
+        var bytes = sizesOldestFirst.sum() + protectedBytes
         var removed = 0
-        // 至少留一条：见上面的说明。
-        while (count > 1 && (count > maxEntries || bytes > maxBytes)) {
+        while (
+            removed < sizesOldestFirst.size &&
+            count > 1 &&
+            (count > maxEntries || bytes > maxBytes)
+        ) {
             bytes -= sizesOldestFirst[removed]
             count -= 1
             removed += 1
         }
-        return removed
+        return PrunePlan(removed, count > maxEntries || bytes > maxBytes)
     }
 
     /** 读暂存 / 解密的失败分类。**决定保留还是隔离**，所以必须分得开。 */
