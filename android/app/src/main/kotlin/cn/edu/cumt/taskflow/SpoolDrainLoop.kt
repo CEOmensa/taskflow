@@ -35,7 +35,12 @@ class SpoolDrainLoop(
 
     /** 一条条目的读取结果。 */
     sealed class Decoded {
-        /** 解密 + 解析成功，且 `entryId` 已经补进 [map]。 */
+        /**
+         * 解密 + 解析成功。
+         *
+         * [map] 里的 `entryId` 是**密文自称的**那一个，循环会按文件名改写它
+         * 并记下差异（见 [bindIdentity]）——身份不能由内容决定。
+         */
         class Ok(val map: Map<String, Any?>) : Decoded()
 
         /** 确定损坏：Base64 / 认证标签 / JSON 任一明确坏掉。可以隔离。 */
@@ -56,6 +61,15 @@ class SpoolDrainLoop(
      *
      * [keyUnavailable] 为 true 表示循环**中途**停了：后面的条目这次没读到，
      * 但它们还在暂存里，不是丢失。
+     *
+     * [idMissing] / [idMismatch] 是**身份异常**的条数（V2.18.9）：
+     *
+     * - 缺失：密文里的 JSON 没有 `entryId`（旧格式），按文件名补上即可；
+     * - 冲突：JSON 里的 `entryId` 与文件名不同，甚至是非法字符串。
+     *
+     * 两种都**不阻断**收取——内容是真的，丢掉才是损失。但必须报出来：冲突
+     * 意味着这份文件可能被换过，而旧实现会把它当成"这条就是 B"，随后确认
+     * 删除时删掉 B。
      */
     class Report(
         val items: List<Map<String, Any?>>,
@@ -64,6 +78,8 @@ class SpoolDrainLoop(
         val readFailed: Int,
         val unknownFailed: Int,
         val keyUnavailable: Boolean,
+        val idMissing: Int = 0,
+        val idMismatch: Int = 0,
     )
 
     /**
@@ -80,6 +96,8 @@ class SpoolDrainLoop(
         var quarantineFailed = 0
         var readFailed = 0
         var unknownFailed = 0
+        var idMissing = 0
+        var idMismatch = 0
 
         for (file in entryFiles()) {
             val fileId = file.name.removeSuffix(SpoolRules.ENTRY_SUFFIX)
@@ -111,7 +129,16 @@ class SpoolDrainLoop(
                 continue
             }
             when (val decoded = decoder(text, fileId)) {
-                is Decoded.Ok -> items.add(decoded.map)
+                is Decoded.Ok -> {
+                    // **身份以文件名为准**（V2.18.9）。密文里的 `entryId` 只能
+                    // 当一致性检查：它决定的是"这份文件自称是谁"，而我们要交给
+                    // 上层确认删除的是"我们实际读了哪个文件"。两者不一致时若
+                    // 按内容走，就会删掉另一条从没被读过的文件。
+                    val bound = bindIdentity(fileId, decoded.map)
+                    if (bound.missing) idMissing += 1
+                    if (bound.mismatch) idMismatch += 1
+                    items.add(bound.map)
+                }
 
                 Decoded.Corrupt -> {
                     if (quarantine(file) == QuarantineResult.Moved) {
@@ -130,6 +157,8 @@ class SpoolDrainLoop(
                     readFailed = readFailed,
                     unknownFailed = unknownFailed,
                     keyUnavailable = true,
+                    idMissing = idMissing,
+                    idMismatch = idMismatch,
                 )
 
                 // 内容可能完好，**保留原文件**。
@@ -145,7 +174,38 @@ class SpoolDrainLoop(
             readFailed = readFailed,
             unknownFailed = unknownFailed,
             keyUnavailable = false,
+            idMissing = idMissing,
+            idMismatch = idMismatch,
         )
+    }
+
+    /** 一条条目归一化后的身份。 */
+    private class Bound(
+        val map: Map<String, Any?>,
+        val missing: Boolean,
+        val mismatch: Boolean,
+    )
+
+    /**
+     * 把内容里的 `entryId` 换成文件名，并把不一致如实记下来。
+     *
+     * 为什么不直接丢掉内容：文件里的正文是真的，用户的通知不该因为一个身份
+     * 字段对不上就消失。为什么不按内容 ID 确认：那会把确认操作指到另一个
+     * 文件上（见类注释的"处理 A 不能删 B"）。
+     */
+    private fun bindIdentity(fileId: String, map: Map<String, Any?>): Bound {
+        val raw = map[SpoolContent.ENTRY_ID]
+        val contentId = when (raw) {
+            null -> null
+            is String -> raw
+            else -> raw.toString()
+        }
+        val missing = contentId.isNullOrBlank()
+        val mismatch = !missing && contentId != fileId
+        val bound = LinkedHashMap<String, Any?>(map.size + 1)
+        bound.putAll(map)
+        bound[SpoolContent.ENTRY_ID] = fileId
+        return Bound(bound, missing, mismatch)
     }
 
     /** 暂存里现有的条目，按文件名排序（entryId 前缀是时间，字典序即到达序）。 */

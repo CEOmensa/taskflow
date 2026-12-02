@@ -139,9 +139,35 @@ object SpoolRules {
         return id
     }
 
+    /** 一次确认请求分出来的两批：可以删的、连名字都不合法的。 */
+    class AckPlan(val ids: List<String>, val invalid: List<String>)
+
+    /**
+     * 把一次确认请求规范化：**去重 + 分拣**。
+     *
+     * 同一个 ID 出现两次时，第一次删掉、第二次只会得到 `missing`，回执于是
+     * 变成"删了 1 条、还有 1 条本来就不在"这种自相矛盾的形状，上层对账会
+     * 判成不可信。请求里本来就不该有重复，但上游一旦出错，不能让回执跟着变形。
+     *
+     * 非法 ID 保留**原始字符串**：调用方要能原样报出来是哪一个请求项不合法，
+     * 而不是被"规范化"成别的东西——那会掩盖上游的 bug。
+     */
+    fun ackTargets(raw: Collection<String>): AckPlan {
+        val ids = LinkedHashSet<String>()
+        val invalid = LinkedHashSet<String>()
+        for (item in raw) {
+            val id = entryIdOrNull(item)
+            if (id == null) {
+                invalid.add(item)
+            } else {
+                ids.add(id)
+            }
+        }
+        return AckPlan(ids.toList(), invalid.toList())
+    }
+
     /** 迁移时对一行的处置。 */
     enum class LegacyAction { Write, Skip, Quarantine }
-
     /** 一条旧记录当前处在哪个状态。 */
     enum class LegacyState { Pending, Migrated, Quarantined }
 

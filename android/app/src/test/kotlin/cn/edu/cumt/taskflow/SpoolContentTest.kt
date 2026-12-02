@@ -130,6 +130,45 @@ class SpoolContentTest {
     }
 
     @Test
+    fun `大整数只差最后一位：不算同一条`() {
+        // 9007199254740993 与 9007199254740992 转成 double 是同一个值。
+        // 用浮点比较会把两份不同的内容判成相同，进而把旧队列删掉。
+        val old = json("postTime" to raw("9007199254740993"))
+        val copy = json("postTime" to raw("9007199254740992"))
+        assertFalse(SpoolContent.same(copy, old))
+    }
+
+    @Test
+    fun `高精度小数被截断：不算同一条`() {
+        val old = json("text" to raw("0.1000000000000000001"))
+        val copy = json("text" to raw("0.1"))
+        assertFalse(SpoolContent.same(copy, old))
+    }
+
+    @Test
+    fun `嵌套对象里的 entryId 不同：不算同一条`() {
+        // entryId 只在**顶层**是迁移必然写入的字段；嵌套层是内容本身，
+        // 跳过它等于让两份不同的内容互相冒充。
+        val old = json("messages" to raw("""[{"entryId":"a","text":"一"}]"""))
+        val copy = json("messages" to raw("""[{"entryId":"b","text":"一"}]"""))
+        assertFalse(SpoolContent.same(copy, old))
+    }
+
+    @Test
+    fun `嵌套对象多出 entryId 字段：不算同一条`() {
+        val old = json("sender" to raw("""{"name":"张三"}"""))
+        val copy = json("sender" to raw("""{"name":"张三","entryId":"x"}"""))
+        assertFalse(SpoolContent.same(copy, old))
+    }
+
+    @Test
+    fun `一百与一百点零：按既定语义算同一条`() {
+        val old = json("postTime" to raw("100"))
+        val copy = json("postTime" to raw("100.0"))
+        assertTrue(SpoolContent.same(copy, old))
+    }
+
+    @Test
     fun `空对象与空对象：算同一条`() {
         assertTrue(SpoolContent.same("{}".toByteArray(), "{}".toByteArray()))
     }

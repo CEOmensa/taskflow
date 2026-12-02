@@ -64,6 +64,13 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
   /// 隔离目录超限、但为保住旧队列恢复证据而没有裁到上限以内。
   bool quarantinePruneDeferred = false;
 
+  /// 隔离目录这次**没能清理**（目录读不出 / 删不掉）。
+  bool quarantinePruneFailed = false;
+
+  /// 密文里没有 entryId / 与文件名不一致的条数。
+  int idMissing = 0;
+  int idMismatch = 0;
+
   /// 结构不合格、`fromMap` 会拒收的条目（模拟坏字段）。
   ///
   /// 它们会出现在 drain 结果之外，但带 entryId：验证「坏项不静默消失、
@@ -153,6 +160,9 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
         legacyHalted: legacyHalted,
         legacyHeldBack: legacyHeldBack,
         quarantinePruneDeferred: quarantinePruneDeferred,
+        quarantinePruneFailed: quarantinePruneFailed,
+        idMissing: idMissing,
+        idMismatch: idMismatch,
       );
     }
     // **不删除**：模拟 V2.18「读不删、ack 才删」。
@@ -170,6 +180,9 @@ class FakeNotificationListenerGateway implements NotificationListenerGateway {
       legacyHalted: legacyHalted,
       legacyHeldBack: legacyHeldBack,
       quarantinePruneDeferred: quarantinePruneDeferred,
+      quarantinePruneFailed: quarantinePruneFailed,
+      idMissing: idMissing,
+      idMismatch: idMismatch,
       pending: items.length + invalidEntryIds.length,
     );
   }

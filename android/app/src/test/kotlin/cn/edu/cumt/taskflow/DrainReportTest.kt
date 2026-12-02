@@ -92,7 +92,8 @@ class DrainReportTest {
         for (key in listOf(
             "items", "corrupt", "quarantineFailed", "readFailed", "unknownFailed",
             "pending", "legacyPending", "legacyError", "legacyHalted",
-            "legacyHeldBack", "quarantinePruneDeferred", "error",
+            "legacyHeldBack", "quarantinePruneDeferred", "quarantinePruneFailed",
+            "idMissing", "idMismatch", "error",
         )) {
             assertTrue("缺字段 $key 会让 Dart 侧按 0 处理，等于悄悄改口径", report.containsKey(key))
         }
@@ -117,5 +118,36 @@ class DrainReportTest {
         )
         // 没发生的事不许编。
         assertEquals(false, DrainReport.earlyReturn(0, 0, "drain_failed")["quarantinePruneDeferred"])
+    }
+
+    @Test
+    fun `清理失败与主动延后是两件事，不能混成一个字段`() {
+        val failed = DrainReport.earlyReturn(
+            pending = 2,
+            legacyPending = 0,
+            error = "keystore_unavailable",
+            quarantinePruneFailed = true,
+        )
+
+        assertEquals(true, failed["quarantinePruneFailed"])
+        assertEquals(
+            "删除失败不代表超限，也不代表为了保护证据",
+            false,
+            failed["quarantinePruneDeferred"],
+        )
+    }
+
+    @Test
+    fun `身份异常也要带出去：提前返回不等于什么都没发生`() {
+        val report = DrainReport.earlyReturn(
+            pending = 3,
+            legacyPending = 0,
+            error = "keystore_unavailable",
+            idMissing = 1,
+            idMismatch = 2,
+        )
+
+        assertEquals(1, report["idMissing"])
+        assertEquals(2, report["idMismatch"])
     }
 }

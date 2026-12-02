@@ -444,6 +444,79 @@ void main() {
     expect(report.summary, contains('暂时没有按容量清理'));
   });
 
+  // ------------------------------------- V2.18.9：身份不一致与清理失败
+
+  test('暂存编号与文件名不一致：说清"按文件名处理"，不承诺内容可读', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.idMismatch = 2;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.idMismatch, 2);
+    expect(report.summary, contains('编号与文件名不一致'));
+    expect(report.summary, contains('按文件名处理'));
+    expect(
+      report.summary,
+      isNot(contains('不会重复')),
+      reason: '文件可能被换过，这里给不了"不会重复"的保证',
+    );
+  });
+
+  test('缺编号是可修复的历史形态：措辞与"冲突"分开', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.idMissing = 1;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.idMissing, 1);
+    expect(report.summary, contains('没有编号'));
+    expect(report.summary, contains('补上'));
+    expect(report.summary, isNot(contains('改动过')), reason: '缺字段不是被换过');
+  });
+
+  test('身份正常时不多说一句', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.legacyPending = 0;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.summary, isNot(contains('编号')));
+  });
+
+  test('隔离目录没能清理：说成失败，不说成"为了保证据"', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.quarantinePruneFailed = true;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.quarantinePruneFailed, isTrue);
+    expect(report.summary, contains('没能清理'));
+    expect(report.summary, contains('下一轮再试'));
+    expect(
+      report.summary,
+      isNot(contains('恢复依据')),
+      reason: '删除失败与"为了保护证据"是两回事，不能混成一句',
+    );
+  });
+
+  test('首次迁移与进度丢失不可区分：说"无法判断"，不猜是哪一种', () async {
+    final NotificationIngest ingest = await boot();
+    gateway.legacyPending = 3;
+    gateway.legacyError = 'legacy_first_run_ambiguous';
+    gateway.legacyHalted = true;
+
+    final NotificationIngestReport report = await ingest.pull();
+
+    expect(report.legacyHalted, isTrue);
+    expect(report.summary, contains('无法判断'));
+    expect(report.summary, contains('新升级'));
+    expect(report.summary, contains('进度丢失'));
+    expect(report.summary, contains('原样保留'), reason: '要说清内容还在');
+    for (final String promise in <String>['下次会再试', '自动恢复', '不会重复']) {
+      expect(report.summary, isNot(contains(promise)), reason: promise);
+    }
+  });
+
   // ---------------------------------------------------------------------------
   // 原生侧的接线（结构断言）
   //

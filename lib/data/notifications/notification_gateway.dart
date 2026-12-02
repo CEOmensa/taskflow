@@ -190,6 +190,9 @@ class NotificationDrainResult {
     this.legacyHalted = false,
     this.legacyHeldBack = 0,
     this.quarantinePruneDeferred = false,
+    this.quarantinePruneFailed = false,
+    this.idMissing = 0,
+    this.idMismatch = 0,
     this.pending = 0,
     this.errorMessage,
   });
@@ -254,6 +257,21 @@ class NotificationDrainResult {
   ///
   /// 这是**取舍**，不是"清理完成"：界面不能把它说成一切正常。
   final bool quarantinePruneDeferred;
+
+  /// 隔离目录这次**没能清理**（目录列不出来 / 该删的删不掉）。
+  ///
+  /// 与 [quarantinePruneDeferred] 分开：那个是主动取舍（为了保证据），
+  /// 这个是执行失败。混成一个布尔，界面就会把"删不掉"说成"为了保证据暂不清理"。
+  final bool quarantinePruneFailed;
+
+  /// 密文里没有 `entryId` 的条数：按文件名补上即可，属于可修复的历史形态。
+  final int idMissing;
+
+  /// 密文里的 `entryId` 与文件名不符的条数：**文件可能被换过**。
+  ///
+  /// 这些条目仍按文件名交出（内容是真的，丢掉才是损失），但必须让用户知道
+  /// 有这回事——旧实现会拿内容 ID 去确认删除，删掉另一条从没读过的文件。
+  final int idMismatch;
 
   /// 原生暂存里还剩下的条目数（含本批与坏项之外的）。
   final int pending;
@@ -559,6 +577,9 @@ class PlatformNotificationListenerGateway
           legacyHalted: raw['legacyHalted'] == true,
           legacyHeldBack: _intOf(raw['legacyHeldBack']),
           quarantinePruneDeferred: raw['quarantinePruneDeferred'] == true,
+          quarantinePruneFailed: raw['quarantinePruneFailed'] == true,
+          idMissing: _intOf(raw['idMissing']),
+          idMismatch: _intOf(raw['idMismatch']),
           pending: _intOf(raw['pending']),
           errorMessage: failure == null ? null : '读取通知队列失败（$failure）',
         );

@@ -191,9 +191,24 @@ void main() {
       expect(report.added, 1);
       expect(report.retryPending, 1);
       expect(report.ackError, '通道异常');
-      expect(report.summary, contains('不会重复'));
+      // V2.18.9：这里原来写"已保存的消息不会重复"。确认失败时原生可能已经删了、
+      // 也可能没删，Dart 这一侧看不到——所以只陈述"下次会重新核对"。
+      expect(report.summary, contains('下次会重新核对'));
+      expect(
+        report.summary,
+        isNot(contains('不会重复')),
+        reason: '确认状态未知时，这句保证给不出来',
+      );
       expect(store.messages.length, 1);
       expect(gateway.queue, hasLength(1));
+
+      // 通道恢复后再收一轮：同一条会被回执认成重复，不会多出一条。
+      gateway.ackError = null;
+      final NotificationIngestReport retried = await ingest.pull();
+
+      expect(retried.duplicated, 1);
+      expect(store.messages.length, 1, reason: '重放不能多出一条消息');
+      expect(gateway.queue, isEmpty, reason: '这一轮才真正确认删除');
     });
   });
 

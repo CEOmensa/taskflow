@@ -433,4 +433,26 @@ class SpoolRulesTest {
         assertTrue(SpoolRules.protectsLegacyEvidence(SpoolRules.LegacyPresence.Present))
         assertTrue("判断不了时保守保护", SpoolRules.protectsLegacyEvidence(SpoolRules.LegacyPresence.Unknown))
     }
+
+    // -------------------------------------------------- 确认删除的目标
+
+    @Test
+    fun `确认名单去重：同一条不会既报删了又报不在`() {
+        val plan = SpoolRules.ackTargets(listOf("A", "A", "B", "A"))
+        assertEquals(listOf("A", "B"), plan.ids)
+        assertTrue("去重之后没有非法项", plan.invalid.isEmpty())
+    }
+
+    @Test
+    fun `非法 ID 单独列出，且不进入删除名单`() {
+        val plan = SpoolRules.ackTargets(listOf("A", "../escape", "", "B/../C", "A"))
+        assertEquals("只留下真正的文件名", listOf("A"), plan.ids)
+        assertEquals(listOf("../escape", "", "B/../C"), plan.invalid)
+    }
+
+    @Test
+    fun `带后缀的文件名按 ID 收下`() {
+        val plan = SpoolRules.ackTargets(listOf("A.nentry"))
+        assertEquals(listOf("A"), plan.ids)
+    }
 }

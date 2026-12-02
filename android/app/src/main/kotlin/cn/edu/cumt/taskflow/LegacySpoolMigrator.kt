@@ -68,6 +68,8 @@ typealias LegacyPresence = SpoolRules.LegacyPresence
  * | 进度不可信 / 丢失，且**每一行都有核对通过的副本或隔离原文** | 能：按文件重建进度 | 见 [rebuildProgressFromFiles] |
  * | 进度不可信 / 丢失，且至少一行**没有副本** | **不能** | 那一行可能已经写库并确认删除，再搬就是重复 |
  * | 进度不可信 / 丢失，且某行的副本**核对不上** | **不能** | 那份文件证明不了完整，也证明不了是这一条 |
+ * | 进度与标记**都不在**，但磁盘上有迁移产物 | **不能** | 无法区分「首次迁移被打断」与「已确认删除后进度丢失」 |
+ * | 进度与标记都不在，也没有任何迁移产物 | 能 | 这是**已证明的**首次迁移 |
  * | 旧文件是否存在说不清 | **不能** | 连"有没有旧数据"都不知道 |
  * | 旧文件读不出来 | **不能** | 读不到不等于没有，保留重试 |
  *
@@ -204,7 +206,8 @@ class LegacySpoolMigrator(
      * @param quarantined 本轮**新**隔离的行数（调用方拿去累加损坏计数）。
      *        已经隔离过的行下一轮直接跳过，所以这个数不会被重复累加。
      * @param error 没走完的原因；null = 这次干净结束
-     * @param halted 进度不可信 / 进度丢失 / 旧文件状态说不清：**这一轮一条都没搬**，
+     * @param halted 进度不可信 / 进度丢失 / 首次迁移与进度丢失不可区分 /
+     *        旧文件状态说不清：**这一轮一条都没搬**，
      *        调用方必须停止搬迁这张旧表，并且不能把「这一轮搬过的行」当成已确认。
      *        这个状态**不会自己恢复**，界面不能对它承诺"下次会再试"。
      * @param unproven 暂存里**确实有文件、但我们证明不了它记过进度**的条目
@@ -265,8 +268,25 @@ class LegacySpoolMigrator(
         }
 
         val snapshot = journal.load()
+
+        // 看起来像首次迁移，但磁盘上留着迁移产物：**不能直接当首次**。
+        //
+        // 两种历史会留下完全相同的文件集合：
+        //   ① 首次迁移写完副本、记进度前被杀（窗口在一次 write 与一次 mark 之间）；
+        //   ② 部分行已入库并确认删除之后，进度与标记一起丢失。
+        // 所以这一档不走"逐行按没搬过处理"，而是走与进度损坏时同一条路：
+        // 每一行都有**核对通过**的副本才敢重建；有一行两手空空就不猜。
+        // 全部行都能核对时（例如只有一行、副本完好），重建是安全的：确认删除
+        // 会把副本删掉，副本还在就说明它没被收过。
+        val ambiguousStart = looksLikeFirstRun(snapshot) &&
+            lines.any { it.isNotBlank() } &&
+            hasMigrationArtifacts()
+
         val recorded: LinkedHashMap<String, LegacyProgressJournal.Record> =
-            if (snapshot is LegacyProgressJournal.Snapshot.Ok && progressUsable(snapshot)) {
+            if (!ambiguousStart &&
+                snapshot is LegacyProgressJournal.Snapshot.Ok &&
+                progressUsable(snapshot)
+            ) {
                 LinkedHashMap(snapshot.entries)
             } else {
                 // 进度不可用（丢失 / 不完整）。先问一句：能不能**证明**按文件
@@ -285,17 +305,27 @@ class LegacySpoolMigrator(
                     }
 
                     // 有一行两手空空：说不清它是"从没搬过"还是"搬完、写库、删掉了"。
+                    // 如果整批本来就看起来像首次迁移，那连"进度是不是丢过"都
+                    // 不知道——这时报一个专门的原因码，别让用户以为去解锁就行。
                     Rebuild.NoCopy -> return result(
                         pending = lines.count { it.isNotBlank() },
-                        error = haltCode(snapshot),
+                        error = if (ambiguousStart) "legacy_first_run_ambiguous" else haltCode(snapshot),
                         halted = true,
                     )
 
                     // 有副本，但证明不了它是完整的、是这一条的。**不能猜**：
                     // 猜错的后果是把唯一完好的旧内容删掉。
+                    //
+                    // 整批看起来像首次迁移时，用 `legacy_first_run_ambiguous`：
+                    // 用户要判断的是"这是新升级还是进度丢了"，而不是去研究副本；
+                    // 这一档可执行的动作（见交付文档）也与它不同。
                     Rebuild.Unproven -> return result(
                         pending = lines.count { it.isNotBlank() },
-                        error = "legacy_rebuild_unproven",
+                        error = if (ambiguousStart) {
+                            "legacy_first_run_ambiguous"
+                        } else {
+                            "legacy_rebuild_unproven"
+                        },
                         halted = true,
                     )
 
@@ -366,6 +396,10 @@ class LegacySpoolMigrator(
 
                     // 有副本但证明不了：按"还没搬"处理，下面会按旧行重写一份。
                     // 内容仍在旧文件里，重写不丢东西；反过来把它当归宿才是丢。
+                    //
+                    // 注意这一档**只在"进度可信但这一行还没记"时**才走到：
+                    // 「进度与标记都不在、却有迁移产物」在进入循环之前就已经
+                    // 按 `legacy_first_run_ambiguous` 停下了，不会到这里重搬。
                     Proof.Unproven, Proof.None -> Unit
 
                     // 旧行这一轮读不出来：不写、不删，等下一轮。
@@ -634,33 +668,63 @@ class LegacySpoolMigrator(
     )
 
     /**
-     * 这一批迁移**是不是曾经写过进度**。
+     * 磁盘上的状态**看起来像**「第一次迁移，还没写过任何东西」吗。
      *
-     * 进度文件不在时用来区分「首次迁移」与「进度丢过」。只看「开始过」标记：
-     * 它是在**第一次成功写入进度之后**才落盘的（见 [LegacyProgressJournal.mark]）。
-     *
-     * ## 为什么不用"暂存里有 `mig_` 条目"当旁证
-     *
-     * 那条旁证会误判：**写完暂存、还没记进度就被杀**，留下的正是"有 `mig_`
-     * 副本、没有进度、没有标记"。那是首次迁移被打断，不是进度丢失；按它判成
-     * "丢过"就等于把一次正常升级永久停住（而且没有副本可用来重建）。
-     *
-     * 反过来，只有标记能证明"进度确实写成过、后来又不见了"。代价是：V2.18.5
-     * 及以前写出的进度如果被**手工删掉**，本版本没有标记可依，会当成首次迁移
-     * ——交付文档里如实列了这一条，没有当成已解决。
+     * 三个条件同时成立才算：进度文件不存在、`Ok` 空表、「开始过」标记也不在。
+     * 少了任何一个都不叫"首次"——那是有历史、但历史不可信。
      */
+    private fun looksLikeFirstRun(snapshot: LegacyProgressJournal.Snapshot): Boolean {
+        if (snapshot !is LegacyProgressJournal.Snapshot.Ok || snapshot.entries.isNotEmpty()) {
+            return false
+        }
+        return !journal.isPresent() && !journal.migrationStarted()
+    }
+
+    /**
+     * 暂存或隔离目录里有没有**迁移产物**（`mig_*.nentry` / `*.legacy`）。
+     *
+     * 这两类文件只有迁移器会写：正常收取的 ID 不带 `mig_` 前缀，`.legacy`
+     * 也只有隔离旧队列那一行时才会出现。所以它们的存在本身就是"迁移动过手"
+     * 的物证——哪怕进度与标记都说不清。
+     *
+     * 隔离目录列不出来时按"有"处理：这一档宁可不搬，也不能凭"看不见"当首次。
+     */
+    private fun hasMigrationArtifacts(): Boolean {
+        val legacyCopy = pendingEntries().any { file ->
+            val id = SpoolRules.entryIdOrNull(file.name)
+            id != null && SpoolRules.isLegacyEntryId(id)
+        }
+        if (legacyCopy) {
+            return true
+        }
+        // 隔离目录不存在 / 被文件占住：里面不可能有 `.legacy`，就是"没有产物"。
+        if (!badDir.exists()) {
+            return false
+        }
+        val quarantined = try {
+            badDir.listFiles { file: File ->
+                file.isFile && file.name.endsWith(LEGACY_QUARANTINE_SUFFIX)
+            }
+        } catch (_: Exception) {
+            null
+        }
+        if (quarantined == null) {
+            // 目录在、却列不出来：看不见不等于没有，按"有"处理。
+            return badDir.isDirectory
+        }
+        return quarantined.isNotEmpty()
+    }
+
     /**
      * 这一批迁移**是不是曾经写过进度**。
      *
-     * 只看「开始过」标记。**已知不足**（见交付文档「未解决」）：进度与标记
-     * 可能一起消失（清数据、脚本清目录、两次写之间被杀），而暂存里的 `mig_`
-     * 副本还在。此时这里返回 `false`，系统会按「首次迁移」把旧行逐条当新内容
-     * 处理——解不开的行被隔离、"每行都有归宿"，旧队列随后被删。
+     * 只看「开始过」标记：它在**第一次成功写入进度之前**落盘（见
+     * [LegacyProgressJournal.mark]）。进度文件不在、这个标记在，就说明这一批
+     * 迁移动过手、进度后来不见了，不能当成「首次迁移」继续搬。
      *
-     * V2.18.8 实测复现过这一条（人为清掉进度与标记、保留旧队列与副本）。
-     * 没有在本轮改成"有 `mig_` 文件就算开始过"，是因为那会让「搬到一半被
-     * 杀、进度还没写」的正常恢复路径从"补进度继续"退化成"永久停下"，
-     * 而后者在 V2.18.7 已有专门用例守着。
+     * V2.18.9 起它不再单独决定"继续还是停"：进度与标记**同时**缺失时，
+     * 只要磁盘上还有迁移产物，[run] 会先报 `legacy_first_run_ambiguous`
+     * 停下——"没有副本"不再被当成"从未迁移"。
      */
     private fun migrationEverStarted(): Boolean = journal.migrationStarted()
 

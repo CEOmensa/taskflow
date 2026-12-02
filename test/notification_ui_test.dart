@@ -231,6 +231,29 @@ void main() {
       expect(find.textContaining('下次会再试'), findsNothing);
     });
 
+    testWidgets('首次迁移分不清：界面说"无法判断"，不甩错误码也不猜是哪一种',
+        (WidgetTester tester) async {
+      final FakeNotificationListenerGateway gateway = gatewayWith(
+        granted: true,
+        connected: true,
+        lastError: 'legacy_first_run_ambiguous',
+        legacyHeldBack: 2,
+        legacyHalted: true,
+      );
+
+      await pumpSettings(tester, gateway);
+
+      expect(find.textContaining('无法判断是新升级还是进度丢失'), findsOneWidget);
+      expect(
+        find.textContaining('legacy_first_run_ambiguous'),
+        findsNothing,
+        reason: '错误码是给日志看的',
+      );
+      expect(find.textContaining('旧内容原样保留'), findsOneWidget);
+      // 两种历史分不开，就不能替用户选一种说法。
+      expect(find.textContaining('下次会再试'), findsNothing);
+    });
+
     testWidgets('没有被挡的条目：不多写一句', (WidgetTester tester) async {
       final FakeNotificationListenerGateway gateway = gatewayWith(
         granted: true,

@@ -444,16 +444,18 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
   /// 信息看）。翻译里也不写"已恢复""不会重复"这类证明不了的保证。
   String _errorLabel(String code) {
     switch (code) {
-      case 'legacy_rebuild_unproven':
-        // 进度坏了，暂存里那份副本又证明不了"完整、且是这一条"。
-        // 这时候不删旧文件——旧内容还在原文件里。
-        return '旧版本暂存迁移已暂停：暂存里的副本无法确认完整，旧内容原样保留';
       case 'legacy_progress_truncated':
       case 'legacy_progress_unverified':
       case 'legacy_progress_unreadable':
         return '旧版本暂存迁移已暂停：迁移进度无法验证完整性';
       case 'legacy_progress_lost':
         return '旧版本暂存迁移已暂停：迁移进度文件已不存在';
+      case 'legacy_first_run_ambiguous':
+        // 进度与标记都不在，但磁盘上留着迁移副本：分不清是新升级还是进度
+        // 丢了。措辞不猜哪一种，只说"无法判断"和"已暂停"。
+        return '旧版本暂存迁移已暂停：无法判断是新升级还是进度丢失，旧内容原样保留';
+      case 'legacy_rebuild_unproven':
+        return '旧版本暂存迁移已暂停：暂存里的副本无法确认完整，旧内容原样保留';
       case 'legacy_presence_unknown':
         return '旧版本暂存迁移已暂停：无法确认旧文件是否还在';
       case 'legacy_progress_unwritable':

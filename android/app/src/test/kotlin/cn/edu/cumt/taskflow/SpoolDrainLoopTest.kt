@@ -178,4 +178,100 @@ class SpoolDrainLoopTest {
         assertEquals(0, report.unknownFailed)
         assertFalse(report.keyUnavailable)
     }
+
+    // ------------------------------------------------ 身份：文件 A 里写着 ID B
+
+    /**
+     * 文件 A 解出来的 JSON 声称自己是 B。
+     *
+     * 旧实现把这个 `entryId` 原样交给上层，上层拿它确认删除——删掉的是
+     * `pending/B.nentry`，而 B 可能从没被读过。文件名才是「我们读的是哪个
+     * 文件」的唯一事实，所以交出去的身份必须是文件名。
+     */
+    @Test
+    fun `文件 A 里写着 ID B：交给上层的仍是 A，B 不会被牵连`() {
+        prepare()
+        entry("A", "内容属于别的条目")
+        entry("B", "B 自己的内容")
+
+        val report = loop { text, _ ->
+            SpoolDrainLoop.Decoded.Ok(mapOf("entryId" to "B", "text" to text))
+        }.run()
+
+        assertEquals(2, report.items.size)
+        val fromA = report.items.single { it["text"] == "内容属于别的条目" }
+        assertEquals("身份必须以文件名为准", "A", fromA["entryId"])
+        assertEquals("这种不一致要报出来，不能静默修正", 1, report.idMismatch)
+        assertEquals(0, report.idMissing)
+
+        // 用交出去的 ID 去确认：只能删 A，B 必须原样在。
+        val plan = SpoolRules.ackTargets(report.items.map { it["entryId"] as String })
+        assertEquals(listOf("A", "B"), plan.ids)
+        File(pendingDir, "A${SpoolRules.ENTRY_SUFFIX}").delete()
+        assertTrue(
+            "只确认 A，不能把没读过的 B 一起删掉",
+            File(pendingDir, "B${SpoolRules.ENTRY_SUFFIX}").exists(),
+        )
+    }
+
+    @Test
+    fun `内容里的 ID 是另一条且那条不存在：照样按 A 交出并报出来`() {
+        prepare()
+        entry("A", "孤儿内容")
+
+        val report = loop { text, _ ->
+            SpoolDrainLoop.Decoded.Ok(mapOf("entryId" to "不存在的B", "text" to text))
+        }.run()
+
+        assertEquals(1, report.items.size)
+        assertEquals("A", report.items.single()["entryId"])
+        assertEquals(1, report.idMismatch)
+        assertTrue(
+            "内容不能因为 ID 对不上就丢，文件也还在",
+            File(pendingDir, "A${SpoolRules.ENTRY_SUFFIX}").exists(),
+        )
+    }
+
+    @Test
+    fun `内容里没有 ID：用文件名补上，单独计一类`() {
+        prepare()
+        entry("0000000000001_000001", "老格式")
+
+        val report = loop { text, _ ->
+            SpoolDrainLoop.Decoded.Ok(mapOf("text" to text))
+        }.run()
+
+        assertEquals("0000000000001_000001", report.items.single()["entryId"])
+        assertEquals("缺字段是可修复的历史形态，不与冲突混为一谈", 1, report.idMissing)
+        assertEquals(0, report.idMismatch)
+    }
+
+    @Test
+    fun `内容里的 ID 非法（带路径片段）：按文件名交出并计冲突`() {
+        prepare()
+        entry("A", "内容")
+
+        val report = loop { text, _ ->
+            SpoolDrainLoop.Decoded.Ok(mapOf("entryId" to "../escape", "text" to text))
+        }.run()
+
+        assertEquals("A", report.items.single()["entryId"])
+        assertEquals(1, report.idMismatch)
+    }
+
+    @Test
+    fun `迁移暂停挡住两条旧副本时，无关的新通知照常收取`() {
+        prepare()
+        entry("0000000000009_000001", "新通知")
+        entry("mig_aaaa0001_00001", "旧副本一")
+        entry("mig_bbbb0002_00002", "旧副本二")
+
+        val report = loop(::whateverOk).run(
+            heldBack = setOf("mig_aaaa0001_00001", "mig_bbbb0002_00002"),
+        )
+
+        assertEquals("新通知不受迁移暂停影响", 1, report.items.size)
+        assertEquals("0000000000009_000001", report.items.single()["entryId"])
+        assertEquals("两条旧副本都留着", 3, pendingNames().size)
+    }
 }

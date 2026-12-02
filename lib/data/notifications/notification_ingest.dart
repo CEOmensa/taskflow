@@ -97,6 +97,9 @@ class NotificationIngestReport {
     this.legacyHalted = false,
     this.legacyHeldBack = 0,
     this.quarantinePruneDeferred = false,
+    this.quarantinePruneFailed = false,
+    this.idMissing = 0,
+    this.idMismatch = 0,
     this.retryPending = 0,
     this.ackError,
     this.error,
@@ -195,6 +198,21 @@ class NotificationIngestReport {
   /// 只看到一切正常，实际上私有空间在涨。
   final bool quarantinePruneDeferred;
 
+  /// 隔离目录这次**没能清理**（目录列不出来 / 该删的删不掉）。
+  ///
+  /// 与 [quarantinePruneDeferred] 分开：那个是主动取舍（为了保证据宁可超限），
+  /// 这个是执行失败。说成同一件事，用户会以为"清理是按设计延后的"。
+  final bool quarantinePruneFailed;
+
+  /// 密文里没有 `entryId` 的条数：按文件名补上即可，属于可修复的历史形态。
+  final int idMissing;
+
+  /// 密文里的 `entryId` 与文件名不符的条数：**文件可能被换过**。
+  ///
+  /// 这些条目仍按文件名收取（内容是真的），但确认删除时用的是文件名，
+  /// 不会牵连另一条文件。旧实现拿内容 ID 去确认，会删掉从没读过的条目。
+  final int idMismatch;
+
   /// 「这轮没拿到确认结果」的条数：**确认状态未知或待核对**。
   ///
   /// 不能读成「这些项都还在暂存里」。原生可能已经删掉一部分才断的通道，
@@ -251,7 +269,19 @@ class NotificationIngestReport {
       }
       return '${error!} · ${facts.join(' · ')}';
     }
-    if (total == 0 && ackError == null && legacyPending == 0 && legacyError == null) {
+    // "没有新的系统通知"只在**真的什么都没发生**时才说。身份异常、裁剪失败
+    // 这类事实与条数无关：一条新通知都没有时它们同样发生，不能说成"没事"。
+    final String? identityFact = _identityFact();
+    final String pruneFact = _pruneDeferredFact();
+    final String pruneFailedFact = _pruneFailedFact();
+    final bool onlyFacts = identityFact == null &&
+        pruneFact.isEmpty &&
+        pruneFailedFact.isEmpty;
+    if (total == 0 &&
+        ackError == null &&
+        legacyPending == 0 &&
+        legacyError == null &&
+        onlyFacts) {
       return '没有新的系统通知';
     }
     final List<String> parts = <String>[];
@@ -285,22 +315,27 @@ class NotificationIngestReport {
     if (unknownFailed > 0) {
       parts.add('$unknownFailed 条处理时出现异常，已保留，稍后重试');
     }
+    if (identityFact != null) {
+      parts.add(identityFact);
+    }
     final String? legacyHint = _legacyHint();
     if (legacyHint != null) {
       parts.add(legacyHint);
     }
-    final String pruneFact = _pruneDeferredFact();
     if (pruneFact.isNotEmpty) {
       parts.add(pruneFact);
+    }
+    if (pruneFailedFact.isNotEmpty) {
+      parts.add(pruneFailedFact);
     }
     if (failed > 0) {
       parts.add('$failed 条保存失败，已留在暂存里等下次重试');
     }
     if (ackError != null) {
       // 只陈述"没拿到确认结果"。删没删无法断定，所以不写"都还在"。
-      parts.add('暂存确认状态未知（$ackError），已保存的消息不会重复');
+      parts.add('暂存确认状态未知（$ackError），下次会重新核对，重复的会被认出来');
     } else if (retryPending > 0) {
-      parts.add('$retryPending 条暂存没删干净，下次会重新核对（不会重复）');
+      parts.add('$retryPending 条暂存没删干净，下次会重新核对，重复的会被认出来');
     }
     if (parts.isEmpty) {
       return '没有新的系统通知';
@@ -326,6 +361,10 @@ class NotificationIngestReport {
     if (unknownFailed > 0) {
       facts.add('$unknownFailed 条处理时出现异常，已保留，稍后重试');
     }
+    final String? identityFact = _identityFact();
+    if (identityFact != null) {
+      facts.add(identityFact);
+    }
     final String? legacyHint = _legacyHint();
     if (legacyHint != null) {
       facts.add(legacyHint);
@@ -334,7 +373,41 @@ class NotificationIngestReport {
     if (pruneFact.isNotEmpty) {
       facts.add(pruneFact);
     }
+    final String pruneFailedFact = _pruneFailedFact();
+    if (pruneFailedFact.isNotEmpty) {
+      facts.add(pruneFailedFact);
+    }
     return facts;
+  }
+
+  /// 条目编号与文件名对不上时的那句话。
+  ///
+  /// 两档分开说：缺编号是**可修复的历史形态**（旧格式没有这个字段）；
+  /// 对不上则意味着**文件可能被换过**，用户需要知道有这回事。
+  /// 两档都按文件名处理——内容是真的，不丢；确认删除只针对读到的那一个文件。
+  String? _identityFact() {
+    final List<String> items = <String>[];
+    if (idMissing > 0) {
+      items.add('$idMissing 条暂存条目没有编号，已按文件名补上');
+    }
+    if (idMismatch > 0) {
+      items.add('$idMismatch 条暂存的编号与文件名不一致，已按文件名处理（文件可能被改动过）');
+    }
+    if (items.isEmpty) {
+      return null;
+    }
+    return items.join('；');
+  }
+
+  /// 隔离目录**没能清理**（目录读不出 / 删不掉）时的那句话。
+  ///
+  /// 与「为了保证据暂不清理」分开：那是取舍，这是失败。两种都不该说成
+  /// 「已清理」，但原因不同，用户能做的事也不同。
+  String _pruneFailedFact() {
+    if (!quarantinePruneFailed) {
+      return '';
+    }
+    return '隔离目录这次没能清理（目录读不出或文件删不掉），仍占用空间，下一轮再试';
   }
 
   /// 隔离目录没按容量裁到上限以内的那句话。
@@ -345,8 +418,8 @@ class NotificationIngestReport {
     if (!quarantinePruneDeferred) {
       return '';
     }
-    return '隔离目录超过保留上限，但旧版本队列还没搬完，其中保留的原文是恢复依据，'
-        '暂时没有按容量清理';
+    return '隔离目录超过保留上限；其中保留的旧版本原文是恢复依据，'
+        '暂时没有按容量清理（可能仍然超限）';
   }
 
   /// 旧队列迁移这一档该怎么跟用户说。
@@ -379,6 +452,12 @@ class NotificationIngestReport {
         // 不会自己恢复：能做的是等后续版本或人工核对，不能对用户许诺。
         base = '旧版本暂存的迁移进度无法验证完整性，已暂停搬迁；'
             '旧内容（$n 条）仍原样保留在原文件里，未被删除、也未被改写';
+      case 'legacy_first_run_ambiguous':
+        // 进度与「开始过」标记都不在，磁盘上却留着迁移产物。两种历史留下的
+        // 文件完全一样，代码不猜：停下、保留，并给出可执行的核对方式。
+        base = '旧版本暂存的迁移进度和「开始过」标记都不存在，但暂存里留有迁移副本，'
+            '无法判断是新升级还是进度丢失，已暂停搬迁；'
+            '旧内容（$n 条）仍原样保留在原文件里，未被删除';
       case 'legacy_progress_lost':
         // 进度文件不见了，但旁证表明这一批迁移曾经写过进度。
         // 说不清哪几行已经入库，所以停住；不能承诺"不会重复"。
@@ -448,6 +527,9 @@ class NotificationIngestReport {
     bool? legacyHalted,
     int? legacyHeldBack,
     bool? quarantinePruneDeferred,
+    bool? quarantinePruneFailed,
+    int? idMissing,
+    int? idMismatch,
     int? unparsable,
     int? retryPending,
     String? ackError,
@@ -471,6 +553,10 @@ class NotificationIngestReport {
       legacyHeldBack: legacyHeldBack ?? this.legacyHeldBack,
       quarantinePruneDeferred:
           quarantinePruneDeferred ?? this.quarantinePruneDeferred,
+      quarantinePruneFailed:
+          quarantinePruneFailed ?? this.quarantinePruneFailed,
+      idMissing: idMissing ?? this.idMissing,
+      idMismatch: idMismatch ?? this.idMismatch,
       retryPending: retryPending ?? this.retryPending,
       ackError: ackError ?? this.ackError,
       error: error,
@@ -1144,6 +1230,9 @@ class NotificationIngest {
         legacyHalted: drained.legacyHalted,
         legacyHeldBack: drained.legacyHeldBack,
         quarantinePruneDeferred: drained.quarantinePruneDeferred,
+        quarantinePruneFailed: drained.quarantinePruneFailed,
+        idMissing: drained.idMissing,
+        idMismatch: drained.idMismatch,
         unparsable: drained.invalid,
       );
     }
@@ -1159,6 +1248,9 @@ class NotificationIngest {
         legacyHalted: drained.legacyHalted,
         legacyHeldBack: drained.legacyHeldBack,
         quarantinePruneDeferred: drained.quarantinePruneDeferred,
+        quarantinePruneFailed: drained.quarantinePruneFailed,
+        idMissing: drained.idMissing,
+        idMismatch: drained.idMismatch,
         unparsable: drained.invalid,
       );
     }
@@ -1174,6 +1266,9 @@ class NotificationIngest {
       legacyHalted: drained.legacyHalted,
       legacyHeldBack: drained.legacyHeldBack,
       quarantinePruneDeferred: drained.quarantinePruneDeferred,
+      quarantinePruneFailed: drained.quarantinePruneFailed,
+      idMissing: drained.idMissing,
+      idMismatch: drained.idMismatch,
       invalid: drained.invalid,
       extraAckable: drained.invalidEntryIds,
     );
@@ -1232,6 +1327,9 @@ class NotificationIngest {
     bool legacyHalted = false,
     int legacyHeldBack = 0,
     bool quarantinePruneDeferred = false,
+    bool quarantinePruneFailed = false,
+    int idMissing = 0,
+    int idMismatch = 0,
     int invalid = 0,
     List<String> extraAckable = const <String>[],
   }) async {
@@ -1245,6 +1343,9 @@ class NotificationIngest {
       legacyHalted: legacyHalted,
       legacyHeldBack: legacyHeldBack,
       quarantinePruneDeferred: quarantinePruneDeferred,
+      quarantinePruneFailed: quarantinePruneFailed,
+      idMissing: idMissing,
+      idMismatch: idMismatch,
       unparsable: outcome.report.unparsable + invalid,
     );
     final List<String> ackable = <String>[

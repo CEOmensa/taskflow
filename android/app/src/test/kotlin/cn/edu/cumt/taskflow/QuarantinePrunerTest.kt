@@ -163,5 +163,66 @@ class QuarantinePrunerTest {
         val result = QuarantinePruner.prune(missing, SpoolRules.LegacyPresence.Unknown)
         assertEquals(0, result.removed)
         assertFalse(result.deferred)
+        assertFalse("目录不存在不等于清理失败：本来就没有可清理的东西", result.failed)
+    }
+
+    // -------------------------------------------------- 清理失败不能报成已清理
+
+    @Test
+    fun `删不掉时如实报没清完，不假装清理成功`() {
+        prepare()
+        seed(60, ".nentry")
+        val result = QuarantinePruner.prune(
+            badDir,
+            SpoolRules.LegacyPresence.Absent,
+            deleteOverride = { false },
+        )
+        assertEquals("一个都没删掉", 0, result.removed)
+        assertEquals("文件还在", 60, entryCount())
+        assertTrue("删不掉仍然是超限，必须报出来", result.deferred)
+        assertTrue("这是清理失败，不是主动延后", result.failed)
+    }
+
+    @Test
+    fun `删到一半失败：按实际删除数报，不按计划数报`() {
+        prepare()
+        seed(60, ".nentry")
+        var allowed = 4
+        val result = QuarantinePruner.prune(
+            badDir,
+            SpoolRules.LegacyPresence.Absent,
+            deleteOverride = { file ->
+                if (allowed > 0) {
+                    allowed -= 1
+                    file.delete()
+                } else {
+                    false
+                }
+            },
+        )
+        assertEquals(4, result.removed)
+        assertEquals(56, entryCount())
+        assertTrue(result.deferred)
+        assertTrue("计划删 10 条只删掉 4 条，这不能算清理完成", result.failed)
+    }
+
+    @Test
+    fun `隔离目录的路径被普通文件占住：报失败，不当成空目录`() {
+        prepare()
+        val blocked = File(badDir, "blocked")
+        blocked.writeText("not a directory", Charsets.UTF_8)
+        val result = QuarantinePruner.prune(blocked, SpoolRules.LegacyPresence.Present)
+        assertEquals(0, result.removed)
+        assertTrue("列不出目录就是没清理，不能报成一切正常", result.failed)
+    }
+
+    @Test
+    fun `正常裁完时不报失败`() {
+        prepare()
+        seed(60, ".nentry")
+        val result = QuarantinePruner.prune(badDir, SpoolRules.LegacyPresence.Absent)
+        assertEquals(10, result.removed)
+        assertFalse(result.deferred)
+        assertFalse(result.failed)
     }
 }

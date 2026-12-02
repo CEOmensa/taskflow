@@ -39,6 +39,11 @@ object DrainReport {
      * @param legacyHeldBack 已搬进新暂存、但本轮不交给上层的旧队列条数。
      * @param quarantinePruneDeferred 隔离目录超限、但为了保住旧队列恢复证据
      *        而没有裁到上限以内。**这是取舍，不是"清理完成"**，必须如实带出。
+     * @param quarantinePruneFailed 裁剪这一步**没做成**（目录列不出来 / 该删的
+     *        删不掉）。与上一条分开：那个是主动取舍，这个是执行失败，不能说成
+     *        "为了保证据才没清理"。
+     * @param idMissing 密文里没有 `entryId` 的条数（按文件名补上，可修复）。
+     * @param idMismatch 密文里的 `entryId` 与文件名不符的条数（**可能被换过**）。
      */
     fun earlyReturn(
         pending: Int,
@@ -52,6 +57,9 @@ object DrainReport {
         legacyHalted: Boolean = false,
         legacyHeldBack: Int = 0,
         quarantinePruneDeferred: Boolean = false,
+        quarantinePruneFailed: Boolean = false,
+        idMissing: Int = 0,
+        idMismatch: Int = 0,
     ): Map<String, Any?> = mapOf(
         "items" to emptyList<Map<String, Any?>>(),
         "corrupt" to corrupt,
@@ -64,6 +72,9 @@ object DrainReport {
         "legacyHalted" to legacyHalted,
         "legacyHeldBack" to legacyHeldBack,
         "quarantinePruneDeferred" to quarantinePruneDeferred,
+        "quarantinePruneFailed" to quarantinePruneFailed,
+        "idMissing" to idMissing,
+        "idMismatch" to idMismatch,
         "error" to error,
     )
 }

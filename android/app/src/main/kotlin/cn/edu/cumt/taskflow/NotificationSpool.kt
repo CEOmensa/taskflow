@@ -361,9 +361,11 @@ object NotificationSpool {
     private fun recordCorrupt(count: Int) {
         try {
             val p = requirePrefs()
+            // **只累加计数**。旧实现顺手把 last_error 写成 corrupt_entry，于是
+            // 迁移刚写下的 legacy_rebuild_unproven 会被读循环里的几条坏条目
+            // 覆盖掉——界面本来能看到"迁移暂停"，最后只剩"有坏条目"。
             p.edit()
                 .putLong(KEY_CORRUPT, p.getLong(KEY_CORRUPT, 0L) + count.toLong())
-                .putString(KEY_LAST_ERROR, "corrupt_entry")
                 .apply()
         } catch (_: Exception) {
             // 计数失败不影响「继续处理其他正常条目」。
@@ -715,12 +717,22 @@ object NotificationSpool {
         // 已经确认读不出来。它不加进读取循环，所以不会重复计数。
         val migratedQuarantined = migration.quarantined
 
+        // 隔离目录的裁剪放在密钥检查**之前**：裁剪只删文件，不需要解密。
+        // 旧实现把它放在密钥检查之后，于是锁屏 / 重启后第一次收取（密钥暂时
+        // 不可用）永远走不到裁剪，隔离目录在设备上只涨不降，报告里也没有
+        // 任何提示。
+        val prune = pruneQuarantine(context)
+
         val before = entries(context)
         if (before.isNotEmpty() && !keyUsable()) {
             // 密钥不可用：一条都别碰（碰了就可能把好内容搬进 bad/）。
             //
             // 但**这一轮已经发生的事实**必须一起带出去：迁移隔离了几条、
             // 是否已经停住、挡住了几条副本。提前返回不等于什么都没发生。
+            //
+            // 原因码只写一次：迁移已经给出更具体的原因时不要拿"密钥不可用"
+            // 盖掉它——两者都可能成立，但用户能做的是处理迁移那一档。
+            noteError(migration.error ?: "keystore_unavailable")
             return DrainReport.earlyReturn(
                 pending = before.size,
                 legacyPending = migration.pending,
@@ -729,6 +741,8 @@ object NotificationSpool {
                 legacyError = migration.error,
                 legacyHalted = migration.halted,
                 legacyHeldBack = migration.unproven.size,
+                quarantinePruneDeferred = prune.deferred,
+                quarantinePruneFailed = prune.failed,
             )
         }
 
@@ -745,10 +759,6 @@ object NotificationSpool {
         if (report.corrupt > 0) {
             recordCorrupt(report.corrupt)
         }
-        // 隔离目录也要有上限：否则它只会越来越大，而里面的内容早已不可恢复。
-        // 但旧队列还在时，`.legacy` 是恢复证据，只能计容量、不能删——
-        // 真被证据占满就如实返回 true，不假装清理成功。
-        val pruneDeferred = pruneQuarantine(context)
 
         if (report.keyUnavailable) {
             // 中途密钥不可用：剩下的条目一条都没动，报错让 Dart 下次再试。
@@ -766,8 +776,19 @@ object NotificationSpool {
                 legacyError = migration.error,
                 legacyHalted = migration.halted,
                 legacyHeldBack = migration.unproven.size,
-                quarantinePruneDeferred = pruneDeferred,
+                quarantinePruneDeferred = prune.deferred,
+                quarantinePruneFailed = prune.failed,
+                idMissing = report.idMissing,
+                idMismatch = report.idMismatch,
             )
+        }
+
+        // 原因码只写一次：迁移的具体原因优先，其次才是"有坏条目"。
+        val migrationError = migration.error
+        if (migrationError != null) {
+            noteError(migrationError)
+        } else if (report.corrupt > 0) {
+            noteError("corrupt_entry")
         }
 
         return mapOf(
@@ -792,7 +813,14 @@ object NotificationSpool {
             "legacyHeldBack" to migration.unproven.size,
             // 隔离目录超限、但为了保住恢复证据而没有裁到上限以内。
             // 不说的话，界面上一切正常，实际上私有空间在涨。
-            "quarantinePruneDeferred" to pruneDeferred,
+            "quarantinePruneDeferred" to prune.deferred,
+            // 裁剪这一步**没做成**（目录列不出来 / 该删的删不掉）。与上面的
+            // "主动延后"分开报：这一档不能说成"为了保证据才没清理"。
+            "quarantinePruneFailed" to prune.failed,
+            // 身份异常：密文里没写 ID（可修复的历史形态）/ 与文件名冲突。
+            // 冲突意味着这份文件可能被换过，用户需要知道有这回事。
+            "idMissing" to report.idMissing,
+            "idMismatch" to report.idMismatch,
         )
     }
 
@@ -823,10 +851,10 @@ object NotificationSpool {
                 } catch (_: Exception) {
                     null
                 } ?: return SpoolDrainLoop.Decoded.Corrupt
-                // entryId 以文件名为主：JSON 里的那份只用于校验，防止文件被换过。
-                if (json.optString("entryId").isEmpty()) {
-                    json.put("entryId", fileId)
-                }
+                // 这里**不再**用文件名补 `entryId`：身份统一由
+                // [SpoolDrainLoop.bindIdentity] 按文件名决定，并把"
+                // 缺失 / 与文件名冲突"如实计数。旧实现在这里补、冲突时又原样
+                // 透传，结果是上层拿内容 ID 去确认删除，删掉了另一条文件。
                 SpoolDrainLoop.Decoded.Ok(jsonToMap(json))
             }
 
@@ -854,22 +882,20 @@ object NotificationSpool {
     fun ack(entryIds: List<String>): Map<String, Any?> {
         val deleted = ArrayList<String>()
         val missing = ArrayList<String>()
-        val invalid = ArrayList<String>()
         val failed = ArrayList<String>()
         if (entryIds.isEmpty()) {
-            return ackMap(deleted, missing, invalid, failed)
+            return ackMap(deleted, missing, emptyList(), failed)
         }
+        // 先规范化：去重 + 挑出非法 ID。重复项会让回执变成「删了 1 条、
+        // 又有 1 条本来就不在」，上层对账会判成不可信。
+        val plan = SpoolRules.ackTargets(entryIds)
+        val invalid = plan.invalid
         val dir = try {
             pendingDir()
         } catch (_: Exception) {
             return mapOf("error" to "spool_unavailable")
         }
-        for (raw in entryIds) {
-            val id = SpoolRules.entryIdOrNull(raw)
-            if (id == null) {
-                invalid.add(raw)
-                continue
-            }
+        for (id in plan.ids) {
             val file = File(dir, "$id$ENTRY_SUFFIX")
             when {
                 !file.isFile -> missing.add(id)
@@ -916,14 +942,14 @@ object NotificationSpool {
      * 注入"旧文件状态不明"来验证不会误删证据）。这里只负责把 Context 侧
      * 的两样东西取出来：目录与旧队列的状态。
      */
-    private fun pruneQuarantine(context: Context): Boolean = try {
+    private fun pruneQuarantine(context: Context): QuarantinePruner.Result = try {
         QuarantinePruner.prune(
             dir = badDir(context),
             presence = legacyPresence(context),
-        ).deferred
+        )
     } catch (_: Exception) {
-        // 清理失败不影响这一轮收取。
-        false
+        // 清理这一步自己炸了：如实报失败，不说"清理完成"。
+        QuarantinePruner.Result(0, deferred = false, failed = true)
     }
 
     /**

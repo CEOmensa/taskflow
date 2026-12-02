@@ -18,15 +18,38 @@ import java.io.File
  */
 object QuarantinePruner {
 
-    /** [removed] 是真正删掉的文件数，[deferred] 表示删完仍然超限。 */
-    class Result(val removed: Int, val deferred: Boolean)
+    /**
+     * [removed] 真正删掉的文件数；[deferred] 删完仍然超限；[failed] 这次**没能
+     * 完成清理**（目录列不出来、或者该删的删不掉）。
+     *
+     * 三者必须分开：`deferred` 是**主动取舍**（为了保证据宁可超限），
+     * `failed` 是**执行失败**。把它们混成一个布尔，界面上就会把"删不掉"
+     * 说成"为了保证据暂不清理"，或者反过来把没清理报成已清理。
+     */
+    class Result(
+        val removed: Int,
+        val deferred: Boolean = false,
+        val failed: Boolean = false,
+    )
 
     fun prune(
         dir: File,
         presence: SpoolRules.LegacyPresence,
         maxEntries: Int = SpoolRules.MAX_QUARANTINE_ENTRIES,
         maxBytes: Long = SpoolRules.MAX_QUARANTINE_BYTES,
+        /**
+         * 测试注入：替换删除动作。
+         *
+         * 删除失败要靠文件权限 / 占用复现，而这三样在不同平台与用户下表现
+         * 不一致（Windows 看只读位、Linux 看目录权限、root 无视权限）。
+         * 生产传 null，走 [File.delete]。
+         */
+        deleteOverride: ((File) -> Boolean)? = null,
     ): Result {
+        // 目录不存在：没有可清理的东西，这不是失败。
+        if (!dir.exists()) {
+            return Result(0)
+        }
         val files = try {
             dir.listFiles { file: File ->
                 file.isFile &&
@@ -35,9 +58,9 @@ object QuarantinePruner {
             }
         } catch (_: Exception) {
             null
-        } ?: return Result(0, false)
+        } ?: return Result(0, failed = true)
         if (files.isEmpty()) {
-            return Result(0, false)
+            return Result(0)
         }
 
         val guarded = if (SpoolRules.protectsLegacyEvidence(presence)) {
@@ -62,11 +85,23 @@ object QuarantinePruner {
 
         var removed = 0
         for (index in 0 until plan.removeOldest) {
-            if (oldestFirst[index].delete()) {
+            val target = oldestFirst[index]
+            val gone = try {
+                deleteOverride?.invoke(target) ?: target.delete()
+            } catch (_: Exception) {
+                false
+            }
+            if (gone) {
                 removed += 1
             }
         }
-        return Result(removed, plan.deferred)
+        // **按实际删除数**重算：计划删 10 条只删掉 4 条，剩下的 6 条还在磁盘上，
+        // 那就仍然超限，不能报"清理完成"。
+        return Result(
+            removed = removed,
+            deferred = plan.deferred || removed < plan.removeOldest,
+            failed = removed < plan.removeOldest,
+        )
     }
 
     /**
