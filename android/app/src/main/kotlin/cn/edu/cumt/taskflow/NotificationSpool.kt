@@ -113,6 +113,25 @@ object NotificationSpool {
     private const val KEY_DROPPED = "total_dropped"
     private const val KEY_CORRUPT = "total_corrupt"
 
+    /**
+     * 累计被「微信简单聊天消息过滤」挡下的条数。
+     *
+     * **单独记，不并进 [KEY_DROPPED]**：丢弃计数是给异常看的（队列满、密钥不可用），
+     * 过滤是产品规则下的正常行为，混进去会让人以为出了故障。
+     * 也不写 `last_error`：那一位是给旧队列迁移状态用的，不能被过滤覆盖。
+     *
+     * 这个计数**不进界面**（规则要求不新增用户可见界面），只留在 prefs 里备查。
+     */
+    private const val KEY_FILTERED = "total_filtered"
+
+    /**
+     * `Notification.EXTRA_NO_HIDE` 的取值："android.no_hide"。
+     *
+     * 应用用它声明「这条通知不显示正文」（用户关掉了消息预览时就会这样）。
+     * 当前 SDK 没有公开这个常量，只能写字面量。
+     */
+    private const val EXTRA_NO_HIDE = "android.no_hide"
+
     /** spool 目录名（应用私有 `filesDir` 下）。 */
     const val SPOOL_DIR = "notification_spool"
     private const val PENDING_DIR = "pending"
@@ -193,6 +212,9 @@ object NotificationSpool {
 
     /** 本次进程内被丢弃的条数（主线程与 IO 线程都会写，所以用原子计数）。 */
     private val droppedSession = AtomicInteger(0)
+
+    /** 本次进程内被微信过滤规则挡下的条数。 */
+    private val filteredSession = AtomicInteger(0)
 
     // ---------------------------------------------------------------- 初始化
 
@@ -278,6 +300,12 @@ object NotificationSpool {
     /** 累计读不出（密钥不可用 / 密文损坏）的暂存条数。 */
     fun corruptTotal(): Long = requirePrefs().getLong(KEY_CORRUPT, 0L)
 
+    /** 累计被微信过滤规则挡下的条数（不进界面，只备查）。 */
+    fun filteredTotal(): Long = requirePrefs().getLong(KEY_FILTERED, 0L)
+
+    /** 本次进程内被微信过滤规则挡下的条数（不进界面，只备查）。 */
+    fun filteredInSession(): Int = filteredSession.get()
+
     // ---------------------------------------------------------------- 收取
 
     /**
@@ -315,6 +343,14 @@ object NotificationSpool {
         }
         io.execute {
             try {
+                // 微信的「简单聊天消息」过滤：整条正文命中词库就不录入。
+                // 放在这里（而不是 extract 之后）是因为判定需要通知的**原始字段**，
+                // 而「不写入」本身就是这个规则的全部效果——
+                // 不落盘 ⇒ 不进消息面板、也进不了回收站、也不会被下一轮再读一遍。
+                if (WeChatMessageFilter.shouldFilter(wechatFilterInput(sbn.packageName, notification))) {
+                    recordFiltered()
+                    return@execute
+                }
                 val payload = extract(sbn, notification)
                 if (payload == null) {
                     // 没有可保存的文本：静默丢弃，不算错误。
@@ -343,6 +379,129 @@ object NotificationSpool {
         val stamp = System.currentTimeMillis()
         val seq = sequence.incrementAndGet()
         return String.format("%013d_%06d", stamp, seq)
+    }
+
+    /**
+     * 记一次「被微信过滤规则挡下」。
+     *
+     * **不写 `last_error`**：过滤是产品规则，不是故障；
+     * 那一位留给旧队列迁移状态（「迁移暂停」等），不能被过滤覆盖。
+     */
+    private fun recordFiltered() {
+        filteredSession.incrementAndGet()
+        try {
+            val p = requirePrefs()
+            p.edit()
+                .putLong(KEY_FILTERED, p.getLong(KEY_FILTERED, 0L) + 1L)
+                .apply()
+        } catch (_: Exception) {
+            // 记录失败不影响主流程：通知只是照旧被过滤掉，不会有副作用。
+        }
+    }
+
+    /**
+     * 把一条通知里「能当正文」的候选取出来，交给 [WeChatMessageFilter] 判定。
+     *
+     * 取不到、或看起来不可靠时一律标成**判不准**（undecidable），
+     * 让规则保留这条通知——宁可多留，不可误删。
+     */
+    internal fun wechatFilterInput(
+        packageName: String,
+        notification: Notification,
+    ): WeChatMessageFilter.Input {
+        if (packageName != WeChatMessageFilter.WECHAT_PACKAGE) {
+            // 不是微信：直接给一个不匹配的输入，规则会立刻返回不过滤。
+            return WeChatMessageFilter.Input(packageName, emptyList())
+        }
+        val extras = notification.extras
+            ?: return WeChatMessageFilter.Input(packageName, emptyList(), undecidable = true)
+        // 应用声明不显示正文（例如微信关闭了消息预览）：拿不到真实内容 → 判不准。
+        // "android.no_hide" 就是 Notification.EXTRA_NO_HIDE 的取值；
+        // 它在当前 SDK 里没有公开常量，所以这里写字面量。
+        if (extras.containsKey(EXTRA_NO_HIDE)) {
+            return WeChatMessageFilter.Input(packageName, emptyList(), undecidable = true)
+        }
+
+        val candidates = ArrayList<String>()
+        // 结构化消息（微信的聊天通知用 MessagingStyle）。
+        val messages = messagingTextsOf(extras)
+        if (messages.isNotEmpty()) {
+            candidates.add(messages.joinToString("\n"))
+        }
+        // 正文：bigText 是完整内容，text 是摘要。两者都给，规则会要求它们一致。
+        val bigText = textOfExtras(extras, Notification.EXTRA_BIG_TEXT)
+        if (!bigText.isNullOrEmpty()) {
+            candidates.add(bigText)
+        }
+        val text = textOfExtras(extras, Notification.EXTRA_TEXT)
+        if (!text.isNullOrEmpty()) {
+            candidates.add(text)
+        }
+        val lines = textLinesOfExtras(extras)
+        if (lines.isNotEmpty()) {
+            candidates.add(lines.joinToString("\n"))
+        }
+        return WeChatMessageFilter.Input(packageName, candidates)
+    }
+
+    /**
+     * 安全地读一个文本字段。
+     *
+     * **不能用 [Bundle.getCharSequence]**：正文被隐藏时，系统会在同一个键上放一个
+     * Bundle 占位，`getCharSequence` 会抛 ClassCastException。
+     * 这里先按 [Any] 取，再判断是不是 CharSequence，取不到就返回 null（判不准）。
+     */
+    private fun textOfExtras(extras: android.os.Bundle, key: String): String? {
+        val raw = try {
+            extras.get(key)
+        } catch (_: Exception) {
+            null
+        }
+        val value = raw as? CharSequence ?: return null
+        return value.toString()
+    }
+
+    /** 结构化消息里的正文（每条消息一行）。 */
+    private fun messagingTextsOf(extras: android.os.Bundle): List<String> {
+        val array = try {
+            extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+        } catch (_: Exception) {
+            null
+        } ?: return emptyList()
+        val out = ArrayList<String>()
+        for (item in array) {
+            val message = item as? Notification.MessagingStyle.Message ?: continue
+            val body = try {
+                message.text?.toString()
+            } catch (_: Exception) {
+                null
+            }
+            if (!body.isNullOrEmpty()) {
+                out.add(body)
+            }
+        }
+        return out
+    }
+
+    /** 多行正文（InboxStyle 那种一行一条）。 */
+    private fun textLinesOfExtras(extras: android.os.Bundle): List<String> {
+        val array = try {
+            extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+        } catch (_: Exception) {
+            null
+        } ?: return emptyList()
+        val out = ArrayList<String>()
+        for (item in array) {
+            val line = try {
+                item?.toString()
+            } catch (_: Exception) {
+                null
+            }
+            if (!line.isNullOrEmpty()) {
+                out.add(line)
+            }
+        }
+        return out
     }
 
     private fun recordDrop(reason: String) {

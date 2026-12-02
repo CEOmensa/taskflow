@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  微信「替身」应用：只用来看清 TaskFlow 的微信过滤规则在真实系统通知上怎么表现。
+
+  它把包名占成 com.tencent.mm，这样系统通知的来源包名与真微信一致，
+  TaskFlow 那侧走的就是与真微信完全相同的分支。
+
+  ⚠️ 只允许装在**测试设备/模拟器**上：
+  它占着真微信的包名，签名又不同，装过它之后真微信就装不上（要先卸载）。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.tencent.mm"
+    android:versionCode="1"
+    android:versionName="0.0.1-probe">
+
+    <application
+        android:label="微信(替身)"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:allowBackup="false">
+        <activity
+            android:name="com.tencent.mm.ProbeActivity"
+            android:exported="true"
+            android:label="微信(替身)">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
