@@ -381,8 +381,9 @@ class AiTakeoverStore extends ChangeNotifier {
 
   /// 恢复默认：关闭 + 先确认 + 清空草稿。
   ///
-  /// 两个调用方：测试，以及「我的 → 清理演示数据」（那里连消息一起重置，
+  /// 调用方：测试，以及恢复演示种子时（那里连消息一起重置，
   /// 不一起清掉的话，重置后详情页仍会显示上一条消息的 AI 草稿）。
+  /// 「我的 → 清理演示数据」入口已于 2026-12-02 撤下，方法本身保留。
   void reset() {
     _enabled = false;
     _mode = AiTakeoverMode.confirm;

@@ -3,39 +3,33 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:taskflow/app/app.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
-import 'package:taskflow/features/ai_assistant/data/ai_chat_stats.dart';
-import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
-import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/profile/presentation/widgets/ai_model_status_card.dart';
 import 'package:taskflow/features/profile/presentation/widgets/data_manage_grid.dart';
-import 'package:taskflow/features/tasks/data/demo_task_store.dart';
-import 'package:taskflow/shared/models/arrangement.dart';
 
 /// 「我的」页面（策划案 2.4）。
 ///
 /// 重点不在「有没有这些控件」，而在**诚实**：
 /// - AI 模型状态必须写「未接入」，不许出现伪造的加载态或占用数字；
-/// - 数据管理显示的是当前演示数据的真实条数；
-/// - 「清理演示数据」是真正会生效的操作，且必须走确认弹窗。
+/// - 撤掉的入口只代表**不再展示**，不代表底层功能或数据被删除；
+/// - 通知收集与回收站这两个真实能力，入口必须一直在。
+///
+/// ## 本轮（2026-12-02）范围收口
+///
+/// 移除了：学习偏好占位入口、数据管理统计宫格 + 「清理演示数据」按钮、
+/// 数据管理中心占位入口（以及上一轮的基础提醒占位入口）。
+/// **保留**：回收站独立入口、通知监听、AI 模型管理 / AI 自动化 / AI 接管、
+/// 主题设置、隐私说明、关于我们。
 void main() {
   final DateTime fixedNow = DateTime(2026, 11, 15, 9, 30);
 
   setUp(() {
     AppClock.use(() => fixedNow);
     AppTicker.instance.resetForTest();
-    DemoTaskStore.instance.resetForTest();
-    DemoInboxStore.instance.resetForTest();
-    DemoCalendarStore.instance.resetForTest();
-    AiChatStats.instance.resetForTest();
   });
 
   tearDown(() {
     AppClock.reset();
     AppTicker.instance.resetForTest();
-    DemoTaskStore.instance.resetForTest();
-    DemoInboxStore.instance.resetForTest();
-    DemoCalendarStore.instance.resetForTest();
-    AiChatStats.instance.resetForTest();
   });
 
   Future<void> openProfile(WidgetTester tester) async {
@@ -64,84 +58,6 @@ void main() {
     expect(find.textContaining('MB'), findsNothing);
   });
 
-  testWidgets('数据管理宫格：数字是当前演示数据的真实条数',
-      (WidgetTester tester) async {
-    await openProfile(tester);
-
-    expect(find.byType(DataManageGrid), findsOneWidget);
-
-    final int tasks = DemoTaskStore.instance.total;
-    final int pending = DemoInboxStore.instance.pendingCount;
-    final int exams = DemoCalendarStore.instance.countOf(ArrangementType.exam);
-    expect(find.textContaining('$tasks 条'), findsWidgets);
-    expect(find.textContaining('$pending 条待处理'), findsOneWidget);
-    expect(find.text('$exams 场'), findsOneWidget, reason: '考试格显示的是日历里真实的考试数');
-
-    // 清单 7.2 要求八项指标，且**不可获取的不许编造**。
-    for (final String label in <String>[
-      '任务',
-      '考试',
-      '消息',
-      '聊天记录',
-      '偏好记忆',
-      '附件空间',
-      '回收站',
-      'App 数据',
-    ]) {
-      expect(
-        find.descendant(of: find.byType(DataManageGrid), matching: find.text(label)),
-        findsOneWidget,
-        reason: '数据管理宫格缺少「$label」格',
-      );
-    }
-    // 三项在项目一拿不到真实数据（偏好记忆 / 附件空间 / App 数据），
-    // 必须写「暂不可用」而不是给个假数字。回收站是「0 条」——这个数是真的，
-    // 项目一的删除走「撤销 SnackBar」，确实没有回收站可回收。
-    expect(find.text('暂不可用'), findsNWidgets(3));
-    expect(find.text('0 条'), findsOneWidget);
-  });
-
-  testWidgets('清理演示数据：先确认，确认后恢复初始状态并提示',
-      (WidgetTester tester) async {
-    await openProfile(tester);
-
-    // 先造一条任务，确保清理真的会改动数据。
-    await DemoTaskStore.instance.add(
-      DemoTaskStore.instance.items.first.copyWith(id: 'temp-1', title: '临时任务'),
-    );
-    await tester.pumpAndSettle();
-    final int before = DemoTaskStore.instance.total;
-
-    await tester.tap(find.textContaining('清理演示数据'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('清理演示数据？'), findsOneWidget);
-
-    await tester.tap(find.text('清理'));
-    await tester.pumpAndSettle();
-
-    // 回到播种状态：条数与「刚加过一条」时不同。
-    expect(DemoTaskStore.instance.total, isNot(before));
-    expect(find.textContaining('演示数据已恢复初始状态'), findsOneWidget);
-  });
-
-  testWidgets('清理演示数据：取消则数据不变', (WidgetTester tester) async {
-    await openProfile(tester);
-
-    await DemoTaskStore.instance.add(
-      DemoTaskStore.instance.items.first.copyWith(id: 'temp-2', title: '临时任务'),
-    );
-    await tester.pumpAndSettle();
-    final int before = DemoTaskStore.instance.total;
-
-    await tester.tap(find.textContaining('清理演示数据'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
-
-    expect(DemoTaskStore.instance.total, before);
-  });
-
   testWidgets('完整设置列表：智能 / 基础 / 关于三组都在',
       (WidgetTester tester) async {
     await openProfile(tester);
@@ -151,10 +67,14 @@ void main() {
     }
     for (final String item in <String>[
       'AI 模型管理',
-      '学习偏好',
+      'AI 自动化',
+      // 「通知监听」是**通知收集**的入口（授权引导 + 来源选择 + 同步），
+      // 不属于被取消的基础提醒，所以它必须还在这里。
+      '通知监听',
       '主题设置',
-      '提醒与通知',
-      '数据管理中心',
+      // 「回收站」原来是数据管理宫格里的一张卡。宫格撤了，但**恢复能力不能
+      // 跟着界面一起消失**，所以它作为独立入口留在「基础」分组。
+      '回收站',
       '隐私说明',
       '关于我们',
     ]) {
@@ -162,38 +82,111 @@ void main() {
     }
   });
 
-  testWidgets('点「任务」格：跳到工作台的清单 Tab', (WidgetTester tester) async {
+  testWidgets('本轮撤下的占位入口与统计宫格都不在了',
+      (WidgetTester tester) async {
     await openProfile(tester);
 
-    await tester.tap(
-      find.descendant(
-        of: find.byType(DataManageGrid),
-        matching: find.text('任务'),
-      ),
+    for (final String gone in <String>[
+      // 基础提醒：负责人 2026-12-02 决定本期取消。
+      '提醒与通知',
+      '本地提醒（后续版本）',
+      // 学习偏好：负责人决定本期从「我的」页面移除。
+      '学习偏好',
+      // 数据管理中心：只讲未来的「查看占用与清理」，本期移除。
+      '数据管理中心',
+      // 数据管理统计宫格与它里面的「清理演示数据」按钮整块撤下。
+      '清理演示数据（恢复初始状态）',
+    ]) {
+      expect(find.text(gone), findsNothing, reason: '「$gone」应该已经撤下');
+    }
+    expect(
+      find.byType(DataManageGrid),
+      findsNothing,
+      reason: '数据管理统计宫格整块撤下',
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-
-    expect(find.textContaining('共'), findsWidgets);
-    expect(find.textContaining('项 · 演示数据'), findsWidgets);
+    expect(
+      find.textContaining('清理演示数据'),
+      findsNothing,
+      reason: '入口撤了，页面里也不该再出现这个按钮',
+    );
   });
 
-  testWidgets('点「消息」格：跳到消息 Tab 的待处理列表', (WidgetTester tester) async {
+  testWidgets('通知收集与回收站两个真实入口都还在',
+      (WidgetTester tester) async {
     await openProfile(tester);
 
-    await tester.tap(
-      find.descendant(
-        of: find.byType(DataManageGrid),
-        matching: find.text('消息'),
-      ),
+    expect(
+      find.text('通知监听'),
+      findsOneWidget,
+      reason: '通知收集是另一项能力，入口必须保留',
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-
-    expect(find.text('待处理'), findsOneWidget);
+    expect(
+      find.text('回收站'),
+      findsOneWidget,
+      reason: '回收站改成独立入口，不能因为宫格撤了就没了',
+    );
   });
 
-  testWidgets('小屏 + 1.35 倍字体：宫格与面板都不溢出', (WidgetTester tester) async {
+  testWidgets('点「回收站」：进的是真回收站页面，不是占位页',
+      (WidgetTester tester) async {
+    await openProfile(tester);
+
+    await tester.tap(find.text('回收站'));
+    await tester.pumpAndSettle();
+
+    // 真页面的空态文案：出现它就说明路由走对了。
+    expect(find.text('回收站是空的'), findsOneWidget);
+    // 占位页统一文案：出现它就说明点进了占位页，恢复能力等于没了。
+    expect(
+      find.textContaining('该功能将在后续版本开放'),
+      findsNothing,
+      reason: '回收站是已实现的功能，点进去必须是真页面',
+    );
+  });
+
+  testWidgets('帮助与已知限制：只说当前不发定时提醒，不再承诺后续交付',
+      (WidgetTester tester) async {
+    await openProfile(tester);
+
+    await tester.tap(find.text('帮助与已知限制'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('按安排时间主动发送定时通知'),
+      findsOneWidget,
+      reason: '要如实说明当前的行为',
+    );
+    expect(
+      find.textContaining('系统通知收集'),
+      findsOneWidget,
+      reason: '不能把"没有定时提醒"写成"没有通知收集"',
+    );
+    expect(
+      find.textContaining('会在后续项目交付'),
+      findsNothing,
+      reason: '不能再承诺后续交付定时提醒',
+    );
+    // 入口撤了，帮助页就不能再让用户去找那个按钮。
+    expect(
+      find.textContaining('清理演示数据'),
+      findsNothing,
+      reason: '「清理演示数据」按钮已撤，帮助页不能还这么写',
+    );
+    // 数据安全说明必须还在。
+    expect(
+      find.textContaining('本地加密数据库'),
+      findsWidgets,
+      reason: '数据保存在本机加密库这件事必须继续写清楚',
+    );
+    expect(
+      find.textContaining('备份恢复'),
+      findsWidgets,
+      reason: '自助备份恢复与换机迁移当前不提供，要如实说明',
+    );
+  });
+
+  testWidgets('小屏 + 1.35 倍字体：面板与设置列表都不溢出',
+      (WidgetTester tester) async {
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(320, 640);
     addTearDown(() {

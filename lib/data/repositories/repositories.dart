@@ -175,6 +175,7 @@ abstract class NotificationReceiptRepository {
 
   Future<void> save(NotificationReceipt receipt);
 
-  /// 清空（清理演示数据时用）。返回删除条数。
+  /// 清空。用于恢复演示种子（播种与测试）。返回删除条数。
+  /// 「我的」页面上的「清理演示数据」入口已于 2026-12-02 撤下，方法本身保留。
   Future<int> deleteAll();
 }

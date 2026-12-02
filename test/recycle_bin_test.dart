@@ -9,6 +9,7 @@ import 'package:taskflow/features/quick_add/presentation/quick_add_sheet.dart';
 import 'package:taskflow/features/recycle/presentation/recycle_bin_page.dart';
 import 'package:taskflow/features/recycle/presentation/widgets/recycle_card.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
+import 'package:taskflow/navigation/navigation_config.dart';
 import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'package:taskflow/shared/models/arrangement.dart';
 import 'package:taskflow/shared/models/inbox_message.dart';
@@ -351,19 +352,35 @@ void main() {
       MaterialApp(
         theme: AppTheme.light,
         home: const ProfilePage(),
+        // 「我的」页里的回收站入口走 Navigator.pushNamed('/profile/recycle')，
+        // 这里补上同一条路由，好断言点进去的是**真回收站页面**。
+        routes: <String, WidgetBuilder>{
+          AppRoutes.recycleBin: (BuildContext context) => const RecycleBinPage(),
+        },
       ),
     );
     await tester.pumpAndSettle();
 
-    // 宫格上的数字是真的。B7 在宫格上方加了「AI 接管」卡片，
-    // 回收站那一格被推到首屏之外（ListView 懒加载），先滚过去。
+    // 2026-12-02：回收站入口从「数据管理」宫格挪到「基础」分组的独立项。
+    // 宫格撤了，所以「回收站 1 条」这个数字不再显示在「我的」页——
+    // 这是**契约变化**（入口位置与展示），回收站页面本身一个字没动。
     await tester.scrollUntilVisible(
       find.text('回收站'),
       300,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
-    expect(find.text('1 条'), findsWidgets);
+
+    await tester.tap(find.text('回收站'));
+    await tester.pumpAndSettle();
+
+    // 进的是回收站页面本身，不是占位页。
+    expect(find.byType(RecycleBinPage), findsOneWidget);
+    expect(
+      find.textContaining('该功能将在后续版本开放'),
+      findsNothing,
+      reason: '回收站是已实现的功能，点进去必须是真页面',
+    );
   });
 
   // ---------------------------------------------------------------------------

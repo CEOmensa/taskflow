@@ -103,7 +103,8 @@ class DemoInboxStore implements Listenable {
   /// 撤销「删除」：把消息从回收站拿回删除前的状态（不建安排）。
   Future<bool> undoRecycle(String messageId) => _store.undoRecycle(messageId);
 
-  /// 把演示消息恢复成初始状态（「清理演示数据」用）。
+  /// 把演示消息恢复成初始状态（恢复演示种子与测试用）。
+  /// 「我的 → 清理演示数据」入口已于 2026-12-02 撤下，方法本身保留。
   Future<void> resetToSeed() => _store.resetToSeed();
 
   @visibleForTesting
