@@ -5,10 +5,12 @@ import 'package:flutter/material.dart';
 import '../../../core/constants/app_strings.dart';
 import '../../../core/utils/today_aware.dart';
 import '../../../design_system/colors.dart';
+import '../../../design_system/components/app_buttons.dart';
 import '../../../design_system/components/app_card.dart';
 import '../../../design_system/components/app_feedback.dart';
 import '../../../design_system/components/app_scaffold.dart';
 import '../../../design_system/components/app_search_field.dart';
+import '../../../design_system/components/confirm_dialog.dart';
 import '../../../design_system/components/section_header.dart';
 import '../../../design_system/components/state_views.dart';
 import '../../../design_system/components/status_tag.dart';
@@ -25,6 +27,12 @@ import '../data/demo_inbox_store.dart';
 import '../mock/inbox_mock_data.dart';
 import 'inbox_message_actions.dart';
 import 'widgets/inbox_message_card.dart';
+
+/// 消息页进入批量选择模式时为 true。
+///
+/// 工作台的浮动添加按钮要给它让位（与清单的 [checklistBatchMode] 同一机制）：
+/// 批量操作条固定在底部，不让位的话 FAB 会压在它上面。
+final ValueNotifier<bool> inboxBatchMode = ValueNotifier<bool>(false);
 
 /// 消息页（V2.7 B3 重做）。
 ///
@@ -78,6 +86,22 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
 
   String _query = '';
 
+  // ---------------------------------------------------------------------------
+  // 批量选择（待处理消息批量删除）
+  // ---------------------------------------------------------------------------
+
+  /// 是否处于批量选择模式。进入/退出都不改任何数据。
+  bool _selecting = false;
+
+  /// 选中的**消息 id**（不是安排 id）。
+  ///
+  /// 消息域的标识是 messageId：消息派生的安排与消息是同一行，
+  /// 但批量删除动的是**消息**，所以这里存 messageId。
+  final Set<String> _selectedMessageIds = <String>{};
+
+  /// 批量操作进行中：锁住所有按钮，禁止重复点击。
+  bool _batchBusy = false;
+
   /// 「模拟新消息」的序号：既是模板下标也是 id 的一部分。
   int _simulatedSeq = 0;
 
@@ -129,6 +153,8 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
     _store.removeListener(_onStoreChanged);
     _aiTakeover.removeListener(_onStoreChanged);
     _searchController.dispose();
+    // 页面销毁时若还在批量模式，必须把 FAB 恢复，否则工作台会永久没了添加入口。
+    inboxBatchMode.value = false;
     super.dispose();
   }
 
@@ -218,6 +244,152 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // 批量选择与批量删除（待处理消息）
+  // ---------------------------------------------------------------------------
+
+  /// 当前可见的待处理消息（受搜索影响）。
+  List<Arrangement> get _visiblePending =>
+      _store.pendingMessages.where(_matches).toList(growable: false);
+
+  /// 进入批量选择模式。不改数据；从当前可见结果开始，默认一个都不选。
+  void _enterSelection() {
+    if (_visiblePending.isEmpty) {
+      AppFeedback.message(context, '当前没有可选择的待处理消息');
+      return;
+    }
+    setState(() {
+      _selecting = true;
+      _selectedMessageIds.clear();
+    });
+    inboxBatchMode.value = true;
+  }
+
+  /// 退出批量选择模式。清空选中态，**不写任何数据**。
+  void _exitSelection() {
+    if (_batchBusy) {
+      return;
+    }
+    setState(() {
+      _selecting = false;
+      _selectedMessageIds.clear();
+    });
+    inboxBatchMode.value = false;
+  }
+
+  /// 逐项切换选中。
+  void _toggleSelected(String messageId) {
+    if (_batchBusy) {
+      return;
+    }
+    setState(() {
+      if (!_selectedMessageIds.add(messageId)) {
+        _selectedMessageIds.remove(messageId);
+      }
+    });
+  }
+
+  /// 搜索变化时，取消已经不在当前结果里的选中项。
+  ///
+  /// 采用"直接清除隐藏选中"：批量操作的影响范围永远等于用户此刻能看到的
+  /// 结果，不会出现"删掉了我看不见的那几条"。
+  void _pruneSelectionToVisible() {
+    if (!_selecting || _selectedMessageIds.isEmpty || _batchBusy) {
+      return;
+    }
+    final Set<String> visibleIds = _visiblePending
+        .map((Arrangement a) => a.messageId)
+        .whereType<String>()
+        .toSet();
+    _selectedMessageIds.retainWhere(visibleIds.contains);
+  }
+
+  /// 全选 / 取消全选**当前结果**。
+  void _toggleSelectAll() {
+    if (_batchBusy) {
+      return;
+    }
+    _pruneSelectionToVisible();
+    final List<Arrangement> visible = _visiblePending;
+    setState(() {
+      final bool allSelected = visible.isNotEmpty &&
+          visible.every((Arrangement a) => _selectedMessageIds.contains(a.messageId));
+      for (final Arrangement a in visible) {
+        final String? id = a.messageId;
+        if (id == null) {
+          continue;
+        }
+        if (allSelected) {
+          _selectedMessageIds.remove(id);
+        } else {
+          _selectedMessageIds.add(id);
+        }
+      }
+    });
+  }
+
+  /// 批量删除：二次确认 → 单事务进回收站。
+  ///
+  /// 走 [ArrangementStore.recycleMessages]——它逐条沿用**消息单条删除**的语义
+  /// （只动消息、关联安排保持原样），**不是**清单那套 `recycleAll`
+  /// （那套删的是安排，消息派生记录会与消息同行进站）。
+  Future<void> _batchRecycle() async {
+    if (_batchBusy || _selectedMessageIds.isEmpty) {
+      return;
+    }
+    final int count = _selectedMessageIds.length;
+    final bool? confirmed = await ConfirmDialog.show(
+      context,
+      title: '删除选中的 $count 条消息？',
+      message: '这 $count 条消息会移入回收站（不是立即永久删除）。'
+          '已经生成了安排的，那些安排保持原样，不会被一起删掉。',
+      footnote: '回收站里保留 7 天，期间可以恢复到清单；取消则不会改动任何数据。',
+      confirmLabel: '删除 $count 条',
+      cancelLabel: '取消',
+      dangerous: true,
+      icon: Icons.delete_outline_rounded,
+    );
+    if (confirmed != true || !mounted) {
+      // 取消：什么都不做，**保持批量模式与选中态**。
+      return;
+    }
+
+    setState(() => _batchBusy = true);
+    try {
+      final BatchResult result = await _store
+          .recycleMessages(_selectedMessageIds.toList(growable: false));
+      if (!mounted) {
+        return;
+      }
+      _exitAfterBatch();
+      final String suffix = result.skipped > 0
+          ? '，${result.skipped} 条已不在待处理中，已跳过'
+          : '';
+      AppFeedback.message(
+        context,
+        '已将 ${result.succeeded} 条消息移入回收站$suffix',
+      );
+    } on LocalWriteException {
+      if (mounted) {
+        // 写失败：整批回滚，一条都没删。**不**显示"已删除 N 条"。
+        AppFeedback.writeFailed(context);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _batchBusy = false);
+      }
+    }
+  }
+
+  /// 批量操作成功后退出批量模式。
+  void _exitAfterBatch() {
+    setState(() {
+      _selecting = false;
+      _selectedMessageIds.clear();
+    });
+    inboxBatchMode.value = false;
+  }
+
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
@@ -225,8 +397,7 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
     // 已处理的全量：汇总卡上的「共 X 条」永远是全量，
     // 搜索时另给一个「匹配 Y 条」，两个数字都不能含糊。
     final List<Arrangement> processedAll = _store.processedMessages;
-    final List<Arrangement> pending =
-        _store.pendingMessages.where(_matches).toList(growable: false);
+    final List<Arrangement> pending = _visiblePending;
     final int processedMatched =
         processedAll.where(_matches).length;
     final bool searching = _query.trim().isNotEmpty;
@@ -236,102 +407,216 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
       useSafeArea: !widget.embedded,
       title: AppStrings.inbox,
       subtitle: '把散落的信息先收进来，再决定它的去向',
-      body: ListView(
-        padding: const EdgeInsets.only(bottom: 96),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          if (widget.embedded) ...<Widget>[
-            Text(
-              '待处理 ${_store.pendingMessages.length} 条 · '
-              '已处理 ${processedAll.length} 条',
-              style: AppTypography.caption(context),
-            ),
+          if (_selecting) ...<Widget>[
+            _batchToolbar(context, palette, pending.length),
             const SizedBox(height: AppSpacing.m),
           ],
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: AppSearchField(
-                  controller: _searchController,
-                  hintText: '搜索原文、摘要或来源',
-                  onChanged: (String value) => setState(() => _query = value),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.s),
-              _importButton(context, palette),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.l),
-          _takeoverEntry(context, palette),
-          const SizedBox(height: AppSpacing.xs),
-          _simulateRow(context, palette),
-          ..._notificationHint(context, palette),
-          const SizedBox(height: AppSpacing.l),
-          SectionHeader(
-            title: '待处理',
-            subtitle: searching
-                ? '匹配 ${pending.length} 条'
-                : '共 ${pending.length} 条',
-          ),
-          const SizedBox(height: AppSpacing.m),
-          if (pending.isEmpty)
-            AppCard(
-              child: EmptyState(
-                compact: true,
-                icon: searching
-                    ? Icons.search_off_rounded
-                    : Icons.mark_email_read_outlined,
-                title: searching ? '没有匹配的待处理消息' : '待处理是空的',
-                message: searching
-                    ? '换个关键词，或清空搜索看看全部待处理消息'
-                    : '导入一条消息，或等待通知接入后自动收进来',
-                actionLabel: searching ? '清空搜索' : '导入消息',
-                onAction: searching
-                    ? _clearSearch
-                    : () => Navigator.of(context)
-                        .pushNamed(AppRoutes.importMessage),
-              ),
-            )
-          else
-            Column(
+          Expanded(
+            child: ListView(
+              padding: EdgeInsets.only(bottom: _selecting ? 200 : 96),
               children: <Widget>[
-                for (int i = 0; i < pending.length; i++) ...<Widget>[
-                  if (i > 0) const SizedBox(height: AppSpacing.itemGap),
-                  InboxMessageCard(
-                    key: ValueKey<String>(pending[i].id),
-                    message: pending[i],
-                    now: now,
-                    onTap: () =>
-                        InboxMessageActions.openDetail(context, pending[i]),
-                    onConvert: () =>
-                        InboxMessageActions.convert(context, pending[i]),
-                    onMarkProcessed: () =>
-                        InboxMessageActions.markProcessed(context, pending[i]),
-                    onDelete: () =>
-                        unawaited(
-                          InboxMessageActions.recycle(context, pending[i]),
-                        ),
-                    onConfirmDelete: () =>
-                        InboxMessageActions.confirmDelete(context),
+                if (widget.embedded) ...<Widget>[
+                  Text(
+                    '待处理 ${_store.pendingMessages.length} 条 · '
+                    '已处理 ${processedAll.length} 条',
+                    style: AppTypography.caption(context),
                   ),
+                  const SizedBox(height: AppSpacing.m),
                 ],
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: AppSearchField(
+                        controller: _searchController,
+                        hintText: '搜索原文、摘要或来源',
+                        onChanged: (String value) => setState(() {
+                        _query = value;
+                        // 搜索变化后立刻清掉不再可见的选中项：
+                        // 批量操作的影响范围必须等于用户此刻能看到的结果。
+                        _pruneSelectionToVisible();
+                      }),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.s),
+                    IconButton(
+                      tooltip: '批量选择',
+                      onPressed: pending.isEmpty ? null : _enterSelection,
+                      icon: const Icon(Icons.checklist_rounded),
+                      color: palette.textSecondary,
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                    _importButton(context, palette),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.l),
+                _takeoverEntry(context, palette),
+                const SizedBox(height: AppSpacing.xs),
+                _simulateRow(context, palette),
+                ..._notificationHint(context, palette),
+                const SizedBox(height: AppSpacing.l),
+                SectionHeader(
+                  title: '待处理',
+                  subtitle: searching
+                      ? '匹配 ${pending.length} 条'
+                      : '共 ${pending.length} 条',
+                ),
+                const SizedBox(height: AppSpacing.m),
+                if (pending.isEmpty)
+                  AppCard(
+                    child: EmptyState(
+                      compact: true,
+                      icon: searching
+                          ? Icons.search_off_rounded
+                          : Icons.mark_email_read_outlined,
+                      title: searching ? '没有匹配的待处理消息' : '待处理是空的',
+                      message: searching
+                          ? '换个关键词，或清空搜索看看全部待处理消息'
+                          : '导入一条消息，或等待通知接入后自动收进来',
+                      actionLabel: searching ? '清空搜索' : '导入消息',
+                      onAction: searching
+                          ? _clearSearch
+                          : () => Navigator.of(context)
+                              .pushNamed(AppRoutes.importMessage),
+                    ),
+                  )
+                else
+                  Column(
+                    children: <Widget>[
+                      for (int i = 0; i < pending.length; i++) ...<Widget>[
+                        if (i > 0) const SizedBox(height: AppSpacing.itemGap),
+                        InboxMessageCard(
+                          key: ValueKey<String>(pending[i].id),
+                          message: pending[i],
+                          now: now,
+                          selectionMode: _selecting,
+                          selected: pending[i].messageId != null &&
+                              _selectedMessageIds.contains(pending[i].messageId),
+                          onSelect: pending[i].messageId == null
+                              ? null
+                              : () => _toggleSelected(pending[i].messageId!),
+                          onLongPress: _selecting ? null : _enterSelection,
+                          onTap: () =>
+                              InboxMessageActions.openDetail(context, pending[i]),
+                          onConvert: () =>
+                              InboxMessageActions.convert(context, pending[i]),
+                          onMarkProcessed: () =>
+                              InboxMessageActions.markProcessed(context, pending[i]),
+                          onDelete: () =>
+                              unawaited(
+                                InboxMessageActions.recycle(context, pending[i]),
+                              ),
+                          onConfirmDelete: () =>
+                              InboxMessageActions.confirmDelete(context),
+                        ),
+                      ],
+                    ],
+                  ),
+                const SizedBox(height: AppSpacing.sectionGap),
+                _processedSummary(
+                  context: context,
+                  palette: palette,
+                  total: processedAll.length,
+                  matched: searching ? processedMatched : null,
+                ),
+                const SizedBox(height: AppSpacing.xl),
+                Center(
+                  child: StatusTag(
+                    label: AppStrings.demoBadge,
+                    tone: StatusTone.neutral,
+                    compact: true,
+                  ),
+                ),
               ],
             ),
-          const SizedBox(height: AppSpacing.sectionGap),
-          _processedSummary(
-            context: context,
-            palette: palette,
-            total: processedAll.length,
-            matched: searching ? processedMatched : null,
           ),
-          const SizedBox(height: AppSpacing.xl),
-          Center(
-            child: StatusTag(
-              label: AppStrings.demoBadge,
-              tone: StatusTone.neutral,
-              compact: true,
+          if (_selecting) _batchActionBar(context, palette),
+        ],
+      ),
+    );
+  }
+
+  /// 批量模式顶部工具条：显示"已选择 N 条"、全选/取消全选、退出。
+  Widget _batchToolbar(
+    BuildContext context,
+    AppPalette palette,
+    int visibleCount,
+  ) {
+    final int inVisible = _visiblePending
+        .map((Arrangement a) => a.messageId)
+        .whereType<String>()
+        .where(_selectedMessageIds.contains)
+        .length;
+    final bool allVisibleSelected = visibleCount > 0 && inVisible == visibleCount;
+    return Row(
+      children: <Widget>[
+        IconButton(
+          tooltip: '退出批量模式',
+          onPressed: _batchBusy ? null : _exitSelection,
+          icon: const Icon(Icons.close_rounded),
+          color: palette.textPrimary,
+        ),
+        const SizedBox(width: 2),
+        Expanded(
+          child: Text(
+            '已选择 ${_selectedMessageIds.length} 条',
+            style: AppTypography.bodyStrong(context),
+          ),
+        ),
+        // 小屏 + 放大字体时这一行会挤：按钮可压缩、文字省略，
+        // 不能让它把整行撑爆（RenderFlex overflow）。
+        Flexible(
+          child: TextButton(
+            onPressed: _batchBusy || visibleCount == 0 ? null : _toggleSelectAll,
+            child: Text(
+              allVisibleSelected ? '取消全选' : '全选当前结果',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.end,
             ),
           ),
-        ],
+        ),
+      ],
+    );
+  }
+
+  /// 批量操作条：只有「批量删除」一个动作。
+  ///
+  /// 没选中任何消息时按钮禁用（不是点了才提示）——批量操作的范围必须是
+  /// 用户看得见的选择。固定在列表下方，不遮挡 FAB / 底部导航 / 末卡。
+  Widget _batchActionBar(BuildContext context, AppPalette palette) {
+    final bool hasSelection = _selectedMessageIds.isNotEmpty;
+    return Container(
+      decoration: BoxDecoration(
+        color: palette.surface,
+        border: Border(top: BorderSide(color: palette.divider, width: 1)),
+      ),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.page,
+        AppSpacing.s,
+        AppSpacing.page,
+        AppSpacing.m,
+      ),
+      child: SafeArea(
+        top: false,
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: PrimaryButton(
+                // 标签保持短句："移入回收站"写在确认弹窗里，
+                // 这里再长就会在小屏 + 放大字体下把固定高度的按钮撑爆。
+                label: hasSelection
+                    ? '批量删除（${_selectedMessageIds.length} 条）'
+                    : '批量删除',
+                icon: Icons.delete_outline_rounded,
+                dangerous: true,
+                onPressed: hasSelection && !_batchBusy ? _batchRecycle : null,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

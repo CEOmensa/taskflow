@@ -1825,6 +1825,92 @@ class ArrangementStore extends ChangeNotifier {
     );
   }
 
+  /// 批量删除**待处理消息** → 移入回收站（消息页的批量操作）。
+  ///
+  /// ## 不能照搬 [recycleAll]，两者的数据语义相反
+  ///
+  /// | | 清单的 [recycleAll] | 本方法 |
+  /// |---|---|---|
+  /// | 删的是什么 | **安排** | **消息** |
+  /// | 消息派生记录 | 安排与消息**同一行一起**进站 | **只动消息**，关联安排保持原样 |
+  /// | 附件 | 随安排进站，可原样恢复 | **不动** |
+  ///
+  /// 本方法逐条沿用 [moveToRecycle] 的语义（那才是消息单条删除的既有契约）：
+  /// - 消息进回收站，保留 7 天，`recycleSource = message`；
+  /// - **已经生成了安排的，安排不动**：仍然 active，仍然出现在清单里；
+  /// - **附件不动**；
+  /// - 手动安排（没有消息）跳过；已经进过回收站的跳过（幂等，
+  ///   不刷新保留期、不产生第二条）。
+  ///
+  /// 全部改动在**同一个**事务里写 N 条 + N 条日志，提交成功才发布；
+  /// 失败整体回滚、`_items` 一个字节不动。写库失败抛 [LocalWriteException]，
+  /// 调用方据此提示"保存失败"，**不能**提示"已删除 N 条"。
+  Future<BatchResult> recycleMessages(List<String> messageIds, {DateTime? now}) {
+    _ensureSeeded();
+    // 去重：同一条消息被选两次只算一次，避免重复写日志。保持首次出现顺序。
+    final List<String> targets = <String>[];
+    final Set<String> seen = <String>{};
+    for (final String id in messageIds) {
+      if (seen.add(id)) {
+        targets.add(id);
+      }
+    }
+
+    return _run<BatchResult>(
+      id: '*',
+      stage: () {
+        final List<Arrangement> next = _copyItems();
+        int succeeded = 0;
+        int skipped = 0;
+        final List<Arrangement> changed = <Arrangement>[];
+        for (final String messageId in targets) {
+          final int index = _indexOfMessageIn(next, messageId);
+          if (index < 0) {
+            skipped++;
+            continue;
+          }
+          final Arrangement current = next[index];
+          // 只收消息：手动创建的安排没有原文、没有来源，进回收站没有意义。
+          if (!current.hasMessage) {
+            skipped++;
+            continue;
+          }
+          // 已经在回收站里的再删一次是幂等无操作，不刷新保留期。
+          if (current.messageState == MessageState.recycle) {
+            skipped++;
+            continue;
+          }
+          final Arrangement recycled = current.copyWith(
+            messageState: MessageState.recycle,
+            deletedAt: now ?? AppClock.now(),
+            recycleSource: RecycleSource.message,
+            recycleRetentionPolicy: RecycleRetentionPolicy.current7,
+          );
+          next[index] = recycled;
+          changed.add(recycled);
+          succeeded++;
+        }
+        return _Staged<BatchResult>(
+          next: next,
+          result: BatchResult(
+            requested: targets.length,
+            succeeded: succeeded,
+            skipped: skipped,
+          ),
+          // 关联安排不动，所以这里**不**重排清单（不像 recycleAll）。
+          commit: changed.isEmpty
+              ? null
+              : repositoryBatchSave(
+                    changed,
+                    'recycled_from_message_batch',
+                    detailBuilder: (Arrangement a) =>
+                        'message -> recycle（批量删除，关联安排不动）',
+                  ),
+        );
+      },
+    );
+  }
+
   /// 撤销「删除」：把消息从回收站拿回来，回到删除前的样子。
   ///
   /// 用于删除后那条 3 秒提示条上的「撤销」。恢复的秘密在于

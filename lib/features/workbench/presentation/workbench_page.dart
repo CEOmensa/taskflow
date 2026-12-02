@@ -5,7 +5,7 @@ import '../../../design_system/components/segmented_control.dart';
 import '../../../design_system/spacing.dart';
 import '../../../navigation/navigation_config.dart';
 import '../../../shared/models/inbox_filter.dart';
-import '../../inbox/presentation/inbox_page.dart';
+import '../../inbox/presentation/inbox_page.dart' show InboxPage, inboxBatchMode;
 import '../../quick_add/presentation/quick_add_fab.dart';
 import '../../tasks/presentation/tasks_page.dart'
     show TasksPage, checklistBatchMode;
@@ -192,7 +192,9 @@ class WorkbenchPageState extends State<WorkbenchPage> {
                   // 快速添加：两个 Tab 都在同一个位置，符合「全局动作」的定位。
                   // 项目三：清单进入批量模式时隐藏，给底部批量操作条让位
                   // （指令第六节 7：不遮挡 FAB / 批量条 / 末卡）。
-                  if (!(_index == 0 && checklistBatchMode.value))
+                  // 消息页的批量删除同理：批量条固定在底部，FAB 让位。
+                  if (!((_index == 0 && checklistBatchMode.value) ||
+                      (_index == 1 && inboxBatchMode.value)))
                     const Positioned(
                       right: AppSpacing.page,
                       bottom: AppSpacing.xl,

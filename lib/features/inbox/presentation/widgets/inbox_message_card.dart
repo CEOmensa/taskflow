@@ -34,6 +34,10 @@ class InboxMessageCard extends StatelessWidget {
     this.onMarkProcessed,
     this.onDelete,
     this.onConfirmDelete,
+    this.selectionMode = false,
+    this.selected = false,
+    this.onSelect,
+    this.onLongPress,
   });
 
   /// 消息记录（中央 Store 里 `messageId != null` 的那一条）。
@@ -63,6 +67,22 @@ class InboxMessageCard extends StatelessWidget {
   /// 左滑越过触发位时询问是否删除；返回 true 才继续。
   final Future<bool> Function()? onConfirmDelete;
 
+  /// 是否处于批量选择模式。
+  ///
+  /// 选择模式下：卡片左侧出现勾选框、点卡片改成切换选中，
+  /// 左滑删除与底部单条动作**全部关掉**——批量删除只有一个入口，
+  /// 免得用户在选择过程中顺手删掉一条没选中的。
+  final bool selectionMode;
+
+  /// 这一条当前是否被选中。
+  final bool selected;
+
+  /// 勾选框 / 选择模式下的点按回调。
+  final VoidCallback? onSelect;
+
+  /// 长按卡片：进入批量选择模式（与清单一致）。
+  final VoidCallback? onLongPress;
+
   /// 卡片上的「删除」：**先问一句**再执行，和左滑用同一个确认框。
   ///
   /// 不能直接调 [onDelete]——那个回调的语义是「已经确认了，去移进回收站」，
@@ -78,12 +98,44 @@ class InboxMessageCard extends StatelessWidget {
     onDelete?.call();
   }
 
+  /// 批量选择时的勾选框。
+  ///
+  /// 与清单卡片同一套样式（48×48 的点按区 + 勾选图标），
+  /// key 用**消息 id**，测试按它定位。
+  Widget _selectBox(BuildContext context, AppPalette palette) {
+    return SizedBox(
+      width: 48,
+      height: 48,
+      key: ValueKey<String>('batch-check-${message.messageId ?? message.id}'),
+      child: Semantics(
+        button: true,
+        checked: selected,
+        label: selected ? '取消选择这条消息' : '选择这条消息',
+        child: InkResponse(
+          onTap: onSelect,
+          radius: 24,
+          child: Center(
+            child: Icon(
+              selected
+                  ? Icons.check_box_rounded
+                  : Icons.check_box_outline_blank_rounded,
+              size: 26,
+              color: selected ? palette.brandFill : palette.textHint,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
 
     final Widget card = AppCard(
-      onTap: onTap,
+      onTap: selectionMode ? onSelect : onTap,
+      onLongPress: selectionMode ? null : onLongPress,
+      borderColor: selectionMode && selected ? palette.brandFill : null,
       padding: EdgeInsets.zero,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -101,6 +153,11 @@ class InboxMessageCard extends StatelessWidget {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
+                    // 批量选择时的勾选框。与清单卡片同一套样式。
+                    if (selectionMode) ...<Widget>[
+                      _selectBox(context, palette),
+                      const SizedBox(width: AppSpacing.xs),
+                    ],
                     // 来源应用图标。来源缺失时给中性问号，不硬塞一个微信图标。
                     Container(
                       width: 34,
@@ -123,9 +180,14 @@ class InboxMessageCard extends StatelessWidget {
                         children: <Widget>[
                           // 来源在左、时间在右：空间不够时先压来源（详情里有全称），
                           // 时间信息量更大，不会被挤掉。
+                          //
+                          // 两边都用 Flexible（松紧）：空间够时各自保持原尺寸，
+                          // 不够时按比例缩小、时间为省略号——
+                          // 否则小屏 + 放大字体下这一行会横向溢出
+                          // （批量选择时左侧多了勾选框，空间更紧）。
                           Row(
                             children: <Widget>[
-                              Expanded(
+                              Flexible(
                                 child: MessageOriginLine(
                                   origin: message.origin ??
                                       MessageOrigin.unknown,
@@ -135,10 +197,13 @@ class InboxMessageCard extends StatelessWidget {
                                 ),
                               ),
                               const SizedBox(width: AppSpacing.xs),
-                              Text(
-                                messageTimeLabel(message, now),
-                                maxLines: 1,
-                                style: AppTypography.caption(context),
+                              Flexible(
+                                child: Text(
+                                  messageTimeLabel(message, now),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTypography.caption(context),
+                                ),
                               ),
                             ],
                           ),
@@ -168,45 +233,50 @@ class InboxMessageCard extends StatelessWidget {
               ],
             ),
           ),
-          Divider(height: 1, color: palette.divider),
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.xs,
-              vertical: AppSpacing.xs,
+          // 选择模式下不显示单条动作：批量删除只有一个入口，
+          // 免得用户在选择过程中顺手删掉一条没选中的。
+          if (!selectionMode) ...<Widget>[
+            Divider(height: 1, color: palette.divider),
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.xs,
+                vertical: AppSpacing.xs,
+              ),
+              child: Wrap(
+                spacing: AppSpacing.xs,
+                runSpacing: AppSpacing.xs,
+                children: <Widget>[
+                  if (onConvert != null)
+                    MessageCardAction(
+                      label: '转为清单',
+                      icon: Icons.playlist_add_check_rounded,
+                      tone: MessageCardActionTone.brand,
+                      onPressed: onConvert!,
+                    ),
+                  if (onMarkProcessed != null)
+                    MessageCardAction(
+                      label: '转化为已处理',
+                      icon: Icons.check_circle_outline_rounded,
+                      tone: MessageCardActionTone.neutral,
+                      onPressed: onMarkProcessed!,
+                    ),
+                  if (onDelete != null)
+                    MessageCardAction(
+                      label: '删除',
+                      icon: Icons.delete_outline_rounded,
+                      tone: MessageCardActionTone.danger,
+                      onPressed: () => _requestDelete(),
+                    ),
+                ],
+              ),
             ),
-            child: Wrap(
-              spacing: AppSpacing.xs,
-              runSpacing: AppSpacing.xs,
-              children: <Widget>[
-                if (onConvert != null)
-                  MessageCardAction(
-                    label: '转为清单',
-                    icon: Icons.playlist_add_check_rounded,
-                    tone: MessageCardActionTone.brand,
-                    onPressed: onConvert!,
-                  ),
-                if (onMarkProcessed != null)
-                  MessageCardAction(
-                    label: '转化为已处理',
-                    icon: Icons.check_circle_outline_rounded,
-                    tone: MessageCardActionTone.neutral,
-                    onPressed: onMarkProcessed!,
-                  ),
-                if (onDelete != null)
-                  MessageCardAction(
-                    label: '删除',
-                    icon: Icons.delete_outline_rounded,
-                    tone: MessageCardActionTone.danger,
-                    onPressed: () => _requestDelete(),
-                  ),
-              ],
-            ),
-          ),
+          ],
         ],
       ),
     );
 
-    if (onDelete == null && onConvert == null) {
+    // 选择模式下不挂左滑删除：批量删除只有一个入口，避免误删。
+    if (selectionMode || (onDelete == null && onConvert == null)) {
       return card;
     }
 
