@@ -13,6 +13,9 @@
     android:versionCode="1"
     android:versionName="0.0.1-probe">
 
+    <!-- Android 13+ 应用自己发通知需要这个运行时权限（由 adb shell pm grant 授予）。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application
         android:label="微信(替身)"
         android:icon="@android:drawable/sym_def_app_icon"

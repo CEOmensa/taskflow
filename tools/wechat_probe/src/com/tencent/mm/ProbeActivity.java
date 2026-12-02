@@ -24,7 +24,20 @@ public class ProbeActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        post();
+    }
 
+    /**
+     * 连续发多条时，第二次的 intent 会走这里——不处理的话只有第一条会真的发出去。
+     */
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        post();
+    }
+
+    private void post() {
         String body = extra("body", "好的");
         String title = extra("title", "张三");
         String channelId = extra("channel", "probe");
@@ -51,8 +64,6 @@ public class ProbeActivity extends Activity {
         } catch (Exception ignored) {
             // 写不写不影响通知本身。
         }
-
-        finish();
     }
 
     private String extra(String key, String fallback) {
