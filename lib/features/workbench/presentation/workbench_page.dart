@@ -67,8 +67,13 @@ class WorkbenchPageState extends State<WorkbenchPage> {
   @override
   void initState() {
     super.initState();
-    // 清单批量模式切换时重建 FAB（批量态在 TasksPage，FAB 在本页上层）。
+    // 两个内部页各自有批量操作条（清单的批量完成/删除、消息的批量删除），
+    // 批量条固定在页面底部，右下角的全局快速添加按钮必须给它让位。
+    //
+    // 批量状态在子页里（TasksPage / InboxPage），通知器是模块级单例，
+    // 所以本页要**分别**监听两个：少监听一个，那一页的 FAB 就不会让位。
     checklistBatchMode.addListener(_onBatchModeChanged);
+    inboxBatchMode.addListener(_onBatchModeChanged);
   }
 
   void _onBatchModeChanged() {
@@ -78,6 +83,7 @@ class WorkbenchPageState extends State<WorkbenchPage> {
   @override
   void dispose() {
     checklistBatchMode.removeListener(_onBatchModeChanged);
+    inboxBatchMode.removeListener(_onBatchModeChanged);
     _pageController.dispose();
     super.dispose();
   }
