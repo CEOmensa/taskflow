@@ -231,14 +231,14 @@ object WeChatMessageFilter {
     private const val PAYMENT_BRAND = "微信支付"
 
     /**
-     * 金额：必须形如「50 元」「50块」「¥50.00」。
+     * 金额：必须形如「50 元」「50块」「¥50.00」「¥1,200.00」。
      *
      * 只认**带货币单位**的数字——光有数字不算金额。
      */
     private val PAYMENT_AMOUNT = listOf(
-        Regex("""\d+(?:\.\d+)?\s*元"""),
-        Regex("""\d+(?:\.\d+)?\s*块"""),
-        Regex("""[¥￥]\s*\d+(?:\.\d+)?"""),
+        Regex("""\d+(?:,\d{3})*(?:\.\d+)?\s*元"""),
+        Regex("""\d+(?:,\d{3})*(?:\.\d+)?\s*块"""),
+        Regex("""[¥￥]\s*\d+(?:,\d{3})*(?:\.\d+)?"""),
     )
 
     /**
@@ -254,30 +254,124 @@ object WeChatMessageFilter {
     )
 
     /**
-     * 这条通知能不能**可靠识别**为「微信支付已经发生了一笔交易」的结果。
+     * 「支付片段」：判断一段文字**是不是只讲了支付这件事**时，要剥掉的东西。
      *
-     * 三个信号必须**同时**出现，缺一不可：
+     * 比 [PAYMENT_RESULT_WORDS] 多三个裸词（收款 / 转账 / 退款）——
+     * 它们不作为「必须出现的信号」，只用来剥掉残差，
+     * 这样「微信支付收款 ¥50.00」能被认成纯支付，而
+     * 「我用微信支付给你转账了 50 元」剥完还剩东西 → 保留。
+     */
+    private val PAYMENT_FRAGMENTS: List<String> =
+        (listOf(PAYMENT_BRAND) + PAYMENT_RESULT_WORDS + listOf("收款", "转账", "退款"))
+            .sortedByDescending { it.length }
+
+    /** 剥掉支付片段后剩下的标点与空白，不算「还有别的内容」。 */
+    private const val PAYMENT_SEPARATORS =
+        " \t\n\r，,。.、；;：:！!？?（）()[]【】{}<>《》「」『』\"'“”‘’…—－_~～·*#"
+
+    /**
+     * 这段文字里有没有金额。
+     */
+    private fun containsAmount(text: String): Boolean =
+        PAYMENT_AMOUNT.any { it.containsMatchIn(text) }
+
+    /**
+     * 剥掉所有支付片段与分隔标点后，还剩下什么。
      *
-     * 1. 确切出现「微信支付」这个品牌标识；
-     * 2. 出现一个金额（数字 + 元/块，或 ¥/￥ + 数字）；
-     * 3. 出现交易结果语汇（支付成功、已收款、已转账…）。
+     * **空** = 这段文字只讲了支付这件事；
+     * 非空 = 里面还有别的东西（一句待办、一个称呼……）→ 不能当交易结果。
+     */
+    private fun residualOf(text: String): String {
+        var rest = text
+        for (pattern in PAYMENT_AMOUNT) {
+            rest = pattern.replace(rest, " ")
+        }
+        for (fragment in PAYMENT_FRAGMENTS) {
+            rest = rest.replace(fragment, " ")
+        }
+        return rest.trim { ch -> ch.isWhitespace() || PAYMENT_SEPARATORS.indexOf(ch) >= 0 }
+    }
+
+    /**
+     * 这段文字本身是不是一个完整的支付块：含品牌标识 + 含金额 + 剥完没剩下东西。
+     */
+    private fun isFullPaymentBlock(text: String): Boolean =
+        text.contains(PAYMENT_BRAND) && containsAmount(text) && residualOf(text).isEmpty()
+
+    /**
+     * 这段文字是不是「只有金额、没有别的东西」（品牌由标题提供时用）。
+     */
+    private fun isAmountOnly(text: String): Boolean =
+        containsAmount(text) && residualOf(text).isEmpty()
+
+    /**
+     * 这条通知能不能**可靠识别**为「单纯的微信支付交易结果」。
      *
-     * 只有金额不算：「明天交 50 元报名费」「请向我付款 50 元」都只满足第 2 条，
-     * 照旧保留。三个信号同时出现，在普通聊天里几乎撞不上。
+     * 判据是「**单纯**」，不是「关键词凑齐了」：
      *
-     * ⚠️ **真实微信的通知格式尚未在真机 / 真实微信上验证过**：
-     * 这里是按「品牌标识 + 金额 + 结果语汇」这一组**保守**特征识别的，
-     * 认不出来的格式一律保留（宁可多留，不可误删）。
+     * 1. 来源必须是微信（调用方保证）；
+     * 2. 整条通知里不能有问号——在提问就不是交易结果；
+     * 3. 存在一个**支付块**：
+     *    · 某个正文候选自己就同时含「微信支付」+ 金额 + 没有其它内容；**或者**
+     *    · 标题整条就是品牌标识（剥完没剩下东西）+ 某个正文候选只有金额；
+     * 4. 支付块之外的其它正文候选**不能有非支付内容**（剥完必须为空）。
+     *
+     * ## 为什么逐段判、不拼接
+     *
+     * 早先的写法是把标题和所有正文**拼起来**找三个关键词。那样会误杀：
+     * 一条普通聊天，只要它的某处提到「微信支付」、另一处提到金额、
+     * 再有一处提到「支付成功」，就会被拼成一条不存在的交易通知。
+     * 现在改成**逐段判**：品牌与金额必须落在**同一段**里，
+     * 两段正文之间**不互相借用**信息。
+     *
+     * ## 标题只提供品牌标识
+     *
+     * 微信通知的标题是发送人/群名，属于**来源信息**而不是消息内容，
+     * 所以它不参与「有没有额外内容」的判断；它只在一件事上有用：
+     * 整条标题就是「微信支付」时，替正文补上品牌标识。
+     *
+     * ## 仍然保留的情况（宁可多留，不可误删）
+     *
+     * 真实微信的通知格式**尚未在真机/真实微信上验证**。这里按「整条只讲支付」
+     * 这一条保守特征识别：只要还夹着别的话、或者问句、或者格式认不出来，
+     * 一律保留。负责人说的「微信支付：金额」按本判据即可命中，
+     * **不要求**一定出现「支付成功」这类字样。
      */
     private fun isPaymentResult(title: String?, bodies: List<String>): Boolean {
-        val text = (listOfNotNull(title) + bodies).joinToString("\n")
-        if (!text.contains(PAYMENT_BRAND)) {
+        if (bodies.isEmpty()) {
             return false
         }
-        if (PAYMENT_AMOUNT.none { it.containsMatchIn(text) }) {
+        val texts = listOfNotNull(title) + bodies
+        if (texts.any { it.contains('?') || it.contains('\uff1f') }) {
+            // 在提问，不是在通知一笔已经发生的交易。
             return false
         }
-        return PAYMENT_RESULT_WORDS.any { text.contains(it) }
+
+        // 支付块：优先用「某个正文候选自己就是支付块」。
+        var block = bodies.firstOrNull { isFullPaymentBlock(it) }
+        if (block == null) {
+            // 否则看「纯品牌标题 + 只有金额的正文候选」这一种组合。
+            // 注意：**两段正文之间不组合**。
+            val titleIsBrandOnly =
+                title != null && title.contains(PAYMENT_BRAND) && residualOf(title).isEmpty()
+            if (titleIsBrandOnly) {
+                block = bodies.firstOrNull { isAmountOnly(it) }
+            }
+        }
+        if (block == null) {
+            return false
+        }
+
+        // 支付块之外，不能还有别的内容。
+        for (other in bodies) {
+            if (other == block) {
+                continue
+            }
+            if (residualOf(other).isNotEmpty()) {
+                return false
+            }
+        }
+        return true
     }
 
     /**

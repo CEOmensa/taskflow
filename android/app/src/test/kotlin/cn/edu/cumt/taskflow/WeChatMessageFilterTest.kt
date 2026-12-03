@@ -329,9 +329,10 @@ class WeChatMessageFilterTest {
         assertFalse(filtered(wechat("请向我付款 50 元")))
         assertFalse(filtered(wechat("这个月房租 3000 元")))
         assertFalse(filtered(wechat("昨天你转我 88 元了")))
-        // 只有金额，没有品牌标识 → 保留。
-        assertFalse(filtered(wechat("微信支付 50 元")))
-        // 只有品牌标识和金额，没有结果语汇 → 保留（还在讨论，不是交易结果）。
+        // ⚠️ 口径变更（2026-12-03 修正）：「微信支付 50 元」**整条只有支付信息**时
+        // 按负责人口径（微信支付：金额）判为交易结果 → 过滤；
+        // 只要还夹着别的内容就保留（见上面那组用例）。
+        // 有品牌 + 金额，但整条还说了别的事 → 保留（这是聊天，不是交易结果）。
         assertFalse(filtered(wechat("我用微信支付给你转了 50 元")))
         // 品牌标识 + 结果语汇，没有金额 → 保留。
         assertFalse(filtered(wechat("微信支付成功了吗")))
@@ -355,6 +356,74 @@ class WeChatMessageFilterTest {
                     packageName = WeChatMessageFilter.WECHAT_PACKAGE,
                     bodyCandidates = listOf("微信支付 已支付 ¥50.00"),
                     undecidable = true,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `带额外待办的支付字样普通聊天必须保留`() {
+        // 支付三个要素齐全，但还夹着一句待办 → 这是聊天，不是交易结果。
+        assertFalse(filtered(wechat("微信支付 已支付 ¥50.00，另外记得交周报")))
+        assertFalse(filtered(wechat("微信支付收款成功 ¥50.00，顺手帮我订个会议室")))
+        assertFalse(filtered(wechat("微信支付 50 元，明天还要开会")))
+        assertFalse(filtered(wechat("微信支付已到账 50 元 顺便把发票开了")))
+    }
+
+    @Test
+    fun `带问号的付款问题必须保留`() {
+        assertFalse(filtered(wechat("微信支付 已支付 ¥50.00？")))
+        assertFalse(filtered(wechat("微信支付 支付成功了吗？")))
+        assertFalse(filtered(wechat("微信支付 50 元 收到了吗?")))
+    }
+
+    @Test
+    fun `多段通知不能把不同段落拼起来当成一条支付结果`() {
+        // 一段只有品牌、一段只有金额：拼起来像，但不是一条交易通知。
+        assertFalse(filtered(wechat("微信支付", "已支付 ¥50.00")))
+        assertFalse(filtered(wechat("已支付 ¥50.00", "微信支付")))
+        // 一段是支付结果、另一段是待办 → 保留。
+        assertFalse(filtered(wechat("微信支付 已支付 ¥50.00", "另外记得交周报")))
+    }
+
+    @Test
+    fun `单纯的支付结果仍然过滤`() {
+        assertTrue(filtered(wechat("微信支付 已支付 ¥50.00")))
+        assertTrue(filtered(wechat("微信支付收款成功 ¥50.00")))
+        // 负责人口径就是「微信支付：金额」，不要求一定带「支付成功」这类字样。
+        assertTrue(filtered(wechat("微信支付 50 元")))
+        // 标题整条就是品牌标识 + 正文只有金额。
+        assertTrue(
+            filtered(
+                WeChatMessageFilter.Input(
+                    packageName = WeChatMessageFilter.WECHAT_PACKAGE,
+                    bodyCandidates = listOf("¥50.00"),
+                    title = "微信支付",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `标题是发送人昵称时不算额外内容`() {
+        // 标题在微信通知里是发送人/群名，属于来源信息，
+        // 不该把正常聊天判成「有额外内容」。
+        assertTrue(
+            filtered(
+                WeChatMessageFilter.Input(
+                    packageName = WeChatMessageFilter.WECHAT_PACKAGE,
+                    bodyCandidates = listOf("微信支付 50 元"),
+                    title = "张三",
+                ),
+            ),
+        )
+        // 但标题自己夹着别的内容时，不能拿它凑出支付块。
+        assertFalse(
+            filtered(
+                WeChatMessageFilter.Input(
+                    packageName = WeChatMessageFilter.WECHAT_PACKAGE,
+                    bodyCandidates = listOf("¥50.00"),
+                    title = "微信支付 记得交周报",
                 ),
             ),
         )
