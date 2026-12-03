@@ -47,12 +47,19 @@ public class ProbeActivity extends Activity {
         manager.createNotificationChannel(
                 new NotificationChannel(channelId, "probe", NotificationManager.IMPORTANCE_DEFAULT));
 
-        Notification notification = new Notification.Builder(this, channelId)
+        // bigtext 有值时用 BigTextStyle：于是通知里同时有 text 与 bigText
+        // 两个**内容不同**的字段，用来复现「多段内容」的场景。
+        String bigText = extra("bigtext", "");
+
+        Notification.Builder builder = new Notification.Builder(this, channelId)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setAutoCancel(true)
-                .build();
+                .setAutoCancel(true);
+        if (!bigText.isEmpty()) {
+            builder.setStyle(new Notification.BigTextStyle().bigText(bigText));
+        }
+        Notification notification = builder.build();
         int id = (int) (System.currentTimeMillis() & 0x7fffffff);
         manager.notify(id, notification);
 
