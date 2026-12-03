@@ -441,7 +441,10 @@ object NotificationSpool {
         if (lines.isNotEmpty()) {
             candidates.add(lines.joinToString("\n"))
         }
-        return WeChatMessageFilter.Input(packageName, candidates)
+        // 标题也要：微信支付通知的标题里会出现「微信支付」这个品牌标识，
+        // 判定「是不是已经发生的交易」时要用。
+        val title = textOfExtras(extras, Notification.EXTRA_TITLE)
+        return WeChatMessageFilter.Input(packageName, candidates, title = title)
     }
 
     /**

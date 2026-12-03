@@ -127,7 +127,22 @@ object WeChatMessageFilter {
         )
 
     /**
-     * 第一版词表（负责人 2026-12-02 确认，279 条）。
+     * 微信的占位符（2026-12-03 追加，2 条）。
+     *
+     * 微信把「[动画表情]」这类占位直接放进通知正文。一条只有占位符的通知
+     * 没有任何信息量，录进来只是噪声，所以按「整条正文命中」处理。
+     *
+     * ⚠️ 只有**整条正文**就是占位符时才过滤：
+     * 「明天下午开会[动画表情]」照旧保留（那是带内容的真实消息）。
+     */
+    private val PLACEHOLDER: Set<String> =
+        setOf(
+        "[动画表情]",
+        "【动画表情】",
+        )
+
+    /**
+     * 第一版词表（负责人 2026-12-02 确认，279 条）+ 占位符 2 条 = 281 条。
      */
     val WORDS: Set<String> =
         AGREEMENT +
@@ -139,7 +154,8 @@ object WeChatMessageFilter {
             GREETING +
             LAUGHTER +
             PRAISE +
-            CHITCHAT
+            CHITCHAT +
+            PLACEHOLDER
 
     /**
      * 判定输入：把「从通知里取正文」和「怎么判定」分开。
@@ -152,6 +168,13 @@ object WeChatMessageFilter {
         val packageName: String,
         val bodyCandidates: List<String>,
         val undecidable: Boolean = false,
+        /**
+         * 通知标题。
+         *
+         * 微信的标题常是发送人或群名，但**支付通知**的标题里会出现「微信支付」
+         * 这个品牌标识——判定交易结果时要用，所以一并取来。
+         */
+        val title: String? = null,
     )
 
     /**
@@ -180,6 +203,11 @@ object WeChatMessageFilter {
             // 空正文、缺字段：保留。
             return false
         }
+        // 支付判定放在「多段内容」检查**之前**：支付通知的信号本来就分散在
+        // 标题（品牌标识）和正文（金额、结果语汇）里，不能因为有两段就漏掉。
+        if (isPaymentResult(input.title, bodies)) {
+            return true
+        }
         if (bodies.size > 1) {
             // 通知里有多段内容：整条正文不是其中那一小段，判不准就保留。
             return false
@@ -193,6 +221,63 @@ object WeChatMessageFilter {
             return false
         }
         return normalized in WORDS
+    }
+
+    // ---------------------------------------------------------------------
+    // 微信支付交易结果
+    // ---------------------------------------------------------------------
+
+    /** 微信支付的品牌标识。只有确切出现它，才继续往下看。 */
+    private const val PAYMENT_BRAND = "微信支付"
+
+    /**
+     * 金额：必须形如「50 元」「50块」「¥50.00」。
+     *
+     * 只认**带货币单位**的数字——光有数字不算金额。
+     */
+    private val PAYMENT_AMOUNT = listOf(
+        Regex("""\d+(?:\.\d+)?\s*元"""),
+        Regex("""\d+(?:\.\d+)?\s*块"""),
+        Regex("""[¥￥]\s*\d+(?:\.\d+)?"""),
+    )
+
+    /**
+     * 交易结果语汇：只收「这笔交易已经发生」的说法。
+     *
+     * **刻意不含**单独的「收款」「转账」「退款」——那三个词在聊天里太常见
+     * （「我用微信支付给你转了 50 元」），加上它们会误伤普通聊天。
+     */
+    private val PAYMENT_RESULT_WORDS = listOf(
+        "支付成功", "已支付", "支付完成", "付款成功", "已付款", "已完成支付",
+        "交易成功", "收款成功", "已收款", "已收到款", "收到款",
+        "转账成功", "已转账", "退款成功", "已退款", "到账", "已到账",
+    )
+
+    /**
+     * 这条通知能不能**可靠识别**为「微信支付已经发生了一笔交易」的结果。
+     *
+     * 三个信号必须**同时**出现，缺一不可：
+     *
+     * 1. 确切出现「微信支付」这个品牌标识；
+     * 2. 出现一个金额（数字 + 元/块，或 ¥/￥ + 数字）；
+     * 3. 出现交易结果语汇（支付成功、已收款、已转账…）。
+     *
+     * 只有金额不算：「明天交 50 元报名费」「请向我付款 50 元」都只满足第 2 条，
+     * 照旧保留。三个信号同时出现，在普通聊天里几乎撞不上。
+     *
+     * ⚠️ **真实微信的通知格式尚未在真机 / 真实微信上验证过**：
+     * 这里是按「品牌标识 + 金额 + 结果语汇」这一组**保守**特征识别的，
+     * 认不出来的格式一律保留（宁可多留，不可误删）。
+     */
+    private fun isPaymentResult(title: String?, bodies: List<String>): Boolean {
+        val text = (listOfNotNull(title) + bodies).joinToString("\n")
+        if (!text.contains(PAYMENT_BRAND)) {
+            return false
+        }
+        if (PAYMENT_AMOUNT.none { it.containsMatchIn(text) }) {
+            return false
+        }
+        return PAYMENT_RESULT_WORDS.any { text.contains(it) }
     }
 
     /**

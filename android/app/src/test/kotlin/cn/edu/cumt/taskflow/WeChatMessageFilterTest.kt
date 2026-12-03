@@ -76,10 +76,11 @@ class WeChatMessageFilterTest {
 
     @Test
     fun `词库就是负责人确认的那一份：不增不减`() {
-        // 279 条：十个分组 43 + 26 + 35 + 23 + 31 + 23 + 26 + 19 + 32 + 21。
-        assertEquals(279, WeChatMessageFilter.WORDS.size)
-        // 名单里没有重复项，去重后仍是 279 条。
-        assertEquals(279, WeChatMessageFilter.WORDS.toSet().size)
+        // 281 条 = 负责人确认的 279 条（43 + 26 + 35 + 23 + 31 + 23 + 26 + 19 + 32 + 21）
+        // + 2026-12-03 追加的 2 条微信占位符。
+        assertEquals(281, WeChatMessageFilter.WORDS.size)
+        // 名单里没有重复项，去重后仍是 281 条。
+        assertEquals(281, WeChatMessageFilter.WORDS.toSet().size)
     }
 
     // ---------------------------------------------------------------------
@@ -178,8 +179,9 @@ class WeChatMessageFilterTest {
         assertFalse(filtered(wechat("[图片]")))
         assertFalse(filtered(wechat("[语音]")))
         assertFalse(filtered(wechat("[文件]")))
-        assertFalse(filtered(wechat("[动画表情]")))
         assertFalse(filtered(wechat("[链接] 好的")))
+        // 注：「[动画表情]」原本也在这张「保留」名单里（它当时不在词库）。
+        // 2026-12-03 起纯动画表情按新规则**要过滤**，见下面「九」那组用例。
     }
 
     @Test
@@ -260,6 +262,119 @@ class WeChatMessageFilterTest {
             WeChatMessageFilter.Input(WeChatMessageFilter.WECHAT_PACKAGE, listOf("谢谢")),
         )
         assertEquals(listOf(false, true), mixed.map { filtered(it) })
+    }
+
+    // ---------------------------------------------------------------------
+    // 九、动画表情（2026-12-03 追加）
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun `纯动画表情两种写法都会被过滤`() {
+        assertTrue(filtered(wechat("[动画表情]")))
+        assertTrue(filtered(wechat("【动画表情】")))
+        // 首尾只有空格或陈述性标点时，仍然算「整条正文就是它」。
+        assertTrue(filtered(wechat(" [动画表情] ")))
+        assertTrue(filtered(wechat("【动画表情】。")))
+        assertTrue(filtered(wechat(" [动画表情]！ ")))
+    }
+
+    @Test
+    fun `带其他正文的动画表情保留`() {
+        assertFalse(filtered(wechat("明天下午开会[动画表情]")))
+        assertFalse(filtered(wechat("[动画表情]明天下午开会")))
+        assertFalse(filtered(wechat("哈哈[动画表情]")))
+        // 其他占位符不在这一版名单里，照旧保留。
+        assertFalse(filtered(wechat("[图片]")))
+        assertFalse(filtered(wechat("[表情]")))
+    }
+
+    @Test
+    fun `非微信来源的动画表情保留`() {
+        assertFalse(
+            filtered(
+                WeChatMessageFilter.Input(
+                    packageName = "com.android.shell",
+                    bodyCandidates = listOf("[动画表情]"),
+                ),
+            ),
+        )
+    }
+
+    // ---------------------------------------------------------------------
+    // 十、微信支付交易结果（2026-12-03 追加）
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun `能可靠识别的微信支付交易结果会被过滤`() {
+        // 品牌标识 + 金额 + 结果语汇，三者齐备。
+        assertTrue(filtered(wechat("微信支付 已支付 ¥50.00")))
+        assertTrue(filtered(wechat("微信支付收款成功 ¥50.00")))
+        assertTrue(filtered(wechat("微信支付已到账 50 元")))
+        assertTrue(filtered(wechat("微信支付 转账成功 ¥1,200.00")))
+        // 品牌标识在标题里也一样能识别。
+        assertTrue(
+            filtered(
+                WeChatMessageFilter.Input(
+                    packageName = WeChatMessageFilter.WECHAT_PACKAGE,
+                    bodyCandidates = listOf("已支付 ¥50.00"),
+                    title = "微信支付",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `普通聊天里的金额、付款请求一律保留`() {
+        assertFalse(filtered(wechat("明天交 50 元报名费")))
+        assertFalse(filtered(wechat("请向我付款 50 元")))
+        assertFalse(filtered(wechat("这个月房租 3000 元")))
+        assertFalse(filtered(wechat("昨天你转我 88 元了")))
+        // 只有金额，没有品牌标识 → 保留。
+        assertFalse(filtered(wechat("微信支付 50 元")))
+        // 只有品牌标识和金额，没有结果语汇 → 保留（还在讨论，不是交易结果）。
+        assertFalse(filtered(wechat("我用微信支付给你转了 50 元")))
+        // 品牌标识 + 结果语汇，没有金额 → 保留。
+        assertFalse(filtered(wechat("微信支付成功了吗")))
+    }
+
+    @Test
+    fun `来源不明的支付内容保留`() {
+        // 不是微信 → 不走这套规则。
+        assertFalse(
+            filtered(
+                WeChatMessageFilter.Input(
+                    packageName = "com.android.shell",
+                    bodyCandidates = listOf("微信支付 已支付 ¥50.00"),
+                ),
+            ),
+        )
+        // 无法可靠判断 → 保留。
+        assertFalse(
+            filtered(
+                WeChatMessageFilter.Input(
+                    packageName = WeChatMessageFilter.WECHAT_PACKAGE,
+                    bodyCandidates = listOf("微信支付 已支付 ¥50.00"),
+                    undecidable = true,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `被过滤的一条不影响同批其他通知`() {
+        val batch = listOf(
+            // 微信：纯动画表情 → 过滤
+            WeChatMessageFilter.Input(WeChatMessageFilter.WECHAT_PACKAGE, listOf("[动画表情]")),
+            // 微信：支付结果 → 过滤
+            WeChatMessageFilter.Input(WeChatMessageFilter.WECHAT_PACKAGE, listOf("微信支付 已支付 ¥50.00")),
+            // 微信：带金额的普通聊天 → 保留
+            WeChatMessageFilter.Input(WeChatMessageFilter.WECHAT_PACKAGE, listOf("明天交 50 元报名费")),
+            // 微信：带正文的动画表情 → 保留
+            WeChatMessageFilter.Input(WeChatMessageFilter.WECHAT_PACKAGE, listOf("明天下午开会[动画表情]")),
+            // 其他应用：同样内容 → 保留
+            WeChatMessageFilter.Input("com.android.shell", listOf("[动画表情]")),
+        )
+        assertEquals(listOf(true, true, false, false, false), batch.map { filtered(it) })
     }
 
     @Test
