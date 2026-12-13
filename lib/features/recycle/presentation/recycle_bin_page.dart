@@ -56,7 +56,9 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     _store.addListener(_onChanged);
     // 进页面清一次。放在首帧之后：initState 里不能碰 ScaffoldMessenger，
     // 而清理结果要用提示条告诉用户「刚才有几条被自动删掉了」。
-    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_purgeExpired()));
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => unawaited(_purgeExpired()),
+    );
   }
 
   @override
@@ -101,7 +103,8 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     final DateTime now = AppClock.now();
     final bool fromChecklist = item.recycleSource == RecycleSource.checklist;
     final bool linked = fromChecklist && item.hasMessage;
-    final bool legacy = item.recycleSource == RecycleSource.legacy ||
+    final bool legacy =
+        item.recycleSource == RecycleSource.legacy ||
         item.recycleSource == null;
     final _DetailAction? action = await AppBottomSheet.show<_DetailAction>(
       context,
@@ -143,25 +146,27 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
             text: item.deletedAt == null
                 ? '删除时间未知'
                 : '删除于 ${AppDateUtils.relativeLabel(item.deletedAt!, now)}'
-                    '${legacy ? '（历史记录，不自动删除）' : '（还剩 ${item.remainingDays(now)} 天自动删除）'}',
+                      '${legacy ? '（历史记录，不自动删除）' : '（还剩 ${item.remainingDays(now)} 天自动删除）'}',
           ),
           const SizedBox(height: AppSpacing.s),
           _InfoLine(
             icon: linked
                 ? Icons.link_rounded
-                : (fromChecklist ? Icons.edit_calendar_rounded : Icons.info_outline_rounded),
+                : (fromChecklist
+                      ? Icons.edit_calendar_rounded
+                      : Icons.info_outline_rounded),
             text: linked
                 ? '关联记录：安排与原消息一起恢复、一起永久删除，不会只处理一半'
                 : fromChecklist
-                    ? '这条手动安排恢复后原样回到清单，不新建第二条'
-                    : legacy
-                        ? '历史记录：来源无从判断，不会自动清理，请自行恢复或永久删除'
-                        : item.isActive
-                            ? '有关联安排：${item.displayTitle}'
-                                '——恢复只会把它撤回清单，不会新建第二条'
-                            : (item.isArrangementDeleted
-                                ? '关联安排已被删除——恢复时可以重新设置后建成一条新安排'
-                                : '这条消息从未生成过安排——恢复时可以设置类型、时间等'),
+                ? '这条手动安排恢复后原样回到清单，不新建第二条'
+                : legacy
+                ? '历史记录：来源无从判断，不会自动清理，请自行恢复或永久删除'
+                : item.isActive
+                ? '有关联安排：${item.displayTitle}'
+                      '——恢复只会把它撤回清单，不会新建第二条'
+                : (item.isArrangementDeleted
+                      ? '关联安排已被删除——恢复时可以重新设置后建成一条新安排'
+                      : '这条消息从未生成过安排——恢复时可以设置类型、时间等'),
           ),
           const SizedBox(height: AppSpacing.l),
           Row(
@@ -193,13 +198,13 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
             linked
                 ? '永久删除会同时删除这条安排及其关联原消息，图片附件一并清除，无法恢复。'
                 : fromChecklist
-                    ? '永久删除会删除这条安排及其图片附件，无法恢复。'
-                    : legacy
-                        ? '历史记录不会自动清理；永久删除会移除这条记录及其附件，无法恢复。'
-                        : item.isActive
-                            ? '永久删除会连消息带回收站记录一起移除，无法恢复；'
-                                '如果它还挂着清单安排，安排本身会保留，只是不再与这条消息关联。'
-                            : '永久删除会连消息带回收站记录一起移除，无法恢复。',
+                ? '永久删除会删除这条安排及其图片附件，无法恢复。'
+                : legacy
+                ? '历史记录不会自动清理；永久删除会移除这条记录及其附件，无法恢复。'
+                : item.isActive
+                ? '永久删除会连消息带回收站记录一起移除，无法恢复；'
+                      '如果它还挂着清单安排，安排本身会保留，只是不再与这条消息关联。'
+                : '永久删除会连消息带回收站记录一起移除，无法恢复。',
             style: AppTypography.caption(context),
           ),
         ],
@@ -228,16 +233,13 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
         item.recycleSource == RecycleSource.checklist || item.isActive;
     if (wholeRecord) {
       try {
-        final bool restored =
-            await _store.restoreRecycledArrangement(item.id);
+        final bool restored = await _store.restoreRecycledArrangement(item.id);
         if (!mounted) {
           return;
         }
         AppFeedback.message(
           context,
-          restored
-              ? '已恢复到清单：沿用原来的安排，没有新建第二条'
-              : '恢复失败，记录仍在回收站',
+          restored ? '已恢复到清单：沿用原来的安排，没有新建第二条' : '恢复失败，记录仍在回收站',
         );
       } on LocalWriteException {
         if (mounted) {
@@ -294,31 +296,29 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     if (!mounted) {
       return;
     }
-    AppFeedback.message(
-      context,
-      restored == null ? '恢复失败，消息仍在回收站' : '已恢复到清单',
-    );
+    AppFeedback.message(context, restored == null ? '恢复失败，消息仍在回收站' : '已恢复到清单');
   }
 
   /// 永久删除：**必须先二次确认**，且要说清到底会删掉哪些东西。
   Future<void> _purge(Arrangement item) async {
     final bool fromChecklist = item.recycleSource == RecycleSource.checklist;
     final bool linked = fromChecklist && item.hasMessage;
-    final bool confirmed = await ConfirmDialog.show(
+    final bool confirmed =
+        await ConfirmDialog.show(
           context,
           title: linked
               ? '永久删除这条关联记录？'
               : (fromChecklist ? '永久删除这条安排？' : '永久删除这条消息？'),
           message: linked
               ? '会同时删除安排「${item.displayTitle}」及其关联原消息，'
-                  '图片附件一并清除，无法恢复。'
+                    '图片附件一并清除，无法恢复。'
               : fromChecklist
-                  ? '「${item.displayTitle}」及其图片附件会被彻底移除，无法恢复。'
-                  : item.isActive
-                      ? '消息会从回收站彻底移除，无法恢复。它关联的安排「'
-                          '${item.displayTitle}」会保留在清单里，'
-                          '但不再与这条消息关联。'
-                      : '消息会从回收站彻底移除，无法恢复。',
+              ? '「${item.displayTitle}」及其图片附件会被彻底移除，无法恢复。'
+              : item.isActive
+              ? '消息会从回收站彻底移除，无法恢复。它关联的安排「'
+                    '${item.displayTitle}」会保留在清单里，'
+                    '但不再与这条消息关联。'
+              : '消息会从回收站彻底移除，无法恢复。',
           footnote: '此操作会写入本机加密数据库，无法撤销。',
           confirmLabel: '永久删除',
           cancelLabel: '取消',
@@ -349,10 +349,7 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
       AppFeedback.message(context, '删除失败，记录仍在回收站');
       return;
     }
-    AppFeedback.message(
-      context,
-      linked ? '安排与原消息已一起永久删除' : '已永久删除',
-    );
+    AppFeedback.message(context, linked ? '安排与原消息已一起永久删除' : '已永久删除');
   }
 
   static QuickAddKind _kindOf(ArrangementType? type) {
@@ -408,8 +405,8 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
             const SizedBox(height: 2),
             Text(
               items.isEmpty
-                  ? '新删除保留 7 天 · 旧清单项按原 30 天'
-                  : '${items.length} 条 · 新删除 7 天 / 旧清单 30 天',
+                  ? '新删除的安排与消息保留 7 天'
+                  : '${items.length} 条 · 新删除的安排与消息保留 7 天',
               style: AppTypography.caption(context)
                   .copyWith(fontSize: 11, color: palette.textHint),
             ),
@@ -452,10 +449,7 @@ class _RecycleBinPageState extends State<RecycleBinPage> {
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.xs),
       child: Text(
-        '按删除时间从新到旧排列；新删除的安排与消息保留 7 天，'
-        '升级前已在回收站的清单项沿用原 30 天，期间都可原样恢复。'
-        '来源不明的历史记录不自动清理，需手动处理。'
-        '回收站与删除时间都存在本机加密数据库里，重启后仍保留。',
+        '新删除的安排与消息保留 7 天。',
         style: AppTypography.caption(context).copyWith(color: palette.textHint),
       ),
     );

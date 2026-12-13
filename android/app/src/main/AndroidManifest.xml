@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
     <!--
         allowBackup 必须为 false（项目二，P3）。
 
@@ -56,9 +57,8 @@
              * intent-filter 的 action 是系统识别监听服务的唯一依据，
                写错一个字母，系统就永远不认这个服务（也不报错）。
 
-             * 这里**没有** INTERNET 权限，也没有 POST_NOTIFICATIONS：
-               前者是产品前提（完全离线），后者是"允不允许我自己弹通知"，
-               与"我能不能读别人的通知"完全是两件事，本项目不需要它。
+             * INTERNET 用于云端模型。POST_NOTIFICATIONS 控制应用自身发通知，
+               与读取通知无关，本项目不申请此权限。
              ============================================================ -->
         <service
             android:name=".TaskFlowNotificationListenerService"
@@ -97,5 +97,6 @@
         <package android:name="com.alibaba.android.rimet" />
         <package android:name="com.ss.android.lark" />
         <package android:name="com.chaoxing.mobile" />
+        <package android:name="com.wisedu.cpdaily" />
     </queries>
 </manifest>

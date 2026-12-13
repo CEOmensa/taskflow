@@ -8,7 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// 出事"的东西：
 ///
 /// 1. 通知监听服务的 Manifest 声明（少一个属性 = 系统永远不绑定）；
-/// 2. 权限清单（多一个 INTERNET 就毁掉「完全离线」这个产品前提）；
+/// 2. 权限清单（云端模型需要联网权限，通知读取不依赖通知发送权限）；
 /// 3. 日志里不许出现通知正文、群名、发送人；
 /// 4. 通知服务不许直接碰 SQLite（数据必须经 Dart 侧的 ArrangementStore）。
 void main() {
@@ -48,15 +48,14 @@ void main() {
       );
     });
 
-    test('没有申请 INTERNET —— 离线是产品前提，不是优化项', () {
+    test('云端模型需要 INTERNET 权限', () {
       final RegExp internet = RegExp(
         r'<uses-permission[^>]*android\.permission\.INTERNET',
       );
       expect(
         internet.hasMatch(manifest),
-        isFalse,
-        reason: '一旦声明 INTERNET，通知正文就有可能被传出去，'
-            '而整个产品的隐私承诺建立在"没有联网权限"上',
+        isTrue,
+        reason: '用户配置的云端模型需要联网',
       );
     });
 

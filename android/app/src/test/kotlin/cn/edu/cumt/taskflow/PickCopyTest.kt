@@ -183,4 +183,89 @@ class PickCopyTest {
         assertTrue(originalFile.isFile)
         assertEquals(64, originalFile.length())
     }
+
+    // ---- 取消（模型导入用同一套复制实现） ----------------------------------
+
+    @Test
+    fun `复制中途取消_立刻停止并删除残片`() {
+        val originalFile = original(64)
+        val total = 4 * 1024 * 1024
+        val data = ByteArray(total) { 0x37 }
+        val out = target()
+        var chunks = 0
+
+        try {
+            copyPickedImage(
+                ByteArrayInputStream(data),
+                out,
+                shouldCancel = {
+                    chunks++
+                    // 第 3 块开始要求取消：已经写了 2 × 64 KiB
+                    chunks >= 3
+                },
+            )
+            fail("取消应该抛 PickCancelledException")
+        } catch (e: PickCancelledException) {
+            assertTrue(e.message!!.contains("cancelled"))
+        }
+
+        assertFalse("取消后不能留下半截临时文件", out.exists())
+        assertTrue("用户选的原文件不能被删", originalFile.isFile)
+    }
+
+    @Test
+    fun `取消的上限是一块_不会先把整份拷完再停`() {
+        val data = ByteArray(8 * 1024 * 1024) { 0x5A }
+        val out = target()
+        var reads = 0
+
+        try {
+            copyPickedImage(
+                ByteArrayInputStream(data),
+                out,
+                // 让删除失败，残片才会留下供我们量长度
+                deleteTemp = { false },
+                shouldCancel = { reads++ >= 1 },
+            )
+            fail("应该取消")
+        } catch (_: PickCancelledException) {
+            // 预期
+        }
+
+        assertTrue(out.isFile)
+        // 第 1 次调用返回 false → 拷 1 块；第 2 次调用返回 true → 停。
+        assertEquals("只允许写一块（64 KiB）", 64L * 1024L, out.length())
+    }
+
+    @Test
+    fun `没有要求取消时行为不变`() {
+        val data = ByteArray(300 * 1024) { 0x11 }
+        val out = target()
+        val copied = copyPickedImage(
+            ByteArrayInputStream(data),
+            out,
+            shouldCancel = { false },
+        )
+        assertEquals(data.size.toLong(), copied)
+        assertEquals(data.size.toLong(), out.length())
+    }
+
+    @Test
+    fun `进度回调单调递增且末值等于总字节数`() {
+        val data = ByteArray(200 * 1024) { 0x22 }
+        val out = target()
+        val seen = mutableListOf<Long>()
+        val copied = copyPickedImage(
+            ByteArrayInputStream(data),
+            out,
+            onProgress = { seen.add(it) },
+        )
+
+        assertTrue("至少要回调一次", seen.isNotEmpty())
+        assertEquals("末值必须等于返回值", copied, seen.last())
+        assertEquals("末值必须等于文件长度", out.length(), seen.last())
+        for (i in 1 until seen.size) {
+            assertTrue("进度不能倒退", seen[i] > seen[i - 1])
+        }
+    }
 }

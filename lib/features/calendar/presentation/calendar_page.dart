@@ -12,7 +12,6 @@ import '../../../design_system/components/confirm_dialog.dart';
 import '../../../design_system/components/filter_chip.dart';
 import '../../../design_system/components/section_header.dart';
 import '../../../design_system/components/state_views.dart';
-import '../../../design_system/components/status_tag.dart';
 import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
 import '../../../navigation/navigation_config.dart';
@@ -174,8 +173,10 @@ class _CalendarPageState extends State<CalendarPage>
   /// 日历单方面隐藏，正是「三端不一致」最刺眼的一种。
   List<Arrangement> get _scheduledArrangements {
     final List<Arrangement> list = _arrangements.confirmedArrangements
-        .where((Arrangement a) =>
-            a.dueAt != null && _visibleTypes.contains(a.arrangementType))
+        .where(
+          (Arrangement a) =>
+              a.dueAt != null && _visibleTypes.contains(a.arrangementType),
+        )
         .toList();
     list.sort(_compareArrangement);
     return list;
@@ -192,8 +193,10 @@ class _CalendarPageState extends State<CalendarPage>
     final List<Arrangement> list = _arrangements.confirmedArrangements
         .where((Arrangement a) => a.dueAt == null)
         .toList();
-    list.sort((Arrangement a, Arrangement b) =>
-        a.displayTitle.compareTo(b.displayTitle));
+    list.sort(
+      (Arrangement a, Arrangement b) =>
+          a.displayTitle.compareTo(b.displayTitle),
+    );
     return list;
   }
 
@@ -229,8 +232,11 @@ class _CalendarPageState extends State<CalendarPage>
     _cancelDrag();
     setState(() {
       _focusedMonth = AppDateUtils.addMonths(_focusedMonth, delta);
-      final int lastDay =
-          DateTime(_focusedMonth.year, _focusedMonth.month + 1, 0).day;
+      final int lastDay = DateTime(
+        _focusedMonth.year,
+        _focusedMonth.month + 1,
+        0,
+      ).day;
       _selectedDate = DateTime(
         _focusedMonth.year,
         _focusedMonth.month,
@@ -324,13 +330,19 @@ class _CalendarPageState extends State<CalendarPage>
 
   void _openDayDetail(DateTime day) {
     final DateTime target = AppDateUtils.dateOnly(day);
-    final List<Arrangement> dayItems = _arrangements.confirmedArrangements
-        .where((Arrangement a) =>
-            a.dueAt != null &&
-            _visibleTypes.contains(a.arrangementType) &&
-            AppDateUtils.isSameDay(AppDateUtils.dateOnly(a.dueAt!), target))
-        .toList()
-      ..sort(_compareArrangement);
+    final List<Arrangement> dayItems =
+        _arrangements.confirmedArrangements
+            .where(
+              (Arrangement a) =>
+                  a.dueAt != null &&
+                  _visibleTypes.contains(a.arrangementType) &&
+                  AppDateUtils.isSameDay(
+                    AppDateUtils.dateOnly(a.dueAt!),
+                    target,
+                  ),
+            )
+            .toList()
+          ..sort(_compareArrangement);
     DayDetailSheet.show(
       context,
       day: day,
@@ -344,10 +356,7 @@ class _CalendarPageState extends State<CalendarPage>
   void _showNoQuickAddHint(DateTime day) {
     // 面板里点「加一条」时，先关掉面板再给提示：否则提示被面板挡住。
     Navigator.of(context).maybePop();
-    AppFeedback.message(
-      context,
-      '用右下角的「+」添加：可以先说一句话，也可以直接填表单',
-    );
+    AppFeedback.message(context, '用右下角的「+」添加：可以先说一句话，也可以直接填表单');
   }
 
   void _goToday() {
@@ -428,7 +437,8 @@ class _CalendarPageState extends State<CalendarPage>
     final bool? save = await ConfirmDialog.show(
       context,
       title: '时间冲突',
-      message: '「${event.title}」改到 $time 后，会与「${conflict.title}」'
+      message:
+          '「${event.title}」改到 $time 后，会与「${conflict.title}」'
           '（${conflict.timeRange}）重叠。仍然保存吗？',
       confirmLabel: '仍然保存',
       icon: Icons.warning_amber_rounded,
@@ -461,9 +471,7 @@ class _CalendarPageState extends State<CalendarPage>
       }
       AppFeedback.message(
         context,
-        ok
-            ? (wasCompleted ? '已恢复为待完成' : '已标记完成')
-            : '这条安排已经不在了',
+        ok ? (wasCompleted ? '已恢复为待完成' : '已标记完成') : '这条安排已经不在了',
       );
     } on LocalWriteException {
       if (mounted) {
@@ -482,10 +490,7 @@ class _CalendarPageState extends State<CalendarPage>
       if (moved || !mounted) {
         return moved;
       }
-      AppFeedback.message(
-        context,
-        '这一条没有具体时刻，改不了位置——到安排详情里改时间吧',
-      );
+      AppFeedback.message(context, '这一条没有具体时刻，改不了位置——到安排详情里改时间吧');
       return false;
     } on LocalWriteException {
       if (mounted) {
@@ -503,11 +508,13 @@ class _CalendarPageState extends State<CalendarPage>
   }) {
     final List<CalendarEvent> sameDay = _store
         .boardOnDay(event.date)
-        .where((CalendarEvent e) =>
-            e.id != event.id &&
-            !e.isAiSuggested &&
-            !e.isAllDay &&
-            e.startMinutes != null)
+        .where(
+          (CalendarEvent e) =>
+              e.id != event.id &&
+              !e.isAiSuggested &&
+              !e.isAllDay &&
+              e.startMinutes != null,
+        )
         .toList();
 
     for (final CalendarEvent other in sameDay) {
@@ -557,8 +564,7 @@ class _CalendarPageState extends State<CalendarPage>
 
     return AppScaffold(
       title: AppStrings.calendar,
-      subtitle: '考试、任务、个人安排都在这里',
-      trailing: _todayButton(context, palette),
+      trailing: _todayButton(context),
       // 与工作台共用同一个 [QuickAddFab]：同一个动作在两页长得不一样，
       // 用户会以为是两件不同的事（验收清单「组件与复用」那条）。
       body: Stack(
@@ -577,13 +583,6 @@ class _CalendarPageState extends State<CalendarPage>
               _buildList(context, palette),
               _buildUnscheduledSection(context),
               const SizedBox(height: AppSpacing.xl),
-              Center(
-                child: StatusTag(
-                  label: AppStrings.demoBadge,
-                  tone: StatusTone.neutral,
-                  compact: true,
-                ),
-              ),
             ],
           ),
           const Positioned(
@@ -596,7 +595,7 @@ class _CalendarPageState extends State<CalendarPage>
     );
   }
 
-  Widget _todayButton(BuildContext context, AppPalette palette) {
+  Widget _todayButton(BuildContext context) {
     return Semantics(
       button: true,
       label: '回到今天',
@@ -609,15 +608,14 @@ class _CalendarPageState extends State<CalendarPage>
             vertical: AppSpacing.s,
           ),
           decoration: BoxDecoration(
-            color: palette.brandSoft,
+            color: const Color(0xFFFDB927),
             borderRadius: BorderRadius.circular(AppSpacing.s),
+            border: Border.all(color: const Color(0xFF0A0A0A)),
           ),
           child: Text(
             '今天',
-            style: AppTypography.bodyStrong(context).copyWith(
-              fontSize: 12.5,
-              color: palette.brandInk,
-            ),
+            style: AppTypography.bodyStrong(context)
+                .copyWith(fontSize: 12.5, color: const Color(0xFF0A0A0A)),
           ),
         ),
       ),
@@ -632,8 +630,10 @@ class _CalendarPageState extends State<CalendarPage>
           children: <Widget>[
             IconButton(
               onPressed: () => _changeMonth(-1),
-              icon: Icon(Icons.chevron_left_rounded,
-                  color: palette.textSecondary),
+              icon: Icon(
+                Icons.chevron_left_rounded,
+                color: palette.textSecondary,
+              ),
               tooltip: '上个月',
             ),
             // 「2026年11月」在 1.35 倍字体下比 360dp 屏减去两个箭头还宽，
@@ -651,8 +651,10 @@ class _CalendarPageState extends State<CalendarPage>
             ),
             IconButton(
               onPressed: () => _changeMonth(1),
-              icon: Icon(Icons.chevron_right_rounded,
-                  color: palette.textSecondary),
+              icon: Icon(
+                Icons.chevron_right_rounded,
+                color: palette.textSecondary,
+              ),
               tooltip: '下个月',
             ),
             const Spacer(),
@@ -661,10 +663,7 @@ class _CalendarPageState extends State<CalendarPage>
         const SizedBox(height: AppSpacing.s),
         Align(
           alignment: Alignment.centerRight,
-          child: ViewSwitcher(
-            value: _view,
-            onChanged: _switchView,
-          ),
+          child: ViewSwitcher(value: _view, onChanged: _switchView),
         ),
       ],
     );
@@ -694,16 +693,21 @@ class _CalendarPageState extends State<CalendarPage>
     final int count = _scheduledArrangements
         .where((Arrangement a) => _inListRange(a.dueAt!))
         .length;
-    return SectionHeader(
-      title: _view == CalendarView.week
-          ? _weekRangeLabel()
-          : '${AppDateUtils.dayLabel(_selectedDate)} 的安排',
-      subtitle: '共 $count 项',
-      // 月视图里，下方列表与「点日期弹出的面板」是同一份数据，
-      // 但面板更适合快速浏览；这里给一个显式入口，不用先点格子。
-      actionLabel: _view == CalendarView.month ? '当日详情' : null,
-      onAction:
-          _view == CalendarView.month ? () => _openDayDetail(_selectedDate) : null,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        SectionHeader(
+          title: _view == CalendarView.week
+              ? _weekRangeLabel()
+              : '${AppDateUtils.dayLabel(_selectedDate)} 的安排',
+          subtitle: '共 $count 项',
+        ),
+        if (_view == CalendarView.month)
+          TextButton(
+            onPressed: () => _openDayDetail(_selectedDate),
+            child: const Text('当日详情'),
+          ),
+      ],
     );
   }
 
@@ -795,19 +799,15 @@ class _CalendarPageState extends State<CalendarPage>
   }
 
   Widget _emptyState(BuildContext context, AppPalette palette) {
-    final bool filtered =
-        _visibleTypes.length < ArrangementType.values.length;
+    final bool filtered = _visibleTypes.length < ArrangementType.values.length;
     // 周视图下方列表是整周的，写「这一天」会让人以为只看了其中一天。
-    final String title =
-        _view == CalendarView.week ? '这一周还没有安排' : '这一天还没有安排';
+    final String title = _view == CalendarView.week ? '这一周还没有安排' : '这一天还没有安排';
     return AppCard(
       child: EmptyState(
         compact: true,
         icon: Icons.event_available_outlined,
         title: title,
-        message: filtered
-            ? '当前隐藏了部分安排类型，点上面的类型胶囊可以重新显示。'
-            : '左右滑动换一页，或者切换日期和视图',
+        message: filtered ? '当前隐藏了部分安排类型，点上面的类型胶囊可以重新显示。' : '左右滑动换一页，或者切换日期和视图',
       ),
     );
   }

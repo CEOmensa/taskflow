@@ -36,6 +36,8 @@ import '../models/notification_receipt.dart';
 import '../repositories/repositories.dart';
 import 'captured_notification.dart';
 import 'notification_gateway.dart';
+import 'notification_content_policy.dart';
+import 'notification_review_repository.dart';
 import 'notification_source_catalog.dart';
 import 'notification_title.dart';
 
@@ -87,6 +89,7 @@ class NotificationIngestReport {
     this.duplicated = 0,
     this.unparsable = 0,
     this.skipped = 0,
+    this.held = 0,
     this.failed = 0,
     this.corrupt = 0,
     this.stuck = 0,
@@ -127,6 +130,9 @@ class NotificationIngestReport {
 
   /// 解析出来但没有可保存文本的条数。
   final int skipped;
+
+  /// 已保存到待确认或过滤区的通知数。
+  final int held;
 
   /// 写库失败条数。**这些通知不会被丢弃**：暂存项没被确认删除，下次会重试。
   ///
@@ -262,6 +268,7 @@ class NotificationIngestReport {
       duplicated +
       unparsable +
       skipped +
+      held +
       failed +
       corrupt +
       stuck +
@@ -285,9 +292,8 @@ class NotificationIngestReport {
     final String? identityFact = _identityFact();
     final String pruneFact = _pruneDeferredFact();
     final String pruneFailedFact = _pruneFailedFact();
-    final bool onlyFacts = identityFact == null &&
-        pruneFact.isEmpty &&
-        pruneFailedFact.isEmpty;
+    final bool onlyFacts =
+        identityFact == null && pruneFact.isEmpty && pruneFailedFact.isEmpty;
     if (total == 0 &&
         ackError == null &&
         legacyPending == 0 &&
@@ -310,6 +316,9 @@ class NotificationIngestReport {
     }
     if (skipped > 0) {
       parts.add('$skipped 条没有正文');
+    }
+    if (held > 0) {
+      parts.add('$held 条已放入待确认与已过滤通知');
     }
     if (unparsable > 0) {
       parts.add('$unparsable 条无法解析');
@@ -461,28 +470,33 @@ class NotificationIngestReport {
       case 'legacy_progress_unreadable':
         // 这几种都是"进度证明不了完整或读不出"，这一轮一行都没搬。
         // 不会自己恢复：能做的是等后续版本或人工核对，不能对用户许诺。
-        base = '旧版本暂存的迁移进度无法验证完整性，已暂停搬迁；'
+        base =
+            '旧版本暂存的迁移进度无法验证完整性，已暂停搬迁；'
             '旧内容（$n 条）仍原样保留在原文件里，未被删除、也未被改写';
       case 'legacy_first_run_ambiguous':
         // 进度与「开始过」标记都不在，磁盘上却留着迁移产物。两种历史留下的
         // 文件完全一样，代码不猜：停下、保留，并给出可执行的核对方式。
-        base = '旧版本暂存的迁移进度和「开始过」标记都不存在，但暂存里留有迁移副本，'
+        base =
+            '旧版本暂存的迁移进度和「开始过」标记都不存在，但暂存里留有迁移副本，'
             '无法判断是新升级还是进度丢失，已暂停搬迁；'
             '旧内容（$n 条）仍原样保留在原文件里，未被删除';
       case 'legacy_progress_lost':
         // 进度文件不见了，但旁证表明这一批迁移曾经写过进度。
         // 说不清哪几行已经入库，所以停住；不能承诺"不会重复"。
-        base = '旧版本暂存的迁移进度文件已不存在，无法核对哪几条已经收过，已暂停搬迁；'
+        base =
+            '旧版本暂存的迁移进度文件已不存在，无法核对哪几条已经收过，已暂停搬迁；'
             '旧内容（$n 条）仍原样保留在原文件里，未被删除';
       case 'legacy_presence_unknown':
         // 连"旧文件还在不在"都判断不了（路径读不出 / 被别的东西占住）。
-        base = '无法确认旧版本暂存文件是否还在（读取异常），已暂停搬迁；'
+        base =
+            '无法确认旧版本暂存文件是否还在（读取异常），已暂停搬迁；'
             '暂存里已有的内容不受影响';
       case 'legacy_rebuild_unproven':
         // 进度坏了，本来想按文件重建；但暂存里那份副本证明不了"完整、且是
         // 这一条"（空文件 / 半份 / 别的条目 / 与隔离原文不符）。
         // 这时删旧文件就会把唯一完好的内容弄丢，所以停下来。
-        base = '旧版本暂存的迁移进度无法验证完整性，暂存里保存的副本也无法确认'
+        base =
+            '旧版本暂存的迁移进度无法验证完整性，暂存里保存的副本也无法确认'
             '是否完整，已暂停搬迁；旧内容（$n 条）仍原样保留在原文件里';
       case 'legacy_read_failed':
         base = '旧版本暂存文件这次读不出来，本轮没有搬迁任何一条；旧文件未被删除';
@@ -507,7 +521,8 @@ class NotificationIngestReport {
         // 2. 不说成"进度损坏"：格式不支持与迁移进度无关，那是另一类原因；
         // 3. 不说成"本轮一条都没搬"：暂停之前搬好的行照常收取，本次摘要里
         //    的新增/更新条数就是证据。所以只描述"在它这里停下、后面的没再搬"。
-        base = '旧版本暂存里至少有一条内容的格式当前版本处理不了（旧版本可以读），'
+        base =
+            '旧版本暂存里至少有一条内容的格式当前版本处理不了（旧版本可以读），'
             '迁移在它这里暂停，排在后面的行这次没有再搬；'
             '剩余 $n 条仍原样保留在原文件里，未删除、未隔离';
       case 'write_failed':
@@ -571,14 +586,16 @@ class NotificationIngestReport {
       duplicated: duplicated,
       unparsable: unparsable ?? this.unparsable,
       skipped: skipped,
+      held: held,
       failed: failed,
       corrupt: corrupt ?? this.corrupt,
       stuck: stuck ?? this.stuck,
       readFailed: readFailed ?? this.readFailed,
       unknownFailed: unknownFailed ?? this.unknownFailed,
       legacyPending: legacyPending ?? this.legacyPending,
-      legacyError:
-          identical(legacyError, _unset) ? this.legacyError : legacyError as String?,
+      legacyError: identical(legacyError, _unset)
+          ? this.legacyError
+          : legacyError as String?,
       legacyHalted: legacyHalted ?? this.legacyHalted,
       legacyHeldBack: legacyHeldBack ?? this.legacyHeldBack,
       quarantinePruneDeferred:
@@ -647,7 +664,10 @@ class NotificationMessageDraft {
   final int revision;
 
   /// 换一个 id 与序号（同一通知的后续更新另存时用）。
-  NotificationMessageDraft revised({required String id, required int revision}) {
+  NotificationMessageDraft revised({
+    required String id,
+    required int revision,
+  }) {
     return NotificationMessageDraft(
       id: id,
       body: body,
@@ -726,7 +746,10 @@ NotificationMessageDraft? draftOf(
   }
 
   final NotificationBody composition = bodyCompositionOf(captured);
-  if (composition.text.trim().isEmpty) {
+  final bool allowEmpty = kAlwaysIncludeNotificationSources.contains(
+    captured.packageName,
+  );
+  if (composition.text.trim().isEmpty && !allowEmpty) {
     return null;
   }
 
@@ -745,7 +768,7 @@ NotificationMessageDraft? draftOf(
   return NotificationMessageDraft(
     id: contentMessageIdOf(captured, fingerprint),
     body: composition.text,
-    summary: title.text,
+    summary: composition.text.trim().isEmpty ? '通知正文不可用' : title.text,
     summarySource: title.source,
     notificationTitle: (captured.title ?? '').trim(),
     messageLines: <MessageLine>[
@@ -807,8 +830,9 @@ NotificationBody bodyCompositionOf(CapturedNotification captured) {
 
   String base;
   if (lines.isNotEmpty) {
-    final String fromLines =
-        lines.map((CapturedMessageLine line) => line.text ?? '').join('\n');
+    final String fromLines = lines
+        .map((CapturedMessageLine line) => line.text ?? '')
+        .join('\n');
     // 如果某个字段**完整覆盖**了全部结构化行、而且更长，就让它当主干：
     // 它保留了应用自己的分段（空行），比我们按行拼回去更接近原文。
     String covering = '';
@@ -874,8 +898,7 @@ NotificationBody bodyCompositionOf(CapturedNotification captured) {
     for (final String line in extraLines)
       if (!_isRedundant(_canonicalLine(line, knownSenders), baseSet)) line,
   ];
-  final String text =
-      append.isEmpty ? base : '$base\n${append.join('\n')}';
+  final String text = append.isEmpty ? base : '$base\n${append.join('\n')}';
 
   return NotificationBody(
     text: text,
@@ -924,8 +947,9 @@ bool _isRedundant(String canonical, Set<String> seen) {
       return true;
     }
   }
-  final String withoutEllipsis =
-      canonical.replaceFirst(RegExp(r'(…+|\.{2,}|。{2,})$'), '').trim();
+  final String withoutEllipsis = canonical
+      .replaceFirst(RegExp(r'(…+|\.{2,}|。{2,})$'), '')
+      .trim();
   if (withoutEllipsis.isEmpty || withoutEllipsis == canonical) {
     return false;
   }
@@ -1034,7 +1058,9 @@ MessageSourceType? _typeOf(String? group, _SenderSummary senders) {
   if (senders.sender == null) {
     return MessageSourceType.group;
   }
-  return group == senders.sender ? MessageSourceType.direct : MessageSourceType.group;
+  return group == senders.sender
+      ? MessageSourceType.direct
+      : MessageSourceType.group;
 }
 
 String? _clean(String? value) {
@@ -1071,9 +1097,11 @@ String fingerprintOf(CapturedNotification captured) {
     ..write('\u0001')
     ..write(captured.textLines.join('\u0002'))
     ..write('\u0001')
-    ..write(captured.messages
-        .map((CapturedMessageLine m) => m.fingerprintPart)
-        .join('\u0002'));
+    ..write(
+      captured.messages
+          .map((CapturedMessageLine m) => m.fingerprintPart)
+          .join('\u0002'),
+    );
   return _hash64(buffer.toString());
 }
 
@@ -1103,7 +1131,7 @@ String messageIdOf(CapturedNotification captured) {
   final String identity = (key != null && key.isNotEmpty)
       ? '${captured.packageName}\u0001key\u0001$key'
       : '${captured.packageName}\u0001fp\u0001${fingerprintOf(captured)}'
-          '\u0001${captured.postedAt.millisecondsSinceEpoch}';
+            '\u0001${captured.postedAt.millisecondsSinceEpoch}';
   return 'notif-${_hash64(identity)}';
 }
 
@@ -1132,7 +1160,7 @@ String contentMessageIdOf(CapturedNotification captured, String fingerprint) {
   final String identity = (key != null && key.isNotEmpty)
       ? '${captured.packageName}\u0001content\u0001$key\u0001$fingerprint'
       : '${captured.packageName}\u0001content\u0001$fingerprint'
-          '\u0001${captured.postedAt.millisecondsSinceEpoch}';
+            '\u0001${captured.postedAt.millisecondsSinceEpoch}';
   return 'notif-${_hash64(identity)}';
 }
 
@@ -1146,7 +1174,8 @@ String revisionMessageIdOf(CapturedNotification captured, String fingerprint) {
 }
 
 /// 64 位稳定哈希（两路 FNV-1a 32 拼接）。
-String _hash64(String input) => '${_fnv1a32(input)}${_fnv1a32('#taskflow\u0001$input')}';
+String _hash64(String input) =>
+    '${_fnv1a32(input)}${_fnv1a32('#taskflow\u0001$input')}';
 
 String _fnv1a32(String input) {
   int hash = 0x811C9DC5;
@@ -1199,10 +1228,12 @@ class NotificationIngest {
     required NotificationReceiptRepository receipts,
     ArrangementStore? store,
     DateTime Function()? clock,
-  })  : _gateway = gateway,
-        _receipts = receipts,
-        _store = store ?? ArrangementStore.instance,
-        _clock = clock ?? DateTime.now;
+    NotificationReviewRepository? reviewRepository,
+  }) : _gateway = gateway,
+       _receipts = receipts,
+       _store = store ?? ArrangementStore.instance,
+       _clock = clock ?? DateTime.now,
+       _reviewRepository = reviewRepository;
 
   static NotificationIngest? _instance;
 
@@ -1213,10 +1244,12 @@ class NotificationIngest {
   static NotificationIngest attach({
     required NotificationListenerGateway gateway,
     required NotificationReceiptRepository receipts,
+    NotificationReviewRepository? reviewRepository,
   }) {
     final NotificationIngest created = NotificationIngest(
       gateway: gateway,
       receipts: receipts,
+      reviewRepository: reviewRepository,
     );
     _instance = created;
     return created;
@@ -1231,6 +1264,8 @@ class NotificationIngest {
   final NotificationReceiptRepository _receipts;
   final ArrangementStore _store;
   final DateTime Function() _clock;
+  final NotificationReviewRepository? _reviewRepository;
+  NotificationReviewRepository? get reviewRepository => _reviewRepository;
 
   /// 取走原生暂存队列并入库；**写库成功后才确认删除暂存项**。
   Future<NotificationIngestReport> pull() async {
@@ -1238,9 +1273,7 @@ class NotificationIngest {
     try {
       drained = await _gateway.drain();
     } catch (error) {
-      return NotificationIngestReport(
-        error: '读取通知队列失败：${error.runtimeType}',
-      );
+      return NotificationIngestReport(error: '读取通知队列失败：${error.runtimeType}');
     }
     if (!drained.ok) {
       // 原生读队列本身失败：**不能**当成"没有新通知"。项还在暂存里，
@@ -1310,9 +1343,7 @@ class NotificationIngest {
     try {
       result = await _gateway.syncActive();
     } catch (error) {
-      return NotificationIngestReport(
-        error: '同步当前通知失败：${error.runtimeType}',
-      );
+      return NotificationIngestReport(error: '同步当前通知失败：${error.runtimeType}');
     }
     if (!result.ok) {
       return NotificationIngestReport(error: result.errorMessage);
@@ -1378,10 +1409,7 @@ class NotificationIngest {
       idMismatch: idMismatch,
       unparsable: outcome.report.unparsable + invalid,
     );
-    final List<String> ackable = <String>[
-      ...outcome.ackable,
-      ...extraAckable,
-    ];
+    final List<String> ackable = <String>[...outcome.ackable, ...extraAckable];
     if (ackable.isEmpty) {
       return report;
     }
@@ -1391,10 +1419,7 @@ class NotificationIngest {
     } catch (_) {
       // 确认失败不是数据丢失：项还在暂存里，下次会再读一遍，
       // 消息 id 与回执会把它认成重复。如实告诉用户，不假装清干净了。
-      return report.copyWith(
-        retryPending: ackable.length,
-        ackError: '通道异常',
-      );
+      return report.copyWith(retryPending: ackable.length, ackError: '通道异常');
     }
     final AckReconciliation reconciled = result.reconcile(ackable);
     if (result.error != null) {
@@ -1432,6 +1457,7 @@ class NotificationIngest {
     int duplicated = 0;
     int unparsable = 0;
     int skipped = 0;
+    int held = 0;
     int failed = 0;
     final List<String> ackable = <String>[];
 
@@ -1442,10 +1468,7 @@ class NotificationIngest {
       // 可以确认删除暂存项。其余异常一律按「处理失败」处理。
       NotificationMessageDraft? draft;
       try {
-        draft = draftOf(
-          captured,
-          systemAppLabel: labels[captured.packageName],
-        );
+        draft = draftOf(captured, systemAppLabel: labels[captured.packageName]);
       } on NotificationParseException {
         unparsable += 1;
         _markAckable(ackable, captured);
@@ -1472,6 +1495,28 @@ class NotificationIngest {
       // 数据库查询、回执读写、消息写入、未知异常都在这里。
       // **任何一种失败都不确认删除暂存**：项留在原地，下次重试。
       try {
+        final NotificationDecision decision =
+            kAlwaysIncludeNotificationSources.contains(captured.packageName)
+            ? const NotificationDecision(
+                NotificationDisposition.visible,
+                'source.all',
+                '该来源的通知全部保留',
+              )
+            : NotificationContentPolicy.classify(draft.body);
+        final NotificationReviewRepository? review = _reviewRepository;
+        if (review != null &&
+            decision.disposition != NotificationDisposition.visible) {
+          final existing = await _matchingReceipt(captured, draft);
+          if (existing != null &&
+              existing.contentFingerprint == draft.fingerprint) {
+            duplicated += 1;
+          } else {
+            await review.hold(draft.id, captured, decision);
+            held += 1;
+          }
+          _markAckable(ackable, captured);
+          continue;
+        }
         final _IngestKind kind = await _process(captured, draft);
         switch (kind) {
           case _IngestKind.added:
@@ -1504,10 +1549,48 @@ class NotificationIngest {
         duplicated: duplicated,
         unparsable: unparsable,
         skipped: skipped,
+        held: held,
         failed: failed,
       ),
       ackable: ackable,
     );
+  }
+
+  Future<NotificationReceipt?> _matchingReceipt(
+    CapturedNotification captured,
+    NotificationMessageDraft draft,
+  ) async {
+    if (captured.key != null && captured.key!.isNotEmpty) {
+      return _receipts.findByIdentity(
+        captured.packageName,
+        notificationKey: captured.key,
+      );
+    }
+    final receipt = await _receipts.findRecentByFingerprint(
+      draft.fingerprint,
+      since: captured.postedAt.subtract(kDuplicateContentWindow),
+    );
+    return receipt != null && _withinContentWindow(captured, receipt)
+        ? receipt
+        : null;
+  }
+
+  Future<void> restoreHeld(HeldNotification held) async {
+    final NotificationMessageDraft? draft = draftOf(held.captured);
+    if (draft == null) throw const FormatException('通知没有正文');
+    final result = await _process(held.captured, draft);
+    if (result == _IngestKind.duplicated) {
+      final receipt = await _matchingReceipt(held.captured, draft);
+      final current = receipt?.messageId == null
+          ? null
+          : _store.byMessageId(receipt!.messageId!);
+      if (current == null ||
+          current.messageState != MessageState.pending ||
+          current.isRecycled) {
+        throw StateError('该通知已经处理或删除');
+      }
+    }
+    await _reviewRepository!.remove(held.id);
   }
 
   /// 处理一条通知（第二段）。返回它落在哪一档。
@@ -1596,11 +1679,11 @@ class NotificationIngest {
     // 2) 没有 key（或没查到）：用内容指纹 + 时间窗兜一层。
     //    只在这一档启用时间窗，避免把"隔天又说一遍"吞掉。
     if (captured.key == null || captured.key!.isEmpty) {
-      final NotificationReceipt? sameContent =
-          await _receipts.findRecentByFingerprint(
-        draft.fingerprint,
-        since: captured.postedAt.subtract(kDuplicateContentWindow),
-      );
+      final NotificationReceipt? sameContent = await _receipts
+          .findRecentByFingerprint(
+            draft.fingerprint,
+            since: captured.postedAt.subtract(kDuplicateContentWindow),
+          );
       if (sameContent != null && _withinContentWindow(captured, sameContent)) {
         return _IngestKind.duplicated;
       }
@@ -1610,9 +1693,7 @@ class NotificationIngest {
     //    认出来，补一条回执，不把同一段内容再存一遍。
     final Arrangement? legacy = _findSameNotificationContent(draft, captured);
     if (legacy != null) {
-      await _repairReceipt(
-        _receiptFor(draft, captured, messageId: legacy.id),
-      );
+      await _repairReceipt(_receiptFor(draft, captured, messageId: legacy.id));
       return _IngestKind.duplicated;
     }
 
@@ -1685,14 +1766,16 @@ class NotificationIngest {
       if (!_sameSourceApp(item, draft)) {
         continue;
       }
-      final bool sameKey = key != null &&
+      final bool sameKey =
+          key != null &&
           key.isNotEmpty &&
           item.notificationKey == key &&
           // 同 key 也要卡时间窗。key 是应用自己定的，会被复用：
           // 「同 key + 同正文」隔很久再出现时，把它当成旧消息就等于
           // 把一条真正的新通知吞掉——用户看不到，也不会知道。
           _storedWithinWindow(item, captured);
-      final bool legacyShape = item.notificationKey.isEmpty &&
+      final bool legacyShape =
+          item.notificationKey.isEmpty &&
           item.receivedAt == captured.postedAt &&
           item.origin?.groupName == draft.origin.groupName &&
           item.origin?.sender == draft.origin.sender;
@@ -1709,12 +1792,16 @@ class NotificationIngest {
   /// 只判 `posted - stored <= 窗口` 会让这种记录永远匹配不上、或者永远匹配得上，
   /// 两种都不对。超出窗口就当作两条不同的事件；没有时间的旧记录也**不算**
   /// 落在窗口内——那是"不知道"，不能当成"就是它"。
-  static bool _storedWithinWindow(Arrangement item, CapturedNotification captured) {
+  static bool _storedWithinWindow(
+    Arrangement item,
+    CapturedNotification captured,
+  ) {
     final DateTime? storedAt = item.receivedAt;
     if (storedAt == null) {
       return false;
     }
-    return storedAt.difference(captured.postedAt).abs() <= kDuplicateContentWindow;
+    return storedAt.difference(captured.postedAt).abs() <=
+        kDuplicateContentWindow;
   }
 
   /// 旧消息与新通知是不是**同一个来源应用**。
@@ -1730,10 +1817,7 @@ class NotificationIngest {
   /// 退回枚举这一档是**有损的**：两款都归到 `other` 的应用之间无法区分，
   /// 结果会是「多一条可见的重复」而不是「把别人的消息并进来」。这个取舍
   /// 是有意的——少一条比错一条难发现得多。
-  static bool _sameSourceApp(
-    Arrangement item,
-    NotificationMessageDraft draft,
-  ) {
+  static bool _sameSourceApp(Arrangement item, NotificationMessageDraft draft) {
     if (item.originPackage.isNotEmpty) {
       return item.originPackage == draft.packageName;
     }
@@ -1952,14 +2036,16 @@ class NotificationIngest {
   Future<Map<String, String?>> _resolveLabels(
     List<CapturedNotification> items,
   ) async {
-    final Set<String> packages =
-        items.map((CapturedNotification c) => c.packageName).toSet();
+    final Set<String> packages = items
+        .map((CapturedNotification c) => c.packageName)
+        .toSet();
     if (packages.isEmpty) {
       return const <String, String?>{};
     }
     try {
-      final List<SourceAppInfo> infos =
-          await _gateway.appLabels(packages.toList(growable: false));
+      final List<SourceAppInfo> infos = await _gateway.appLabels(
+        packages.toList(growable: false),
+      );
       return <String, String?>{
         for (final SourceAppInfo info in infos) info.packageName: info.label,
       };

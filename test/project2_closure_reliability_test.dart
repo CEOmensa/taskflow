@@ -582,26 +582,30 @@ void main() {
       expect(find.text('待删除的安排'), findsNothing);
     });
 
-    testWidgets('AI 助手「任务查询」卡的查看：也进统一安排详情并带附件区',
+    testWidgets('AI 助手列表卡的行：也进统一安排详情并带附件区',
         (WidgetTester tester) async {
+      // 卡片是回复的一部分，正常手机高度下在消息末尾；这里放大视口让它
+      // 直接可见，避免为了断言去滚动（滚动本身另有测试覆盖）。
+      tester.view.physicalSize = const Size(1000, 5000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
       await pumpApp(tester, GatedArrangementRepository());
       await tester.tap(find.byIcon(Icons.auto_awesome_outlined));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      await tester.enterText(find.byType(TextField).first, '查任务');
+      // 四张卡片现在走程序查询：这里点「整理未完成任务」，得到只读列表。
+      await tester.tap(find.text('整理未完成任务').first);
       await tester.pump();
-      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
-      await tester.pump();
-      // 450ms 思考 + 8 段 × 200ms 流式，不能用 pumpAndSettle。
       await tester.pump(const Duration(milliseconds: 500));
       for (int i = 0; i < 8; i++) {
         await tester.pump(const Duration(milliseconds: 200));
       }
 
-      expect(find.text('查看'), findsWidgets,
-          reason: '任务查询卡没有渲染出「查看」按钮');
-      await tester.tap(find.text('查看').first);
+      final Finder row = find.byIcon(Icons.chevron_right_rounded).first;
+      expect(row, findsOneWidget, reason: '列表卡没有渲染出可点的行');
+      await tester.tap(row);
       await tester.pumpAndSettle();
 
       expect(find.byType(ArrangementDetailPage), findsOneWidget);
@@ -618,15 +622,13 @@ void main() {
   group('R1 剩余关键路径', () {
     const List<String> highIds = <String>[
       'msg-002',
-      'msg-006',
       'msg-007',
       'msg-008',
-      'msg-009',
       'msg-010',
     ];
-    const List<String> lowIds = <String>['msg-001', 'msg-004'];
+    const List<String> lowIds = <String>['msg-001', 'msg-004', 'msg-006', 'msg-009'];
 
-    test('全自动一次转 6 条：按 messageId 逐条核对一对一，不靠总数相等',
+    test('全自动转换符合条件的 4 条：按 messageId 逐条核对一对一，不靠总数相等',
         () async {
       // 先在「先确认」模式留下逐条草稿，作为每条消息的独立身份依据。
       await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.confirm);
@@ -639,7 +641,7 @@ void main() {
           await AiTakeoverStore.instance.enable(
         mode: AiTakeoverMode.automatic,
       );
-      expect(result.converted, 6);
+      expect(result.converted, 4);
 
       for (final String id in highIds) {
         final Arrangement? found = store.byMessageId(id);

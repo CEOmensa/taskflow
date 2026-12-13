@@ -67,6 +67,9 @@ class TodayProgressSummary extends StatelessWidget {
         _total > 0 && pending == 0 ? palette.success : palette.brand;
 
     return AppCard(
+      backgroundColor: Theme.of(context).brightness == Brightness.dark
+          ? palette.surface
+          : const Color(0xFFFFF3D6),
       // 紧凑：上下 12，左右 16；比普通卡片矮一截，把首屏让给列表。
       padding: const EdgeInsets.symmetric(
         horizontal: AppSpacing.l,

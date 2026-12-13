@@ -5,6 +5,7 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/filter_chip.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
+import 'package:taskflow/features/quick_add/presentation/quick_add_sheet.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/features/tasks/presentation/tasks_page.dart';
 import 'package:taskflow/features/tasks/presentation/widgets/arrangement_card.dart';
@@ -12,7 +13,6 @@ import 'package:taskflow/features/tasks/presentation/widgets/today_progress_summ
 import 'package:taskflow/shared/data/arrangement_progress.dart';
 import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'package:taskflow/shared/models/arrangement.dart';
-
 
 /// V2.10：概览取消后，**今日进度**保留在清单顶部。
 ///
@@ -60,15 +60,19 @@ void main() {
 
   /// 按当前 Store 与时间算出应该显示的那行字。
   String expectedLabel(DateTime now) {
-    final ({int completed, int pending, int overdue}) p =
-        todayProgress(ArrangementStore.instance.confirmedArrangements, now);
+    final ({int completed, int pending, int overdue}) p = todayProgress(
+      ArrangementStore.instance.confirmedArrangements,
+      now,
+    );
     return '已完成 ${p.completed} / ${p.completed + p.pending} 项';
   }
 
   /// 进度卡第二行提示语（含逾期条数）。标签只显示完成/总数，逾期变化要靠它体现。
   String expectedHint(DateTime now) {
-    final ({int completed, int pending, int overdue}) p =
-        todayProgress(ArrangementStore.instance.confirmedArrangements, now);
+    final ({int completed, int pending, int overdue}) p = todayProgress(
+      ArrangementStore.instance.confirmedArrangements,
+      now,
+    );
     if (p.completed + p.pending == 0) {
       return '今天还没有安排';
     }
@@ -98,23 +102,19 @@ void main() {
     test('只数 dueAt 在今天的安排，没时间的进不了分母', () {
       final ({int completed, int pending, int overdue}) progress =
           todayProgress(<Arrangement>[
-        make(
-          id: 'done',
-          dueAt: DateTime(2026, 11, 15, 8),
-          completed: true,
-        ),
-        make(
-          id: 'pending',
-          type: ArrangementType.exam,
-          dueAt: DateTime(2026, 11, 15, 20),
-        ),
-        make(id: 'no-time'),
-        make(
-          id: 'tomorrow',
-          type: ArrangementType.personal,
-          dueAt: DateTime(2026, 11, 16, 9),
-        ),
-      ], fixedNow);
+            make(id: 'done', dueAt: DateTime(2026, 11, 15, 8), completed: true),
+            make(
+              id: 'pending',
+              type: ArrangementType.exam,
+              dueAt: DateTime(2026, 11, 15, 20),
+            ),
+            make(id: 'no-time'),
+            make(
+              id: 'tomorrow',
+              type: ArrangementType.personal,
+              dueAt: DateTime(2026, 11, 16, 9),
+            ),
+          ], fixedNow);
 
       expect(progress.completed, 1);
       expect(progress.pending, 1);
@@ -124,8 +124,8 @@ void main() {
     test('今天已经过了时刻的算进 overdue（pending 的子集，不相加）', () {
       final ({int completed, int pending, int overdue}) progress =
           todayProgress(<Arrangement>[
-        make(id: 'late', dueAt: DateTime(2026, 11, 15, 8)),
-      ], fixedNow);
+            make(id: 'late', dueAt: DateTime(2026, 11, 15, 8)),
+          ], fixedNow);
       expect(progress.pending, 1);
       expect(progress.overdue, 1);
     });
@@ -133,25 +133,28 @@ void main() {
     test('三类安排一视同仁：考试与个人安排也算今天的进度', () {
       final ({int completed, int pending, int overdue}) progress =
           todayProgress(<Arrangement>[
-        make(
-          id: 'exam',
-          type: ArrangementType.exam,
-          dueAt: DateTime(2026, 11, 15, 20),
-        ),
-        make(
-          id: 'personal',
-          type: ArrangementType.personal,
-          dueAt: DateTime(2026, 11, 15, 22),
-        ),
-        make(id: 'task', type: ArrangementType.task, dueAt: DateTime(2026, 11, 15, 23)),
-      ], fixedNow);
+            make(
+              id: 'exam',
+              type: ArrangementType.exam,
+              dueAt: DateTime(2026, 11, 15, 20),
+            ),
+            make(
+              id: 'personal',
+              type: ArrangementType.personal,
+              dueAt: DateTime(2026, 11, 15, 22),
+            ),
+            make(
+              id: 'task',
+              type: ArrangementType.task,
+              dueAt: DateTime(2026, 11, 15, 23),
+            ),
+          ], fixedNow);
       expect(progress.pending, 3);
     });
   });
 
   group('清单顶部的今日进度', () {
-    testWidgets('显示全部正式安排的统计，切换筛选不改变数字',
-        (WidgetTester tester) async {
+    testWidgets('显示全部正式安排的统计，切换筛选不改变数字', (WidgetTester tester) async {
       await openApp(tester);
 
       final String all = expectedLabel(fixedNow);
@@ -160,8 +163,7 @@ void main() {
       // 切到「已完成」：列表只剩已完成的，但进度仍统计全部。
       await tester.tap(find.widgetWithText(AppFilterChip, '已完成'));
       await tester.pumpAndSettle();
-      expect(find.text(all), findsOneWidget,
-          reason: '进度不能用当前筛选结果冒充全部统计');
+      expect(find.text(all), findsOneWidget, reason: '进度不能用当前筛选结果冒充全部统计');
 
       // 搜索同样不改变进度；搜一个匹配不到的词也一样。
       await tester.tap(find.byIcon(Icons.search_rounded).first);
@@ -197,27 +199,36 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     });
 
-    testWidgets('快速添加一条没有截止时间的安排，不进今天的进度',
-        (WidgetTester tester) async {
+    testWidgets('快速添加一条没有截止时间的安排，不进今天的进度', (WidgetTester tester) async {
       await openApp(tester);
       final String before = expectedLabel(fixedNow);
 
+      await tester.tap(find.byKey(const Key('quick-add-fab')));
+      await tester.pumpAndSettle();
+      final Finder sheet = find.byType(QuickAddSheet);
       await tester.enterText(
-        find.byType(TextFormField).first,
+        find.descendant(of: sheet, matching: find.byType(TextField)).first,
         '写一份实验报告提纲',
       );
-      await tester.testTextInput.receiveAction(TextInputAction.done);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      final Finder save = find.descendant(
+        of: sheet,
+        matching: find.text('加入任务列表'),
+      );
+      await tester.ensureVisible(save);
+      await tester.pumpAndSettle();
+      await tester.tap(save);
+      await tester.pumpAndSettle();
 
       expect(find.text('写一份实验报告提纲'), findsOneWidget);
-      expect(find.text(before), findsOneWidget,
-          reason: '没定时间的安排不在今天的日程里，不计入分母');
+      expect(
+        find.text(before),
+        findsOneWidget,
+        reason: '没定时间的安排不在今天的日程里，不计入分母',
+      );
       await tester.pump(const Duration(seconds: 5));
     });
 
-    testWidgets('跨过午夜后自动重算：昨天的安排不再算今天',
-        (WidgetTester tester) async {
+    testWidgets('跨过午夜后自动重算：昨天的安排不再算今天', (WidgetTester tester) async {
       DateTime fake = DateTime(2026, 11, 15, 23, 50);
       AppClock.use(() => fake);
       await openApp(tester);
@@ -232,12 +243,10 @@ void main() {
 
       final String tomorrowLabel = expectedLabel(fake);
       expect(find.text(tomorrowLabel), findsOneWidget);
-      expect(tomorrowLabel, isNot(todayLabel),
-          reason: '跨天后「今天」换了一批安排，进度必须重算');
+      expect(tomorrowLabel, isNot(todayLabel), reason: '跨天后「今天」换了一批安排，进度必须重算');
     });
 
-    testWidgets('从后台切回前台立即重算，不等下一次轮询',
-        (WidgetTester tester) async {
+    testWidgets('从后台切回前台立即重算，不等下一次轮询', (WidgetTester tester) async {
       DateTime fake = DateTime(2026, 11, 15, 9, 30);
       AppClock.use(() => fake);
       await openApp(tester);
@@ -262,11 +271,18 @@ void main() {
       final String night = expectedLabel(fake);
       final String nightHint = expectedHint(fake);
       expect(find.text(night), findsOneWidget);
-      expect(find.text(nightHint), findsOneWidget,
-          reason: '到了晚上，逾期条数会变，提示语必须跟着刷新');
-      expect(nightHint, isNot(morningHint),
-          reason: '这条用例的前提是「晚上确实有安排过了时刻」；'
-              '若种子数据变了导致提示语不变，应换一条更晚的安排来测');
+      expect(
+        find.text(nightHint),
+        findsOneWidget,
+        reason: '到了晚上，逾期条数会变，提示语必须跟着刷新',
+      );
+      expect(
+        nightHint,
+        isNot(morningHint),
+        reason:
+            '这条用例的前提是「晚上确实有安排过了时刻」；'
+            '若种子数据变了导致提示语不变，应换一条更晚的安排来测',
+      );
     });
 
     testWidgets('进度卡只展示，不跳转、不偷偷改筛选', (WidgetTester tester) async {
@@ -281,9 +297,9 @@ void main() {
       expect(find.text('近期安排'), findsNothing);
       // 「全部」筛选仍是选中态：点进度不该等价于点「今日」。
       expect(
-        tester.widget<AppFilterChip>(
-          find.widgetWithText(AppFilterChip, '全部'),
-        ).selected,
+        tester
+            .widget<AppFilterChip>(find.widgetWithText(AppFilterChip, '全部'))
+            .selected,
         isTrue,
       );
     });

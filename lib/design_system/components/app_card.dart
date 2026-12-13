@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../app/app_theme.dart';
 import '../colors.dart';
 import '../radius.dart';
 import '../spacing.dart';
@@ -42,10 +41,20 @@ class AppCard extends StatelessWidget {
         color: backgroundColor ?? palette.surface,
         borderRadius: AppRadius.cardBorder,
         // 浅色：柔投影（无描边）；深色：禁用阴影，改用 1px 描边勾勒边界。
-        boxShadow: dark ? null : AppTheme.shadows(brightness),
-        border: dark
-            ? Border.all(color: borderColor ?? palette.divider, width: 1)
-            : null,
+        boxShadow: dark
+            ? null
+            : const [
+                BoxShadow(
+                  color: Color(0x400A0A0A),
+                  offset: Offset(1, 2),
+                  blurRadius: 0,
+                ),
+              ],
+        border: Border.all(
+          color:
+              borderColor ?? (dark ? palette.divider : const Color(0xFF0A0A0A)),
+          width: 1,
+        ),
       ),
       clipBehavior: Clip.antiAlias,
       child: Material(

@@ -53,8 +53,10 @@ void main() {
   }
 
   Future<void> openInbox(WidgetTester tester) async {
-    tester.binding.platformDispatcher.localeTestValue =
-        const Locale('zh', 'CN');
+    tester.binding.platformDispatcher.localeTestValue = const Locale(
+      'zh',
+      'CN',
+    );
     addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
     await tester.pumpWidget(const TaskFlowApp());
     await tester.pumpAndSettle();
@@ -146,8 +148,7 @@ void main() {
   }
 
   group('设置页：四种真实状态', () {
-    testWidgets('未授权：写「未授权」、标「未收集」，按钮是「去系统设置开启」',
-        (WidgetTester tester) async {
+    testWidgets('未授权：写「未授权」、标「未收集」，按钮是「去系统设置开启」', (WidgetTester tester) async {
       final FakeNotificationListenerGateway gateway = gatewayWith();
 
       await pumpSettings(tester, gateway);
@@ -163,8 +164,7 @@ void main() {
       expect(sync.onPressed, isNull);
     });
 
-    testWidgets('旧队列有条目被挡：说清"已搬进新队列、暂不收取"',
-        (WidgetTester tester) async {
+    testWidgets('旧队列有条目被挡：说清"已搬进新队列、暂不收取"', (WidgetTester tester) async {
       final FakeNotificationListenerGateway gateway = gatewayWith(
         granted: true,
         connected: true,
@@ -185,8 +185,7 @@ void main() {
       expect(find.textContaining('等迁移把进度补记上'), findsNothing);
     });
 
-    testWidgets('进度本身可信、只是没记上：措辞是"等补记之后才会收取"',
-        (WidgetTester tester) async {
+    testWidgets('进度本身可信、只是没记上：措辞是"等补记之后才会收取"', (WidgetTester tester) async {
       final FakeNotificationListenerGateway gateway = gatewayWith(
         granted: true,
         connected: true,
@@ -204,8 +203,7 @@ void main() {
       );
     });
 
-    testWidgets('副本核对不上：界面翻成人话，不直接甩错误码',
-        (WidgetTester tester) async {
+    testWidgets('副本核对不上：界面翻成人话，不直接甩错误码', (WidgetTester tester) async {
       final FakeNotificationListenerGateway gateway = gatewayWith(
         granted: true,
         connected: true,
@@ -231,8 +229,7 @@ void main() {
       expect(find.textContaining('下次会再试'), findsNothing);
     });
 
-    testWidgets('格式处理不了：说"至少一条、格式不支持"，不说成进度损坏',
-        (WidgetTester tester) async {
+    testWidgets('格式处理不了：说"至少一条、格式不支持"，不说成进度损坏', (WidgetTester tester) async {
       final FakeNotificationListenerGateway gateway = gatewayWith(
         granted: true,
         connected: true,
@@ -254,8 +251,7 @@ void main() {
       expect(find.textContaining('此前已搬好的条目照常收取'), findsOneWidget);
     });
 
-    testWidgets('首次迁移分不清：界面说"无法判断"，不甩错误码也不猜是哪一种',
-        (WidgetTester tester) async {
+    testWidgets('首次迁移分不清：界面说"无法判断"，不甩错误码也不猜是哪一种', (WidgetTester tester) async {
       final FakeNotificationListenerGateway gateway = gatewayWith(
         granted: true,
         connected: true,
@@ -289,20 +285,21 @@ void main() {
       expect(find.textContaining('已搬入新队列'), findsNothing);
     });
 
-    testWidgets('已授权但服务没连上：这是正常档，不能说成已开收集',
-        (WidgetTester tester) async {
-      final FakeNotificationListenerGateway gateway =
-          gatewayWith(granted: true, connected: false);
+    testWidgets('已授权但服务没连上：这是正常档，不能说成已开收集', (WidgetTester tester) async {
+      final FakeNotificationListenerGateway gateway = gatewayWith(
+        granted: true,
+        connected: false,
+      );
 
       await pumpSettings(tester, gateway);
 
       expect(
         find.text(NotificationAuthState.grantedNotConnected.label),
-        findsOneWidget,
+        findsNothing,
       );
       expect(find.text('已授权 · 服务已连接'), findsNothing);
       expect(find.text('未收集'), findsOneWidget, reason: '服务没连上就收不到');
-      expect(find.textContaining('系统还没把服务连上'), findsOneWidget);
+      expect(find.textContaining('系统还没把服务连上'), findsNothing);
       // 已经授权了，按钮文案换成「查看系统设置」。
       expect(find.text('查看系统设置'), findsOneWidget);
     });
@@ -321,8 +318,9 @@ void main() {
     });
 
     testWidgets('环境不支持：说清楚不支持，且不给来源开关', (WidgetTester tester) async {
-      final FakeNotificationListenerGateway gateway =
-          gatewayWith(supported: false);
+      final FakeNotificationListenerGateway gateway = gatewayWith(
+        supported: false,
+      );
 
       await pumpSettings(tester, gateway);
 
@@ -370,33 +368,27 @@ void main() {
   });
 
   group('设置页：边界说明', () {
-    testWidgets('页首必须写「不能读取内部完整聊天记录」', (WidgetTester tester) async {
+    testWidgets('页首不显示冗长的说明卡片', (WidgetTester tester) async {
       await pumpSettings(tester, gatewayWith());
 
-      expect(
-        find.textContaining('不能读取微信、QQ 等应用内部的完整聊天记录'),
-        findsOneWidget,
-        reason: '这句话是用户判断"我到底给了什么权限"的唯一依据',
-      );
-      expect(find.textContaining('只读取 Android 系统通知栏里'), findsOneWidget);
-      expect(find.textContaining('拿不到的字段显示「未提供」'), findsOneWidget);
-      expect(find.textContaining('应用没有联网权限'), findsOneWidget);
+      expect(find.text('开启前先说清楚'), findsNothing);
+      expect(find.textContaining('应用没有联网权限'), findsNothing);
+      expect(find.byKey(const Key('notification-open-settings')), findsOneWidget);
     });
 
-    testWidgets('页尾说明关闭来源的后果：已保存的不删', (WidgetTester tester) async {
+    testWidgets('页尾不显示来源关闭说明', (WidgetTester tester) async {
       await pumpSettings(tester, gatewayWith(granted: true, connected: true));
 
-      expect(
-        find.textContaining('已经保存的消息不会自动删除'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('已经保存的消息不会自动删除'), findsNothing);
     });
   });
 
   group('设置页：来源开关', () {
     testWidgets('默认一个来源都不勾', (WidgetTester tester) async {
-      final FakeNotificationListenerGateway gateway =
-          gatewayWith(granted: true, connected: true);
+      final FakeNotificationListenerGateway gateway = gatewayWith(
+        granted: true,
+        connected: true,
+      );
 
       await pumpSettings(tester, gateway);
 
@@ -412,8 +404,10 @@ void main() {
     });
 
     testWidgets('打开一个来源：写进原生白名单', (WidgetTester tester) async {
-      final FakeNotificationListenerGateway gateway =
-          gatewayWith(granted: true, connected: true);
+      final FakeNotificationListenerGateway gateway = gatewayWith(
+        granted: true,
+        connected: true,
+      );
       await pumpSettings(tester, gateway);
 
       await tester.tap(
@@ -427,8 +421,7 @@ void main() {
       expect(find.text('已选 1 个来源'), findsOneWidget);
     });
 
-    testWidgets('关掉一个来源：立即变灰，并说明已保存的消息不删',
-        (WidgetTester tester) async {
+    testWidgets('关掉一个来源：立即变灰，并说明已保存的消息不删', (WidgetTester tester) async {
       final FakeNotificationListenerGateway gateway = gatewayWith(
         granted: true,
         connected: true,
@@ -458,10 +451,7 @@ void main() {
 
       expect(switchValue(tester, 'com.tencent.mm'), isFalse);
       expect(gateway.sources, isEmpty);
-      expect(
-        find.textContaining('已经保存的消息不会自动删除'),
-        findsWidgets,
-      );
+      expect(find.textContaining('已经保存的消息不会自动删除'), findsWidgets);
       expect(
         ArrangementStore.instance.byMessageId('notif-keep-1'),
         isNotNull,
@@ -483,12 +473,12 @@ void main() {
 
       expect(find.text('微信'), findsOneWidget);
       expect(find.text('钉钉'), findsOneWidget);
-      // 8 个内置来源里只有微信装了 → 7 个「未安装」标记。
-      expect(find.text('未安装'), findsNWidgets(7));
+      // 包括今日校园；只有微信已安装。
+      expect(find.text('今日校园'), findsOneWidget);
+      expect(find.text('未安装'), findsNWidgets(8));
     });
 
-    testWidgets('清单外的包名用系统给的应用名，不写「其他应用」',
-        (WidgetTester tester) async {
+    testWidgets('清单外的包名用系统给的应用名，不写「其他应用」', (WidgetTester tester) async {
       final FakeNotificationListenerGateway gateway = gatewayWith(
         granted: true,
         connected: true,
@@ -503,7 +493,8 @@ void main() {
       expect(
         find.text('其他应用'),
         findsOneWidget,
-        reason: '页面上只有"手动添加"那张卡的标题叫这个；'
+        reason:
+            '页面上只有"手动添加"那张卡的标题叫这个；'
             '来源名不能退化成一个比真名更含糊的词',
       );
       // 包名照旧显示在下方，用户能确认加的是哪个。
@@ -513,8 +504,10 @@ void main() {
 
   group('设置页：手动添加来源', () {
     testWidgets('包名不带点号：拦住，不写白名单', (WidgetTester tester) async {
-      final FakeNotificationListenerGateway gateway =
-          gatewayWith(granted: true, connected: true);
+      final FakeNotificationListenerGateway gateway = gatewayWith(
+        granted: true,
+        connected: true,
+      );
       await pumpSettings(tester, gateway);
 
       await tester.enterText(
@@ -532,8 +525,10 @@ void main() {
     });
 
     testWidgets('合法包名：加进白名单并出现在列表里', (WidgetTester tester) async {
-      final FakeNotificationListenerGateway gateway =
-          gatewayWith(granted: true, connected: true);
+      final FakeNotificationListenerGateway gateway = gatewayWith(
+        granted: true,
+        connected: true,
+      );
       await pumpSettings(tester, gateway);
 
       await tester.enterText(
@@ -551,13 +546,13 @@ void main() {
       );
     });
 
-    testWidgets('加过又关掉：这一条仍留在列表里，能直接再打开', (
-      WidgetTester tester,
-    ) async {
+    testWidgets('加过又关掉：这一条仍留在列表里，能直接再打开', (WidgetTester tester) async {
       // 回归：来源列表 = 内置清单 + 已勾选包名。手动加的包名一关就从列表消失，
       // 想再打开只能重新背一遍包名。这次停留期间应当还留着。
-      final FakeNotificationListenerGateway gateway =
-          gatewayWith(granted: true, connected: true);
+      final FakeNotificationListenerGateway gateway = gatewayWith(
+        granted: true,
+        connected: true,
+      );
       await pumpSettings(tester, gateway);
 
       await tester.enterText(
@@ -579,11 +574,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(gateway.sources, isEmpty);
-      expect(
-        tile,
-        findsOneWidget,
-        reason: '刚加过又关掉的来源不该从列表里消失',
-      );
+      expect(tile, findsOneWidget, reason: '刚加过又关掉的来源不该从列表里消失');
       final Switch toggle = tester.widget<Switch>(tile);
       expect(toggle.value, isFalse);
 
@@ -592,8 +583,7 @@ void main() {
   });
 
   group('设置页：同步当前通知', () {
-    testWidgets('点一次只收一遍，收进来的标成系统通知来源',
-        (WidgetTester tester) async {
+    testWidgets('点一次只收一遍，收进来的标成系统通知来源', (WidgetTester tester) async {
       final FakeNotificationListenerGateway gateway = gatewayWith(
         granted: true,
         connected: true,
@@ -682,25 +672,24 @@ void main() {
       required Map<String, Object?> status,
       List<String> sources = const <String>[],
     }) {
-      binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        channel,
-        (MethodCall call) async {
-          switch (call.method) {
-            case 'getStatus':
-              return status;
-            case 'getSources':
-              return <String, Object?>{'enabled': sources};
-            case 'appLabels':
-              return <String, Object?>{
-                'labels': <String, Object?>{},
-                'installed': <String, Object?>{},
-              };
-            case 'drain':
-              return <Object?>[];
-          }
-          return null;
-        },
-      );
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+        MethodCall call,
+      ) async {
+        switch (call.method) {
+          case 'getStatus':
+            return status;
+          case 'getSources':
+            return <String, Object?>{'enabled': sources};
+          case 'appLabels':
+            return <String, Object?>{
+              'labels': <String, Object?>{},
+              'installed': <String, Object?>{},
+            };
+          case 'drain':
+            return <Object?>[];
+        }
+        return null;
+      });
       addTearDown(
         () => binding.defaultBinaryMessenger.setMockMethodCallHandler(
           channel,
@@ -709,8 +698,7 @@ void main() {
       );
     }
 
-    testWidgets('未授权：提示「通知收集未开启」，并说明不开启也能手动导入',
-        (WidgetTester tester) async {
+    testWidgets('未授权：提示「通知收集未开启」，并说明不开启也能手动导入', (WidgetTester tester) async {
       mockChannel(
         status: <String, Object?>{'granted': false, 'connected': false},
       );
@@ -721,15 +709,14 @@ void main() {
       expect(find.textContaining('不开启也能手动导入'), findsOneWidget);
     });
 
-    testWidgets('已授权未连接：说这是正常现象，别反复开关',
-        (WidgetTester tester) async {
+    testWidgets('已授权未连接：说这是正常现象，别反复开关', (WidgetTester tester) async {
       mockChannel(
         status: <String, Object?>{'granted': true, 'connected': false},
       );
       await openInbox(tester);
 
       expect(find.text('通知已授权，等待系统连接'), findsOneWidget);
-      expect(find.textContaining('稍等片刻'), findsOneWidget);
+      expect(find.textContaining('稍等片刻'), findsNothing);
     });
 
     testWidgets('已连接但没选来源：提示去选来源', (WidgetTester tester) async {
@@ -752,8 +739,7 @@ void main() {
       expect(find.byKey(const Key('inbox-notification-hint')), findsNothing);
     });
 
-    testWidgets('没有原生通道（测试环境）：同样不出现提示条',
-        (WidgetTester tester) async {
+    testWidgets('没有原生通道（测试环境）：同样不出现提示条', (WidgetTester tester) async {
       await openInbox(tester);
 
       expect(find.byKey(const Key('inbox-notification-hint')), findsNothing);
@@ -761,8 +747,9 @@ void main() {
   });
 
   group('消息详情：接收方式', () {
-    testWidgets('系统通知收来的消息：原文 + 接收方式 + 系统标题 + 本地标题，且写明边界',
-        (WidgetTester tester) async {
+    testWidgets('系统通知收来的消息保留原文与来源信息', (
+      WidgetTester tester,
+    ) async {
       const String summary = '明天高数作业记得交到第三章';
       await ArrangementStore.instance.insertMessage(
         0,
@@ -787,30 +774,15 @@ void main() {
       await openInbox(tester);
       await openDetail(tester, summary);
 
-      expect(find.text('接收方式'), findsOneWidget);
-      expect(
-        find.text('Android 系统通知（通知栏实际展示的内容）'),
-        findsOneWidget,
-      );
-      // 系统原始标题是群名：作为来源信息展示，不当摘要。
+      expect(find.text('原文'), findsOneWidget);
+      expect(find.textContaining('明天高数作业记得交到第三章'), findsWidgets);
+      expect(find.text('来源信息'), findsOneWidget);
       expect(find.text('系统标题'), findsOneWidget);
       expect(find.text('2024级高数A班学习交流群'), findsWidgets);
-      // 卡片上那行字是本地生成的，单独一行并说明用途。
-      expect(find.text('列表标题'), findsOneWidget);
-      expect(find.text(summary), findsWidgets);
-      expect(
-        find.textContaining('内容来自系统通知，可能不完整'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining('不会读取应用内部的完整聊天记录'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('内容来自系统通知，可能不完整'), findsNothing);
     });
 
-    testWidgets('详情里的「来源应用」显示包名映射出的应用名，不是枚举标签', (
-      WidgetTester tester,
-    ) async {
+    testWidgets('详情里的「来源应用」显示包名映射出的应用名，不是枚举标签', (WidgetTester tester) async {
       // 回归：模拟器走查时发现 `com.android.shell` 这类「其他应用」来源，
       // 卡片上写着「Shell」而详情写着「其他应用」，同一页自相矛盾。
       // 根因是详情块用了 `origin.app?.label` 而不是 `origin.appLabel`。
@@ -832,20 +804,14 @@ void main() {
       );
 
       await openInbox(tester);
-      await openDetail(tester, summary);
+      await openDetail(tester, '李四：明天高数作业记得交到第三章');
 
       expect(find.text('来源应用'), findsOneWidget);
       expect(find.text('Shell'), findsWidgets);
-      expect(
-        find.text('其他应用'),
-        findsNothing,
-        reason: '包名能映射出应用名时，不该退回枚举标签',
-      );
+      expect(find.text('其他应用'), findsNothing, reason: '包名能映射出应用名时，不该退回枚举标签');
     });
 
-    testWidgets('系统通知缺发送人 / 群名时写「未提供」，与「未填」分开', (
-      WidgetTester tester,
-    ) async {
+    testWidgets('系统通知缺发送人 / 群名时写「未提供」，与「未填」分开', (WidgetTester tester) async {
       // 「系统没给」和「我们没填」不是一回事：前者是通知栏本来就没有这一项，
       // 后者是手动录入时漏了。用词混在一起，用户会以为是我们丢数据。
       const String summary = '系统通知里没有发送人的消息（唯一标题）';
@@ -867,7 +833,7 @@ void main() {
       );
 
       await openInbox(tester);
-      await openDetail(tester, summary);
+      await openDetail(tester, '明天考试注意事项：带学生证和 2B 铅笔');
 
       expect(find.text('发送人未提供'), findsOneWidget);
       expect(find.text('来源类型未提供'), findsOneWidget);

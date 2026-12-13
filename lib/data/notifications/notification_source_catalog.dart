@@ -39,49 +39,60 @@ class NotificationSourceOption {
 /// 清单越长，用户越难找到自己要的那个，而且每一条都要在 Manifest 里声明。
 const List<NotificationSourceOption> kKnownNotificationSources =
     <NotificationSourceOption>[
-  NotificationSourceOption(
-    packageName: 'com.tencent.mm',
-    label: '微信',
-    source: MessageSource.wechat,
-  ),
-  NotificationSourceOption(
-    packageName: 'com.tencent.mobileqq',
-    label: 'QQ',
-    source: MessageSource.qq,
-  ),
-  NotificationSourceOption(
-    packageName: 'com.tencent.tim',
-    label: 'TIM',
-    source: MessageSource.qq,
-  ),
-  NotificationSourceOption(
-    packageName: 'com.tencent.wework',
-    label: '企业微信',
-    source: MessageSource.wecom,
-  ),
-  NotificationSourceOption(
-    packageName: 'com.alibaba.android.rimet',
-    label: '钉钉',
-    source: MessageSource.dingtalk,
-  ),
-  NotificationSourceOption(
-    packageName: 'com.ss.android.lark',
-    label: '飞书',
-    source: MessageSource.feishu,
-  ),
-  NotificationSourceOption(
-    packageName: 'com.chaoxing.mobile',
-    label: '学习通',
-    source: MessageSource.chaoxing,
-  ),
-  // 短信。系统短信应用的包名各厂商不同，这里只放 AOSP 那个；
-  // 用户可以在设置页手动添加自己机型上的包名。
-  NotificationSourceOption(
-    packageName: 'com.android.mms',
-    label: '短信',
-    source: MessageSource.sms,
-  ),
-];
+      NotificationSourceOption(
+        packageName: 'com.tencent.mm',
+        label: '微信',
+        source: MessageSource.wechat,
+      ),
+      NotificationSourceOption(
+        packageName: 'com.tencent.mobileqq',
+        label: 'QQ',
+        source: MessageSource.qq,
+      ),
+      NotificationSourceOption(
+        packageName: 'com.tencent.tim',
+        label: 'TIM',
+        source: MessageSource.qq,
+      ),
+      NotificationSourceOption(
+        packageName: 'com.tencent.wework',
+        label: '企业微信',
+        source: MessageSource.wecom,
+      ),
+      NotificationSourceOption(
+        packageName: 'com.alibaba.android.rimet',
+        label: '钉钉',
+        source: MessageSource.dingtalk,
+      ),
+      NotificationSourceOption(
+        packageName: 'com.ss.android.lark',
+        label: '飞书',
+        source: MessageSource.feishu,
+      ),
+      NotificationSourceOption(
+        packageName: 'com.chaoxing.mobile',
+        label: '学习通',
+        source: MessageSource.chaoxing,
+      ),
+      NotificationSourceOption(
+        packageName: 'com.wisedu.cpdaily',
+        label: '今日校园',
+        source: MessageSource.campus,
+      ),
+      // 短信。系统短信应用的包名各厂商不同，这里只放 AOSP 那个；
+      // 用户可以在设置页手动添加自己机型上的包名。
+      NotificationSourceOption(
+        packageName: 'com.android.mms',
+        label: '短信',
+        source: MessageSource.sms,
+      ),
+    ];
+
+/// 这些来源由用户要求保留全部系统通知，不按正文内容过滤。
+const Set<String> kAlwaysIncludeNotificationSources = <String>{
+  'com.chaoxing.mobile',
+  'com.wisedu.cpdaily',
+};
 
 /// 包名 → 来源枚举。认不出的归 [MessageSource.other]。
 ///

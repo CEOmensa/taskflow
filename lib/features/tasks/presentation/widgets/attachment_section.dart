@@ -228,7 +228,7 @@ class _AttachmentSectionState extends State<AttachmentSection> {
       children: <Widget>[
         SectionHeader(
           title: '图片附件',
-          subtitle: _subtitle(),
+          subtitle: _records.isEmpty ? null : '共 ${_records.length} 张',
           actionLabel: _canAdd && !_adding ? '添加' : null,
           onAction: _canAdd && !_adding ? _add : null,
         ),
@@ -236,17 +236,6 @@ class _AttachmentSectionState extends State<AttachmentSection> {
         AppCard(child: _body(context, palette)),
       ],
     );
-  }
-
-  String _subtitle() {
-    if (_loading) {
-      return '正在读取附件';
-    }
-    if (_records.isEmpty) {
-      return '可以为这条安排添加照片，图片加密保存在本机';
-    }
-    final int count = _records.length;
-    return '共 $count 张，已加密保存在本机；点缩略图看大图';
   }
 
   bool get _canAdd => _gateway != null && _loadError == null;
@@ -332,12 +321,6 @@ class _AttachmentSectionState extends State<AttachmentSection> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Text('还没有图片', style: AppTypography.body(context)),
-        const SizedBox(height: AppSpacing.s),
-        Text(
-          '可以给这条安排补充照片，比如板书、作业截图。添加后会被加密保存。',
-          style: AppTypography.caption(context)
-              .copyWith(color: palette.textSecondary),
-        ),
         const SizedBox(height: AppSpacing.m),
         _addButton(context),
       ],

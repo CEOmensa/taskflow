@@ -11,6 +11,7 @@ import '../../../shared/data/arrangement_store.dart';
 import '../../../shared/models/arrangement.dart';
 import '../../../shared/models/inbox_message.dart';
 import '../../ai_takeover/data/ai_takeover_store.dart';
+import '../../ai_takeover/domain/takeover_change_matcher.dart';
 import 'widgets/convert_to_arrangement_sheet.dart';
 import 'widgets/message_detail_sheet.dart';
 
@@ -82,10 +83,15 @@ class InboxMessageActions {
       return;
     }
     final AiDraft? draft = AiTakeoverStore.instance.ensureDraft(current);
+    final possibleChange = TakeoverChangeMatcher.uniqueMatch(
+      current.originalText,
+      ArrangementStore.instance.confirmedArrangements,
+    );
     final MessageDetailAction? action = await MessageDetailSheet.show(
       context,
       message: current,
       draft: draft,
+      possibleChange: possibleChange,
     );
     if (!context.mounted || action == null) {
       return;
@@ -101,22 +107,39 @@ class InboxMessageActions {
         await deleteWithConfirm(context, current);
       case MessageDetailAction.openArrangement:
         await openArrangement(context, current);
+      case MessageDetailAction.openPossibleChange:
+        if (possibleChange != null) {
+          final latestMatch = TakeoverChangeMatcher.uniqueMatch(
+            current.originalText,
+            ArrangementStore.instance.confirmedArrangements,
+          );
+          if (latestMatch?.id == possibleChange.id) {
+            await openArrangement(context, latestMatch!);
+          }
+        }
       case MessageDetailAction.discardDraft:
-        discardDraft(context, current);
+        await discardDraft(context, current);
     }
   }
 
   /// 不采用 AI 给的内容：**只删草稿**，消息仍是待处理。
   ///
   /// 特意不叫「取消转换」：这一步没有发生任何写入，只是把 AI 的判断丢掉。
-  /// 草稿本来就只在内存里，删掉之后清单、概览、日历都不会有任何变化。
-  static void discardDraft(BuildContext context, Arrangement item) {
+  /// 草稿删除后清单、概览、日历都不会有任何变化。
+  static Future<void> discardDraft(
+    BuildContext context,
+    Arrangement item,
+  ) async {
     final String? messageId = item.messageId;
     if (messageId == null) {
       return;
     }
-    AiTakeoverStore.instance.clearDraft(messageId);
-    AppFeedback.message(context, '已取消这份 AI 内容，消息仍在待处理');
+    try {
+      await AiTakeoverStore.instance.discardDraft(messageId);
+      if (context.mounted) AppFeedback.message(context, '已取消这份 AI 内容，消息仍在待处理');
+    } catch (_) {
+      if (context.mounted) AppFeedback.message(context, '保存失败，AI 内容仍保留，请重试');
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -149,8 +172,11 @@ class InboxMessageActions {
       AppFeedback.message(context, '这条记录不是消息，不能转为清单');
       return;
     }
-    final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
-    final AttachmentGateway? gateway = attachments ?? AttachmentService.maybeRuntime;
+    final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(
+      context,
+    );
+    final AttachmentGateway? gateway =
+        attachments ?? AttachmentService.maybeRuntime;
     final DiscardTempFile discard = discardTemp ?? deletePickedTempFile;
 
     // AI 接管开着时，面板用草稿里的类型 / 名称 / 时间 / 耗时预填——
@@ -164,8 +190,9 @@ class InboxMessageActions {
       attachable: attachments == null ? null : true,
       discardTemp: discardTemp,
       // 系统通知来的消息：缺的字段是「系统未提供」，与手动录入的「未知」区分。
-      originMissingSuffix:
-          current.captureChannel == CaptureChannel.notification ? '未提供' : '未知',
+      originMissingSuffix: current.captureChannel == CaptureChannel.notification
+          ? '未提供'
+          : '未知',
       submit: (ArrangementDraft values, {required bool retryOnlyImages}) async {
         final Arrangement? fresh = latest(current);
         if (fresh == null) {
@@ -204,9 +231,7 @@ class InboxMessageActions {
               note: values.note,
             );
             if (saved == null) {
-              throw const ConvertSubmitFailure(
-                '创建失败：这条消息的状态已经变了，请刷新后再试',
-              );
+              throw const ConvertSubmitFailure('创建失败：这条消息的状态已经变了，请刷新后再试');
             }
             created = saved;
           } on LocalWriteException {
@@ -244,10 +269,7 @@ class InboxMessageActions {
   }
 
   /// 消息域的提示条出口：页面 pop 后 messenger 仍然可用。
-  static void _feedback(
-    ScaffoldMessengerState? messenger,
-    String message,
-  ) {
+  static void _feedback(ScaffoldMessengerState? messenger, String message) {
     final ScaffoldMessengerState? m = messenger;
     if (m == null || !m.mounted) {
       return;
@@ -293,7 +315,8 @@ class InboxMessageActions {
 
   /// 删除前的二次确认。文案要说清去路：进回收站、留 7 天、能恢复。
   static Future<bool> confirmDelete(BuildContext context) async {
-    final bool confirmed = await ConfirmDialog.show(
+    final bool confirmed =
+        await ConfirmDialog.show(
           context,
           title: '删除这条消息？',
           message: '删除后将移入回收站，保留 7 天，期间可以恢复到清单。',
@@ -332,7 +355,9 @@ class InboxMessageActions {
       AppFeedback.message(context, '删除失败，消息未改变');
       return;
     }
-    final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
+    final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(
+      context,
+    );
     if (messenger == null) {
       return;
     }

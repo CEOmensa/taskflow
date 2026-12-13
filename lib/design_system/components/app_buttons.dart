@@ -31,24 +31,23 @@ class PrimaryButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return SizedBox(
       width: expand ? double.infinity : null,
       height: height,
       child: FilledButton(
         onPressed: onPressed,
         style: FilledButton.styleFrom(
-          backgroundColor:
-              dangerous ? palette.dangerFill : palette.brandFill,
-          foregroundColor: palette.onBrand,
+          backgroundColor: dangerous
+              ? palette.dangerFill
+              : (dark ? Colors.white : const Color(0xFF0A0A0A)),
+          foregroundColor: dangerous || !dark ? Colors.white : Colors.black,
           disabledBackgroundColor: palette.surfaceAlt,
           disabledForegroundColor: palette.textHint,
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.l),
           shape: RoundedRectangleBorder(borderRadius: AppRadius.buttonBorder),
-          textStyle: AppTypography.bodyStrong(context).copyWith(
-            color: palette.onBrand,
-            fontSize: 16,
-          ),
+          textStyle: AppTypography.bodyStrong(context).copyWith(fontSize: 16),
         ),
         child: Row(
           mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
@@ -88,6 +87,7 @@ class SecondaryButton extends StatelessWidget {
     this.expand = true,
     this.height = AppSpacing.buttonHeight,
     this.dangerous = false,
+    this.foregroundColor,
   });
 
   final String label;
@@ -96,23 +96,34 @@ class SecondaryButton extends StatelessWidget {
   final bool expand;
   final double height;
   final bool dangerous;
+  final Color? foregroundColor;
 
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return SizedBox(
       width: expand ? double.infinity : null,
       height: height,
       child: FilledButton(
         onPressed: onPressed,
         style: FilledButton.styleFrom(
-          backgroundColor:
-              dangerous ? palette.dangerSoft : palette.brandSoft,
-          foregroundColor:
-              dangerous ? palette.onDangerSoft : palette.brandInk,
+          backgroundColor: dangerous
+              ? palette.dangerSoft
+              : (dark ? const Color(0xFF191919) : Colors.white),
+          foregroundColor: dangerous
+              ? palette.onDangerSoft
+              : (foregroundColor ??
+                    (dark ? Colors.white : const Color(0xFF0A0A0A))),
           disabledBackgroundColor: palette.surfaceAlt,
           disabledForegroundColor: palette.textHint,
           elevation: 0,
+          side: BorderSide(
+            color: dangerous
+                ? palette.onDangerSoft
+                : (dark ? Colors.white70 : const Color(0xFF0A0A0A)),
+            width: 1.5,
+          ),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.l),
           shape: RoundedRectangleBorder(borderRadius: AppRadius.buttonBorder),
           textStyle: AppTypography.bodyStrong(context).copyWith(fontSize: 16),

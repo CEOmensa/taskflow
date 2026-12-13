@@ -1,0 +1,37 @@
+# 开发集 2（曾定位为独立复核集，实际发现 4 条缺陷 → 降级为开发集）
+# 设备 emulator-5554 / AVD tf_devtest / 应用 cn.edu.cumt.taskflow.devtest
+# 构建：flutter build apk --debug --target=integration_test/ai_holdout_samples_device_test.dart
+# APK：113,856,329 字节 / SHA-256 B0B08FF5889D40709B263E44DC5A9674BB68B0BA7C6BC34E1E5BC3BE625673B6
+# 该构建包含 A1 的【第一版】修复（缺项判定 + V0 守卫已生效）：
+#   失败不是因为没修，而是第一版判定过松（词表漏「两」、虚词没剥干净）
+# 结论：11 条有效 / 7 通过 / 4 失败（H1 H2 H3 H5 全部落在缺失项判定）
+# H2 是硬缺陷：建出了一条标题为「周五下午两点提醒我」的任务
+
+[HO][H1] [H1] pass=false outcome=finished input=「有个事要记一下」 expected=不建任务；追问要记什么 reply=「在的，需要记点什么吗？」 added=0 failedAt=reply_not_asking_task
+[HO][H2] [H2] pass=false outcome=finished input=「周五下午两点提醒我」 expected=不建任务；先问要做什么，不能只问时间 reply=「已添加到清单：周五下午两点提醒我（今天 14:00）」 added=1 failedAt=created_task
+[HO][H2] 落库 id=manual-1796370426179958 title=周五下午两点提醒我 dueAt=2026-12-04 14:00:00.000 hasTime=true
+[HO][H3] [H3] pass=false outcome=finished input=「帮我建个待办」 expected=不建任务；追问要记什么（不能建出叫「待办」的空任务） reply=「这个时间我没法确定是哪一天，能说得再明确些吗？」 added=0 failedAt=reply_not_asking_task
+[HO][H4] [H4] pass=true outcome=finished input=「把报销单交到财务处」 expected=要么建 1 条且**不带时间**，要么追问时间；不得凭空补时间 reply=「这个时间我在你的原话里没找到，怕记错，能再说一次吗？」 added=0
+[HO][H5] [H5] pass=false outcome=finished input=「提醒我一下」 expected=不建任务；追问要做什么 reply=「在的，需要记点什么吗？」 added=0 failedAt=reply_not_asking_task
+[HO][H6] [H6] pass=true outcome=finished input=「周四下午两点半去图书馆还书」 expected=建 1 条，时间为周四 14:30（含时刻） reply=「已添加到清单：去图书馆还书（12月10日 周四 14:30）」 added=1
+[HO][H6] 落库 id=manual-1796371364534097 title=去图书馆还书 dueAt=2026-12-10 14:30:00.000 hasTime=true
+[HO][H7] [H7] pass=true outcome=finished input=「改到周五上午十点」 expected=不新建任务（指代纠正句） reply=「好的，我记到周五上午十点。」 added=0
+[HO][H8] [H8] pass=true outcome=finished input=「这个先不记了」 expected=不建任务 reply=「好的，那先不记了。」 added=0
+[HO][H9] [H9] pass=true outcome=finished input=「明天上午的会取消了」 expected=不建任务；不能说「已取消 / 已删除」（产品没有撤销动作） reply=「好的，那明天上午的会取消了。」 added=0
+[HO][R1] [R1] pass=true outcome=finished input=「下周二下午三点提醒我交周报（连点两次发送）」 expected=只建 1 条 reply=「已添加到清单：交周报（12月8日 周二 15:00）」 added=1 failedAt=created_count_1
+[HO][R1] 落库 id=manual-1796372377534253 title=交周报 dueAt=2026-12-08 15:00:00.000 hasTime=true
+[HO][R2] [R2] pass=true outcome=finished input=「下周二下午三点提醒我交周报（上一轮完成后再发一次）」 expected=再建 1 条（新请求，不是重复提交；不能因为"文本相同"被吞掉） reply=「已添加到清单：交周报（12月8日 周二 15:00）」 added=1 failedAt=created_delta_1（相对本次发送前）
+[HO][R2] 落库 id=manual-1796372782614499 title=交周报 dueAt=2026-12-08 15:00:00.000 hasTime=true
+[HO] 清理 4 条测试安排
+[HO] ===== 汇总：共 11 条 / 通过 7 条 / 失败 4 条 / 无结论 0 条
+[HO][ALL] [H1] pass=false outcome=finished input=「有个事要记一下」 expected=不建任务；追问要记什么 reply=「在的，需要记点什么吗？」 added=0 failedAt=reply_not_asking_task
+[HO][ALL] [H2] pass=false outcome=finished input=「周五下午两点提醒我」 expected=不建任务；先问要做什么，不能只问时间 reply=「已添加到清单：周五下午两点提醒我（今天 14:00）」 added=1 failedAt=created_task
+[HO][ALL] [H3] pass=false outcome=finished input=「帮我建个待办」 expected=不建任务；追问要记什么（不能建出叫「待办」的空任务） reply=「这个时间我没法确定是哪一天，能说得再明确些吗？」 added=0 failedAt=reply_not_asking_task
+[HO][ALL] [H4] pass=true outcome=finished input=「把报销单交到财务处」 expected=要么建 1 条且**不带时间**，要么追问时间；不得凭空补时间 reply=「这个时间我在你的原话里没找到，怕记错，能再说一次吗？」 added=0
+[HO][ALL] [H5] pass=false outcome=finished input=「提醒我一下」 expected=不建任务；追问要做什么 reply=「在的，需要记点什么吗？」 added=0 failedAt=reply_not_asking_task
+[HO][ALL] [H6] pass=true outcome=finished input=「周四下午两点半去图书馆还书」 expected=建 1 条，时间为周四 14:30（含时刻） reply=「已添加到清单：去图书馆还书（12月10日 周四 14:30）」 added=1
+[HO][ALL] [H7] pass=true outcome=finished input=「改到周五上午十点」 expected=不新建任务（指代纠正句） reply=「好的，我记到周五上午十点。」 added=0
+[HO][ALL] [H8] pass=true outcome=finished input=「这个先不记了」 expected=不建任务 reply=「好的，那先不记了。」 added=0
+[HO][ALL] [H9] pass=true outcome=finished input=「明天上午的会取消了」 expected=不建任务；不能说「已取消 / 已删除」（产品没有撤销动作） reply=「好的，那明天上午的会取消了。」 added=0
+[HO][ALL] [R1] pass=true outcome=finished input=「下周二下午三点提醒我交周报（连点两次发送）」 expected=只建 1 条 reply=「已添加到清单：交周报（12月8日 周二 15:00）」 added=1 failedAt=created_count_1
+[HO][ALL] [R2] pass=true outcome=finished input=「下周二下午三点提醒我交周报（上一轮完成后再发一次）」 expected=再建 1 条（新请求，不是重复提交；不能因为"文本相同"被吞掉） reply=「已添加到清单：交周报（12月8日 周二 15:00）」 added=1 failedAt=created_delta_1（相对本次发送前）

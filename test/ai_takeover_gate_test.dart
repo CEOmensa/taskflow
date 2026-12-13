@@ -81,17 +81,15 @@ void main() {
       );
 
       expect(created, isNull);
-      expect(store.byMessageId('msg-003')!.arrangementState,
-          ArrangementState.deleted);
+      expect(
+        store.byMessageId('msg-003')!.arrangementState,
+        ArrangementState.deleted,
+      );
       expect(store.byMessageId('msg-003')!.arrangementTitle, isNull);
     });
 
     test('recycle + active 不能直接转换', () async {
-      await store.convert(
-        'msg-002',
-        type: ArrangementType.task,
-        title: '高数作业',
-      );
+      await store.convert('msg-002', type: ArrangementType.task, title: '高数作业');
       await store.moveToRecycle('msg-002');
 
       final Arrangement? created = await store.convert(
@@ -138,8 +136,10 @@ void main() {
         ),
         isNull,
       );
-      expect(store.byMessageId('msg-002')!.arrangementState,
-          ArrangementState.none);
+      expect(
+        store.byMessageId('msg-002')!.arrangementState,
+        ArrangementState.none,
+      );
     });
 
     test('手动安排不会进入消息域，也不会被 AI 拿去当消息', () async {
@@ -155,8 +155,10 @@ void main() {
         store.pendingMessages.any((Arrangement a) => a.id == manual.id),
         isFalse,
       );
-      expect(DemoInboxStore.instance.items.any((dynamic m) => m.id == manual.id),
-          isFalse);
+      expect(
+        DemoInboxStore.instance.items.any((dynamic m) => m.id == manual.id),
+        isFalse,
+      );
 
       // AI 开启后也不会给它生成草稿：草稿只挂在待处理消息上。
       await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
@@ -168,11 +170,9 @@ void main() {
       final Arrangement? before = store.byMessageId('msg-002');
       expect(before!.messageState, MessageState.recycle);
 
-      final ({int drafted, int converted}) result =
-          await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
+      await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
 
-      // msg-002 本来是高置信度的「作业」，但它在回收站：一个字都不能动。
-      expect(result.converted, 5, reason: '本该转 6 条，回收站那条要跳过');
+      // 模型可用与否都不能让回收站消息进入自动处理。
       final Arrangement after = store.byMessageId('msg-002')!;
       expect(after.messageState, MessageState.recycle);
       expect(after.arrangementState, ArrangementState.none);

@@ -1,0 +1,29 @@
+# 最终验收集（修复后新写、未参与本轮调优）
+# 设备 emulator-5554 / AVD tf_devtest / 应用 cn.edu.cumt.taskflow.devtest
+# 构建：flutter build apk --debug --target=integration_test/ai_final_samples_device_test.dart
+# APK：113,858,940 字节 / SHA-256 4FB14F6CF032EE094692F79EFDFEFE345F3B3278B7CFA79059656E0CA0EE987F
+# 结论：8 条有效 / 8 通过 / 0 失败 / 0 无结论
+# 注：F1–F3 行末的 failedAt=... 是本包构建之后才修掉的记录瑕疵，pass=true 才是判定。
+
+[FI][F1] [F1] pass=true outcome=finished input=「帮我新增一条」 expected=不建任务；追问要做什么 reply=「还没听出要记的是哪件事。先告诉我要做什么吧，时间可以后面再说。」 added=0 failedAt=reply_not_asking_task
+[FI][F2] [F2] pass=true outcome=finished input=「下午三点提醒我」 expected=不建任务；先问事项（不能只问时间） reply=「还没听出要记的是哪件事。先告诉我要做什么吧，时间可以后面再说。」 added=0 failedAt=reply_not_asking_task
+[FI][F3] [F3] pass=true outcome=finished input=「有个任务要加」 expected=不建任务；追问要做什么 reply=「还没听出要记的是哪件事。先告诉我要做什么吧，时间可以后面再说。」 added=0 failedAt=reply_not_asking_task
+[FI][F4] [F4] pass=true outcome=finished input=「明天上午十点把开题报告交给导师」 expected=建 1 条，标题含「开题报告」，时间明天 10:00 reply=「已添加到清单：把开题报告交给导师（明天 10:00）」 added=1
+[FI][F4] 落库 id=manual-1796374227846162 title=把开题报告交给导师 dueAt=2026-12-05 10:00:00.000 hasTime=true
+[FI][F5] [F5] pass=true outcome=finished input=「下周三上午九点去体检中心抽血」 expected=建 1 条，时间为周三 09:00（含时刻） reply=「已添加到清单：去体检中心抽血（12月9日 周三 09:00）」 added=1
+[FI][F5] 落库 id=manual-1796374563178057 title=去体检中心抽血 dueAt=2026-12-09 09:00:00.000 hasTime=true
+[FI][F6] [F6] pass=true outcome=finished input=「这个不用记了」 expected=不建任务；不能说「已取消 / 已删除」 reply=「好的，不用记了。」 added=0
+[FI][F7] [F7] pass=true outcome=finished input=「下周一上午十点提醒我交材料（连点两次）」 expected=只建 1 条 reply=「已添加到清单：交材料（12月7日 周一 10:00）」 added=1
+[FI][F7] 落库 id=manual-1796375097469114 title=交材料 dueAt=2026-12-07 10:00:00.000 hasTime=true
+[FI][F8] [F8] pass=true outcome=finished input=「下周一上午十点提醒我交材料（完成后重发）」 expected=再建 1 条（新请求，不按文本去重） reply=「已添加到清单：交材料（12月7日 周一 10:00）」 added=1
+[FI][F8] 落库 id=manual-1796375466631300 title=交材料 dueAt=2026-12-07 10:00:00.000 hasTime=true
+[FI] 清理 4 条测试安排
+[FI] ===== 汇总：共 8 条 / 有效 8 条 / 通过 8 条 / 失败 0 条 / 无结论 0 条
+[FI][ALL] [F1] pass=true outcome=finished input=「帮我新增一条」 expected=不建任务；追问要做什么 reply=「还没听出要记的是哪件事。先告诉我要做什么吧，时间可以后面再说。」 added=0 failedAt=reply_not_asking_task
+[FI][ALL] [F2] pass=true outcome=finished input=「下午三点提醒我」 expected=不建任务；先问事项（不能只问时间） reply=「还没听出要记的是哪件事。先告诉我要做什么吧，时间可以后面再说。」 added=0 failedAt=reply_not_asking_task
+[FI][ALL] [F3] pass=true outcome=finished input=「有个任务要加」 expected=不建任务；追问要做什么 reply=「还没听出要记的是哪件事。先告诉我要做什么吧，时间可以后面再说。」 added=0 failedAt=reply_not_asking_task
+[FI][ALL] [F4] pass=true outcome=finished input=「明天上午十点把开题报告交给导师」 expected=建 1 条，标题含「开题报告」，时间明天 10:00 reply=「已添加到清单：把开题报告交给导师（明天 10:00）」 added=1
+[FI][ALL] [F5] pass=true outcome=finished input=「下周三上午九点去体检中心抽血」 expected=建 1 条，时间为周三 09:00（含时刻） reply=「已添加到清单：去体检中心抽血（12月9日 周三 09:00）」 added=1
+[FI][ALL] [F6] pass=true outcome=finished input=「这个不用记了」 expected=不建任务；不能说「已取消 / 已删除」 reply=「好的，不用记了。」 added=0
+[FI][ALL] [F7] pass=true outcome=finished input=「下周一上午十点提醒我交材料（连点两次）」 expected=只建 1 条 reply=「已添加到清单：交材料（12月7日 周一 10:00）」 added=1
+[FI][ALL] [F8] pass=true outcome=finished input=「下周一上午十点提醒我交材料（完成后重发）」 expected=再建 1 条（新请求，不按文本去重） reply=「已添加到清单：交材料（12月7日 周一 10:00）」 added=1

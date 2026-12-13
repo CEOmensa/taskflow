@@ -5,30 +5,69 @@ import '../../../../design_system/components/app_card.dart';
 import '../../../../design_system/components/status_tag.dart';
 import '../../../../design_system/spacing.dart';
 import '../../../../design_system/typography.dart';
+import '../../../ai_cloud/data/cloud_model_store.dart';
+import '../../../ai_local/data/local_model_controller.dart';
+import '../../../ai_local/data/local_model_runtime.dart';
+import '../../../ai_local/domain/local_model_status.dart';
 
-/// 「我的」页面第一块：**AI 模型状态面板**（策划案 2.4 / 一）。
+/// 「我的」页面第一块：**AI 模型状态面板**。
 ///
 /// ## 文案原则（重要）
 ///
-/// 项目一没有接入任何本地模型，也没有后台推理进程。所以这里：
-/// - 状态固定是「未接入」，不显示「待机中 / 加载中」这类看起来正在跑的状态；
-/// - 不显示任何伪造的参数量、显存占用、推理耗时；
-/// - 「推理方式」写「预设规则（演示）」，因为 AI 助手里那些回复确实是
-///   [AiMockData] 按关键词返回的，不是模型生成的。
-///
-/// 换成真实模型（项目六）时，这个面板只需要改这三个字段的值。
-class AiModelStatusCard extends StatelessWidget {
-  const AiModelStatusCard({super.key, this.onTap});
+/// 这块面板的每一个字都必须来自 [LocalModelController] 的真实状态：
+/// - 「文件检查通过」不等于「可用」，两句话不能混用；
+/// - 引擎没加载时，回复来源写「预设规则 · 演示」，因为那时 AI 助手确实
+///   在用本地规则回答；
+/// - 不显示伪造的参数量、显存占用、推理耗时。
+class AiModelStatusCard extends StatefulWidget {
+  const AiModelStatusCard({super.key, this.onTap, this.controller});
 
   final VoidCallback? onTap;
+
+  /// 测试注入用。
+  final LocalModelController? controller;
+
+  @override
+  State<AiModelStatusCard> createState() => _AiModelStatusCardState();
+}
+
+class _AiModelStatusCardState extends State<AiModelStatusCard> {
+  late final LocalModelController _controller =
+      widget.controller ?? LocalModelRuntime.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onChanged);
+    CloudModelStore.instance.addListener(_onChanged);
+    // 卡片在「我的」首页，用户可能直接从通知栏进来就看到它，
+    // 所以这里也要推一次冷启动检查（幂等，真的只跑一次）。
+    _controller.initializeOnce();
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onChanged);
+    CloudModelStore.instance.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
-    final bool dark = Theme.of(context).brightness == Brightness.dark;
+    final LocalModelStatus status = _controller.status;
+    final bool cloud =
+        CloudModelStore.instance.assistantConfig?.assistantEnabled == true;
+    final bool missing = !CloudModelStore.instance.assistantUsesLocal && !cloud;
 
     return AppCard(
-      onTap: onTap,
+      onTap: widget.onTap,
       padding: const EdgeInsets.all(AppSpacing.l),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -50,45 +89,104 @@ class AiModelStatusCard extends StatelessWidget {
               ),
               const SizedBox(width: AppSpacing.m),
               Expanded(
-                child: Text('AI 模型', style: AppTypography.cardTitle(context)),
+                child: Text('AI 模型管理', style: AppTypography.cardTitle(context)),
               ),
-              const StatusTag(
-                label: '未接入',
-                tone: StatusTone.neutral,
+              StatusTag(
+                label: missing
+                    ? '模型不可用'
+                    : cloud
+                    ? '云端已启用'
+                    : _tagLabel(status),
+                tone: missing
+                    ? StatusTone.warning
+                    : cloud
+                    ? StatusTone.success
+                    : _tagTone(status),
                 compact: true,
               ),
+              const SizedBox(width: AppSpacing.xs),
+              const Icon(Icons.chevron_right_rounded),
             ],
           ),
           const SizedBox(height: AppSpacing.m),
-          _row(context, '模型状态', '未加载本地模型', palette.textSecondary),
-          const SizedBox(height: 6),
-          _row(context, '回复来源', '预设规则 · 演示', palette.textSecondary),
-          const SizedBox(height: 6),
-          _row(context, '数据位置', '仅本机（加密数据库）', palette.textSecondary),
-          const SizedBox(height: AppSpacing.m),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.m,
-              vertical: AppSpacing.s,
-            ),
-            decoration: BoxDecoration(
-              // 深色主题下不用 brandSoft（会和卡片底色糊在一起），用中性底。
-              color: dark ? palette.surfaceAlt : palette.surfaceMuted,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Text(
-              '演示模式：本地模型导入与真实推理将在后续版本开放。'
-              '当前 AI 助手的回复由本地规则生成，不联网、不上传数据。',
-              style: AppTypography.caption(context).copyWith(
-                color: palette.textSecondary,
-                height: 1.45,
-              ),
-            ),
+          _row(
+            context,
+            '助手模型',
+            missing
+                ? '请重新选择模型'
+                : cloud
+                ? '${CloudModelStore.instance.assistantConfig!.provider} · ${CloudModelStore.instance.assistantConfig!.model}'
+                : _stateText(status),
+            palette.textSecondary,
           ),
+          if (cloud) ...<Widget>[
+            const SizedBox(height: AppSpacing.s),
+            Text(
+              '对话内容将发送至所选云端服务。',
+              style: AppTypography.caption(context)
+                  .copyWith(color: palette.textSecondary),
+            ),
+          ],
         ],
       ),
     );
+  }
+
+  /// 面板上的一句话状态。**刻意比 [LocalModelStatus.label] 短**：
+  /// 卡片只有一行，长句会被截断，截断后会丢掉"尚未加载"这半句。
+  static String _stateText(LocalModelStatus status) {
+    switch (status.stage) {
+      case LocalModelStage.absent:
+        return '未加载本地模型';
+      case LocalModelStage.importing:
+        return '正在导入模型文件…';
+      case LocalModelStage.fileOk:
+        return '文件已检查（尚未加载）';
+      case LocalModelStage.loading:
+        return '正在加载到内存…';
+      case LocalModelStage.engineReady:
+        return '已加载（尚未验证推理）';
+      case LocalModelStage.verified:
+        return '可用（已跑通一次推理）';
+      case LocalModelStage.failed:
+        return status.failure ?? '加载或推理失败';
+    }
+  }
+
+  static String _tagLabel(LocalModelStatus status) {
+    switch (status.stage) {
+      case LocalModelStage.absent:
+        return '未导入';
+      case LocalModelStage.importing:
+        return '导入中';
+      case LocalModelStage.fileOk:
+        return '已检查';
+      case LocalModelStage.loading:
+        return '加载中';
+      case LocalModelStage.engineReady:
+        return '已加载';
+      case LocalModelStage.verified:
+        return '可用';
+      case LocalModelStage.failed:
+        return '失败';
+    }
+  }
+
+  static StatusTone _tagTone(LocalModelStatus status) {
+    switch (status.stage) {
+      case LocalModelStage.verified:
+        return StatusTone.success;
+      case LocalModelStage.importing:
+      case LocalModelStage.loading:
+        return StatusTone.info;
+      case LocalModelStage.fileOk:
+      case LocalModelStage.engineReady:
+        return StatusTone.warning;
+      case LocalModelStage.failed:
+        return StatusTone.danger;
+      case LocalModelStage.absent:
+        return StatusTone.neutral;
+    }
   }
 
   Widget _row(
@@ -107,10 +205,10 @@ class AiModelStatusCard extends StatelessWidget {
         Expanded(
           child: Text(
             value,
-            style: AppTypography.caption(context).copyWith(
-              color: valueColor,
-              fontWeight: FontWeight.w500,
-            ),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: AppTypography.caption(context)
+                .copyWith(color: valueColor, fontWeight: FontWeight.w500),
           ),
         ),
       ],

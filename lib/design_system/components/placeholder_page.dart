@@ -4,7 +4,6 @@ import '../../app/app_config.dart';
 import '../colors.dart';
 import '../spacing.dart';
 import '../typography.dart';
-import 'app_card.dart';
 import 'state_views.dart';
 
 /// 后续功能的统一占位页面。
@@ -47,28 +46,6 @@ class PlaceholderPage extends StatelessWidget {
                     title: title,
                     message: description,
                   ),
-                ),
-              ),
-              AppCard(
-                backgroundColor: palette.brandSoft,
-                borderColor: Colors.transparent,
-                child: Row(
-                  children: <Widget>[
-                    Icon(
-                      Icons.info_outline_rounded,
-                      size: AppSpacing.icon,
-                      color: palette.brand,
-                    ),
-                    const SizedBox(width: AppSpacing.m),
-                    Expanded(
-                      child: Text(
-                        'TaskFlow Offline 1.0 · 本地加密数据库已就绪，'
-                        '其余能力按项目逐步接入。',
-                        style: AppTypography.caption(context)
-                            .copyWith(color: palette.brandInk),
-                      ),
-                    ),
-                  ],
                 ),
               ),
             ],

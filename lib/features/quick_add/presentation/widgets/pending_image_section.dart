@@ -171,13 +171,10 @@ class PendingImageSectionState extends State<PendingImageSection> {
               _addTile(context, palette),
             ],
           ),
-        const SizedBox(height: AppSpacing.xs),
-        Text(
-          _images.isEmpty
-              ? '可以附上板书、作业截图。图片加密保存在本机，单张不超过 20 MB。'
-              : '已选 ${_images.length} 张，保存后才加密入库；点右上角 × 可以移除。',
-          style: AppTypography.caption(context),
-        ),
+        if (_images.isNotEmpty) ...<Widget>[
+          const SizedBox(height: AppSpacing.xs),
+          Text('已选 ${_images.length} 张', style: AppTypography.caption(context)),
+        ],
       ],
     );
   }
@@ -202,10 +199,10 @@ class PendingImageSectionState extends State<PendingImageSection> {
                   errorBuilder:
                       (BuildContext context, Object error, StackTrace? stack) =>
                           Icon(
-                    Icons.image_outlined,
-                    color: palette.textSecondary,
-                    size: 22,
-                  ),
+                            Icons.image_outlined,
+                            color: palette.textSecondary,
+                            size: 22,
+                          ),
                 ),
               ),
             ),

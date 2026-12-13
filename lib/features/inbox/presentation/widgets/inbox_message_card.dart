@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/utils/date_utils.dart';
+import '../../../../data/notifications/notification_content_policy.dart';
 import '../../../../design_system/colors.dart';
 import '../../../../design_system/components/app_card.dart';
 import '../../../../design_system/components/message_origin_view.dart';
@@ -167,8 +168,7 @@ class InboxMessageCard extends StatelessWidget {
                         borderRadius: BorderRadius.circular(AppSpacing.s),
                       ),
                       child: Icon(
-                        sourceIconOf(
-                            message.origin ?? MessageOrigin.unknown),
+                        sourceIconOf(message.origin ?? MessageOrigin.unknown),
                         size: 17,
                         color: palette.brand,
                       ),
@@ -189,8 +189,8 @@ class InboxMessageCard extends StatelessWidget {
                             children: <Widget>[
                               Flexible(
                                 child: MessageOriginLine(
-                                  origin: message.origin ??
-                                      MessageOrigin.unknown,
+                                  origin:
+                                      message.origin ?? MessageOrigin.unknown,
                                   maxLines: 1,
                                   baseStyle: AppTypography.overline(context)
                                       .copyWith(letterSpacing: 0),
@@ -209,7 +209,41 @@ class InboxMessageCard extends StatelessWidget {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            message.displayTitle,
+                            message.captureChannel ==
+                                        CaptureChannel.notification &&
+                                    message.originalText.trim().isNotEmpty &&
+                                    (NotificationContentPolicy.contentWithoutSource(
+                                              message.originalText,
+                                              groupName:
+                                                  message.origin?.groupName,
+                                              sender: message.origin?.sender,
+                                              notificationTitle:
+                                                  message.notificationTitle,
+                                            ) !=
+                                            message.originalText.trim() ||
+                                        message.messageSummary.trim().isEmpty ||
+                                        message.messageSummary.trim() ==
+                                            message.notificationTitle.trim() ||
+                                        message.messageSummary.trim() ==
+                                            message.origin?.groupName?.trim() ||
+                                        message.messageSummary.trim() ==
+                                            message.origin?.sender?.trim() ||
+                                        RegExp(
+                                          r'^(?:通知|提醒|任务通知|作业通知|考试通知|考试安排|考试信息|任务安排)$',
+                                        ).hasMatch(
+                                          message.messageSummary.trim(),
+                                        ) ||
+                                        !message.originalText.contains(
+                                          message.messageSummary.trim(),
+                                        ))
+                                ? NotificationContentPolicy.summary(
+                                    message.originalText,
+                                    groupName: message.origin?.groupName,
+                                    sender: message.origin?.sender,
+                                    notificationTitle:
+                                        message.notificationTitle,
+                                  )
+                                : message.displayTitle,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: AppTypography.body(context),
@@ -225,9 +259,7 @@ class InboxMessageCard extends StatelessWidget {
                   const SizedBox(height: AppSpacing.s),
                   Padding(
                     padding: const EdgeInsets.only(left: 46),
-                    child: ArrangementTypeTag(
-                      type: message.arrangementType!,
-                    ),
+                    child: ArrangementTypeTag(type: message.arrangementType!),
                   ),
                 ],
               ],
@@ -252,13 +284,6 @@ class InboxMessageCard extends StatelessWidget {
                       icon: Icons.playlist_add_check_rounded,
                       tone: MessageCardActionTone.brand,
                       onPressed: onConvert!,
-                    ),
-                  if (onMarkProcessed != null)
-                    MessageCardAction(
-                      label: '转化为已处理',
-                      icon: Icons.check_circle_outline_rounded,
-                      tone: MessageCardActionTone.neutral,
-                      onPressed: onMarkProcessed!,
                     ),
                   if (onDelete != null)
                     MessageCardAction(
@@ -380,11 +405,7 @@ class ArrangementTypeTag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return StatusTag(
-      label: type.label,
-      tone: toneOf(type),
-      compact: true,
-    );
+    return StatusTag(label: type.label, tone: toneOf(type), compact: true);
   }
 }
 
@@ -440,10 +461,8 @@ class MessageCardAction extends StatelessWidget {
                   ],
                   Text(
                     label,
-                    style: AppTypography.caption(context).copyWith(
-                      color: ink,
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style: AppTypography.caption(context)
+                        .copyWith(color: ink, fontWeight: FontWeight.w600),
                   ),
                 ],
               ),
@@ -485,9 +504,11 @@ class _SwipeBackground extends StatelessWidget {
         children: <Widget>[
           Icon(icon, size: 20, color: palette.onBrand),
           const SizedBox(width: AppSpacing.xs),
-          Text(label,
-              style: AppTypography.bodyStrong(context)
-                  .copyWith(color: palette.onBrand, fontSize: 13)),
+          Text(
+            label,
+            style: AppTypography.bodyStrong(context)
+                .copyWith(color: palette.onBrand, fontSize: 13),
+          ),
         ],
       ),
     );

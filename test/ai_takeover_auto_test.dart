@@ -62,35 +62,25 @@ void main() {
   });
 
   const List<String> highConfidenceIds = <String>[
-    'msg-002',
-    'msg-006',
-    'msg-007',
-    'msg-008',
-    'msg-009',
-    'msg-010',
+    'msg-002', 'msg-007', 'msg-008', 'msg-010',
   ];
-  const List<String> lowConfidenceIds = <String>[
-    'msg-001',
-    'msg-004',
-  ];
+  const List<String> lowConfidenceIds = <String>['msg-001', 'msg-004'];
 
   group('全自动模式', () {
     test('高置信度消息自动转为清单', () async {
       final ({int drafted, int converted}) result =
           await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
 
-      expect(result.converted, 6);
+      expect(result.converted, 4);
       for (final String id in highConfidenceIds) {
         final Arrangement arrangement =
             ArrangementStore.instance.byMessageId(id)!;
         expect(arrangement.isActive, isTrue, reason: '$id 应当已转成安排');
         expect(arrangement.arrangementType, isNotNull);
       }
-      // 类型要按规则来，不能全落成任务。
-      expect(
-        ArrangementStore.instance.byMessageId('msg-006')!.arrangementType,
-        ArrangementType.exam,
-      );
+      // 准考证打印与帮助他人带报告不应被误建为考试或任务。
+      expect(ArrangementStore.instance.byMessageId('msg-006')!.isActive, isFalse);
+      expect(ArrangementStore.instance.byMessageId('msg-009')!.isActive, isFalse);
       expect(
         ArrangementStore.instance.byMessageId('msg-002')!.arrangementType,
         ArrangementType.task,
@@ -105,7 +95,7 @@ void main() {
           a.messageId!,
       };
       expect(pending, containsAll(lowConfidenceIds));
-      expect(pending.length, 2, reason: '8 条里转了 6 条');
+      expect(pending.length, 4, reason: '4 条符合自动创建条件');
 
       for (final String id in lowConfidenceIds) {
         final AiDraft? draft = AiTakeoverStore.instance.draftOf(id);
@@ -138,8 +128,8 @@ void main() {
       };
       // 原来的 msg-003 / msg-005 已经在已处理里，加上新转的 6 条。
       expect(processed, containsAll(highConfidenceIds));
-      expect(processed.length, 8);
-      expect(ArrangementStore.instance.pendingMessageCount, 2);
+      expect(processed.length, 6);
+      expect(ArrangementStore.instance.pendingMessageCount, 4);
     });
 
     test('清单、概览、日历同步出现', () async {

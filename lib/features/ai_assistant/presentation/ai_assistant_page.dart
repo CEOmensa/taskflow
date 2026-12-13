@@ -1,8 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
-import '../../../core/utils/date_utils.dart';
 import '../../../core/utils/today_aware.dart';
 import '../../../design_system/colors.dart';
 import '../../../design_system/components/ai_response_card.dart';
@@ -14,13 +15,45 @@ import '../../../design_system/radius.dart';
 import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
 import '../../../navigation/navigation_config.dart';
-import '../../../shared/models/calendar_event.dart';
-import '../../../shared/models/task_item.dart';
-import '../../quick_add/presentation/quick_add_fab.dart';
+import '../../../shared/data/arrangement_store.dart';
+import '../../ai_local/data/local_model_controller.dart';
+import '../../ai_local/data/local_model_runtime.dart';
+import '../../ai_local/domain/local_inference.dart';
+import '../../ai_cloud/data/cloud_model_store.dart';
+import '../../ai_cloud/data/cloud_inference_engine.dart';
+import '../../ai_cloud/presentation/model_selection_page.dart';
+import '../../ai_local/domain/local_model_status.dart';
 import '../../tasks/data/demo_task_store.dart';
 import '../data/ai_chat_stats.dart';
+import '../data/assistant_engine.dart';
+import '../data/cloud_assistant_engine.dart';
+import '../data/task_commit_service.dart';
+import '../domain/assistant_query.dart';
+import '../domain/assistant_reply_text.dart';
+import '../domain/task_intent_validator.dart';
 import '../mock/ai_mock_data.dart';
 import '../model/ai_chat_message.dart';
+import 'widgets/ai_list_card.dart';
+import 'widgets/assistant_message_content.dart';
+
+/// 查询建议最多等多久。
+///
+/// 事实和卡片已经上屏，模型那句建议只是锦上添花：0.8B 在低端机上生成
+/// 一句 60 字的中文要几十秒，没有上限的话用户会一直看到「正在生成建议…」。
+/// 超时就停掉推理、如实写「这次没给出建议」，而不是继续扣着界面。
+const int querySuggestionTimeoutSeconds = 30;
+
+/// 创建任务推理的硬上限。与建议同为 30 秒：这是唯一会锁输入框的路径，
+/// 超时必须让发送箭头恢复，绝不能等模型把完整 JSON 吐完。
+const int createTimeoutSeconds = 30;
+
+/// 推理状态机的可观测日志。**只带内部 id 和状态码，绝不带用户原文、
+/// 模型内容或任务标题**——真机验收要能证明 stop / native 返回 / Dart 清理
+/// 都发生了，但不能靠打印对话内容来换可观测性。
+void _trace(String event, String id, [String detail = '']) {
+  // ignore: avoid_print
+  debugPrint('TFLLM|AI|$event|$id${detail.isEmpty ? '' : '|$detail'}');
+}
 
 /// AI 助手页。
 ///
@@ -28,10 +61,10 @@ import '../model/ai_chat_message.dart';
 /// 计划能力具象成结构化卡片。
 ///
 /// 诚实边界（与策划案 2.3 一致，也写死在界面里）：
-/// - 没有模型推理：回复由关键词 + 预设文案生成；
-/// - 不联网：全应用没有 INTERNET 权限；
-/// - 「确认加入」会真的写进演示任务源（内存），其余批量操作只演示流程；
-/// - 页头常驻「演示模式」，不伪造模型已加载或内存占用。
+/// - 本地模型**可用时**才走真实推理；不可用时退回预设规则，并明写"演示模式"；
+/// - 云端模型仅在用户授权后发送相关内容；
+/// - 模型给出的写入建议要过校验层，用户明确要求时才写进清单；
+/// - 页头/页脚/开场白都跟着真实的四级模型状态走，不伪造"已加载"或"能用"。
 class AiAssistantPage extends StatefulWidget {
   const AiAssistantPage({super.key});
 
@@ -40,7 +73,7 @@ class AiAssistantPage extends StatefulWidget {
 }
 
 class _AiAssistantPageState extends State<AiAssistantPage>
-    with TodayAwareMixin<AiAssistantPage> {
+    with TodayAwareMixin<AiAssistantPage>, WidgetsBindingObserver {
   final DemoTaskStore _store = DemoTaskStore.instance;
   final ScrollController _scroll = ScrollController();
   final TextEditingController _input = TextEditingController();
@@ -48,15 +81,118 @@ class _AiAssistantPageState extends State<AiAssistantPage>
 
   final List<AiChatMessage> _messages = <AiChatMessage>[];
 
-  /// 已经确认过的卡片（按消息 id）。卡片本身是不可变对象，
-  /// 「已确认」这种交互状态放在页面里，避免为了一个按钮改数据模型。
-  final Set<String> _confirmed = <String>{};
+  /// 上一轮查询意图与结果。
+  ///
+  /// 只留一份、只服务一句追问（「我先做哪个」）。追问时按**同一意图重算**
+  /// 而不是复活快照：用户可能刚勾掉一条任务，拿旧快照回答就成了假事实。
+  AssistantQueryIntent? _lastQueryIntent;
+  AssistantQueryResult? _lastQuery;
 
   Timer? _thinkingTimer;
   Timer? _streamTimer;
   bool _thinking = false;
   bool _followTail = true;
   int _seq = 0;
+
+  /// 每次用户发送分配一个请求号，写入幂等靠它。
+  int _reqSeq = 0;
+
+  /// 真实推理是否正在进行。与「演示流式的 _thinking」分开：
+  /// 前者期间要显示"停止"，后者是纯动画。
+  ///
+  /// **只给「创建任务」这一条需要写库的路径用**：它会锁住输入框，直到
+  /// 模型返回或 30 秒硬超时。查询卡片的建议不碰这一位，改用每条消息各自的
+  /// [SuggestionStatus]，事实一上屏输入框就解锁。
+  bool _generating = false;
+
+  /// 原生推理串行门闩。
+  ///
+  /// 原生层是单线程池 + JNI try_lock，第二次 generate 会拿到 busy；但 Dart 的
+  /// `.timeout()` 只让调用方提前走开，底层 Future 仍在跑。若不等它真正结束就
+  /// 发下一次，第二次要么失败、要么与上一次抢同一个引擎。所有原生调用都挂到
+  /// 这条链上，保证**同一时刻只有一个 generate() 访问引擎**。
+  Future<void> _inferenceTail = Future<void>.value();
+
+  /// 把一次原生调用串行化：先等上一条真正收尾，再把本条挂到链尾。
+  ///
+  /// 返回的是调用方要等的那个 Future；链尾另外吞掉异常，避免一条失败把整条
+  /// 队列打断。
+  Future<T> _serialize<T>(
+    Future<T> Function() action, {
+    required Duration timeout,
+    required T Function() onTimeout,
+    required String traceId,
+  }) {
+    final Stopwatch queue = Stopwatch()..start();
+    final Completer<T> result = Completer<T>();
+    final Future<void> actual = _inferenceTail.then((_) async {
+      _trace('queue_wait_ms', traceId, '${queue.elapsedMilliseconds}');
+      final Future<T> running = Future<T>.sync(action);
+      running
+          .timeout(timeout, onTimeout: onTimeout)
+          .then(result.complete, onError: result.completeError);
+      // 调用方可以超时返回，但下一个请求必须等真实推理收尾。
+      try {
+        await running;
+      } catch (_) {
+        // 异常已由上面的 Future 传给调用方。
+      }
+    });
+    _inferenceTail = actual;
+    return result.future;
+  }
+
+  /// 仍在后台生成建议的消息 id。仅用于在发新消息前先把旧推理收干净。
+  final Set<String> _pendingSuggestions = <String>{};
+
+  /// 停掉所有在途建议，并等到原生调用真正返回。
+  ///
+  /// `stop()` 只是置标志；生成循环在 prefill 与每个 decode token 之间检查它。
+  /// 这里等的是 `_inferenceTail`，即最后一条原生调用的**真实完成**，而不是
+  /// Dart 侧 `.timeout()` 的提前返回。
+  Future<void> _drainSuggestions() async {
+    if (_pendingSuggestions.isEmpty) {
+      return;
+    }
+    final List<String> ids = _pendingSuggestions.toList(growable: false);
+    // 先撤销排队项，防止等待当前推理停止时启动下一条。
+    _pendingSuggestions.clear();
+    await (_activeEngine ?? _answerEngine).stop();
+    await _inferenceTail;
+    // 收尾期间这些建议可能已被超时/失败路径标记完成，逐条把仍挂着的
+    // 「生成中」改成如实说明；否则气泡会永远停在「正在生成建议…」。
+    for (final String id in ids) {
+      final int i = _indexOf(id);
+      if (i >= 0 && _messages[i].suggesting) {
+        _setSuggestionStatus(id, SuggestionStatus.failed);
+        _appendToQueryMessage(id, _suggestionNotice('stopped'));
+      }
+    }
+  }
+
+  /// 写入任务的那一层（按请求号幂等）。
+  final TaskCommitService _commits = TaskCommitService.usingStore();
+
+  /// 进程级模型控制器，与管理页共享同一份状态。
+  final LocalModelController _model = LocalModelRuntime.controller;
+
+  AssistantReplyEngine? _localEngine;
+  AssistantReplyEngine? _cloudEngine;
+  AssistantReplyEngine? _activeEngine;
+  int _cloudVersion = 0;
+  Object? _assistantSelectionKey;
+
+  Future<T> _runActive<T>(
+    AssistantReplyEngine engine,
+    Future<T> Function() run,
+  ) async {
+    _activeEngine = engine;
+    try {
+      return await run();
+    } finally {
+      if (identical(_activeEngine, engine)) _activeEngine = null;
+    }
+  }
 
   /// 正在吐字的那条回复。用户在流式过程中打开系统「减少动画」时，
   /// 需要靠它把完整文字与卡片一次性补上，而不是停在半句上。
@@ -66,10 +202,55 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   @override
   void initState() {
     super.initState();
-    _messages.add(AiMockData.greeting(now, _store.items));
+    _messages.add(
+      AiMockData.greeting(
+        now,
+        _store.items,
+        modelReady: _model.status.usable,
+        modelLoaded: _model.status.engineLoaded,
+      ),
+    );
+    _syncGreetingWithModel();
     _reportStats();
     _scroll.addListener(_onScroll);
     _store.addListener(_onStoreChanged);
+    _model.addListener(_onModelChanged);
+    _assistantSelectionKey = CloudModelStore.instance.assistantSelectionKey;
+    CloudModelStore.instance.addListener(_onCloudChanged);
+    WidgetsBinding.instance.addObserver(this);
+    // 幂等：真的只跑一次冷启动检查。
+    // 检查完再看要不要恢复上次留在内存里的模型：进程被系统回收后，
+    // 用户回到助手页不应该看到"演示模式"而模型其实只是没被加载回来。
+    unawaited(_model.initializeOnce().then((_) => _restoreModelIfNeeded()));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_resyncModelAfterResume());
+    }
+  }
+
+  /// 回到前台：先和原生对账（引擎可能已经被 Activity 销毁释放），
+  /// 再按"上次留在内存里"的意图恢复。
+  Future<void> _resyncModelAfterResume() async {
+    try {
+      await _model.resyncWithEngine();
+    } catch (error) {
+      // 对账失败不该让页面崩：状态保持原样，下一次发送时还会再试。
+      debugPrint('恢复前台后模型对账失败：$error');
+    }
+    if (mounted) {
+      await _restoreModelIfNeeded();
+    }
+  }
+
+  Future<void> _restoreModelIfNeeded() async {
+    try {
+      await _model.restoreIfNeeded();
+    } catch (error) {
+      debugPrint('恢复本地模型失败：$error');
+    }
   }
 
   @override
@@ -95,6 +276,15 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     _input.dispose();
     _inputFocus.dispose();
     _store.removeListener(_onStoreChanged);
+    _model.removeListener(_onModelChanged);
+    CloudModelStore.instance.removeListener(_onCloudChanged);
+    WidgetsBinding.instance.removeObserver(this);
+    // 页面被销毁时如果还在推理（创建任务或在途建议），先把原生停掉：
+    // 不放任它在后台继续吃 CPU。查询建议也走同一个引擎，必须一起停。
+    if (_generating || _pendingSuggestions.isNotEmpty) {
+      unawaited((_activeEngine ?? _answerEngine).stop());
+    }
+    _pendingSuggestions.clear();
     super.dispose();
   }
 
@@ -102,6 +292,51 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     if (mounted) {
       setState(() {});
     }
+  }
+
+  void _onCloudChanged() {
+    final key = CloudModelStore.instance.assistantSelectionKey;
+    if (_assistantSelectionKey == key) return;
+    _assistantSelectionKey = key;
+    _cloudVersion++;
+    final active = _activeEngine;
+    if (active != null) unawaited(active.stop());
+    _cloudEngine = null;
+    _onModelChanged();
+  }
+
+  void _onModelChanged() {
+    if (mounted) {
+      setState(_syncGreetingWithModel);
+    }
+  }
+
+  /// 模型就绪状态变了，开头那句自述也要跟着变。
+  ///
+  /// 只在"用户还没开口"时改：已经聊过的会话里回头篡改历史消息，等于
+  /// 伪造对话记录。改了之后仍要如实——模型没就绪就继续写演示模式。
+  void _syncGreetingWithModel() {
+    if (_messages.isEmpty || _messages.first.id != 'ai-greeting') {
+      return;
+    }
+    final bool userSpoke = _messages.any(
+      (AiChatMessage m) => m.role == AiRole.user,
+    );
+    if (userSpoke) {
+      return;
+    }
+    _messages[0] = _messages.first.copyWith(
+      text: _cloudEnabled
+          ? '你好，我是 TaskFlow 助手。云端模型已启用，对话及相关日程摘要将发送至所选服务。'
+          : !CloudModelStore.instance.assistantUsesLocal
+          ? '所选模型不可用，请重新选择模型。'
+          : AiMockData.greetingText(
+              now,
+              _store.items,
+              modelReady: _model.status.usable,
+              modelLoaded: _model.status.engineLoaded,
+            ),
+    );
   }
 
   /// 把当前会话条数上报给「我的 → 数据管理」。
@@ -149,64 +384,540 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   }
 
   void _newConversation() {
+    _cloudEngine = null;
     _thinkingTimer?.cancel();
     _streamTimer?.cancel();
     _activeReply = null;
     _activeMessageId = null;
+    // 开新对话前把在途推理停掉：旧消息的建议结果不能再写回新会话。
+    if (_generating || _pendingSuggestions.isNotEmpty) {
+      unawaited((_activeEngine ?? _answerEngine).stop());
+    }
+    _pendingSuggestions.clear();
+    // 开新对话 = 之前那些 requestId 不再复用，清掉幂等登记。
+    // 注意：这不会让"刚才那条已经建过的任务"被重建——只有新的发送
+    // 才会带新的 requestId。
+    _commits.reset();
     setState(() {
       _thinking = false;
+      _generating = false;
       _messages
         ..clear()
-        ..add(AiMockData.greeting(now, _store.items));
-      _confirmed.clear();
+        ..add(
+          AiMockData.greeting(
+            now,
+            _store.items,
+            modelReady: _model.status.usable,
+            modelLoaded: _model.status.engineLoaded,
+          ),
+        );
+      _syncGreetingWithModel();
+      _lastQuery = null;
+      _lastQueryIntent = null;
     });
     _followTail = true;
     _scrollToBottom(animate: false);
   }
 
-  void _send([String? preset]) {
+  /// 当前模型是否真的可用（加载完成 + 跑通过一次推理）。
+  ///
+  /// 只看这一条：文件导进来了、格式检查过了，都还不算"能用"。
+  bool get _cloudEnabled =>
+      CloudModelStore.instance.assistantConfig?.assistantEnabled == true;
+  bool get _modelReady =>
+      _cloudEnabled ||
+      (CloudModelStore.instance.assistantUsesLocal && _model.status.usable);
+
+  /// 页头那句来源说明。
+  ///
+  /// 必须和 [LocalModelStatus.stage] 一一对应：「已加载」和「可用」是
+  /// 两个状态，页头不能把它们说成同一件事——P7 现场就是模型页写
+  /// 「已加载」、助手页写「演示模式」，两句话都只对了一半。
+  String get _sourceSubtitle {
+    if (_cloudEnabled)
+      return '当前模型：${CloudModelStore.instance.assistantConfig!.provider} · ${CloudModelStore.instance.assistantConfig!.model}';
+    if (!CloudModelStore.instance.assistantUsesLocal) return '所选模型不可用 · 请重新选择';
+    final LocalModelStatus status = _model.status;
+    final String name = _model.store.record?.displayName ?? '本地模型';
+    switch (status.stage) {
+      case LocalModelStage.verified:
+        return '当前模型：本地 · $name';
+      case LocalModelStage.engineReady:
+        return '本地模型已加载 · 尚未验证，发送时先验证';
+      case LocalModelStage.loading:
+        return '正在加载本地模型…';
+      case LocalModelStage.importing:
+        return '正在导入模型文件…';
+      case LocalModelStage.fileOk:
+        return '模型文件已就位 · 尚未加载';
+      case LocalModelStage.failed:
+        return '本地模型不可用 · 请检查模型';
+      case LocalModelStage.absent:
+        return '尚未选择可用模型';
+    }
+  }
+
+  /// 本轮该用哪个引擎。**每次发送时现判**：用户可能刚在管理页加载完回来。
+  AssistantReplyEngine get _answerEngine {
+    if (_cloudEnabled) {
+      return _cloudEngine ??= CloudAssistantReplyEngine(
+        CloudInferenceEngine(CloudModelStore.instance.assistantConfig!),
+      );
+    }
+    if (!_modelReady) {
+      return DemoAssistantReplyEngine(tasksProvider: () => _store.items);
+    }
+    return _localEngine ??= LocalAssistantReplyEngine(
+      engine: LocalModelRuntime.engine,
+    );
+  }
+
+  /// 之前几轮用户原话（不含本轮）。用于支持"帮我加个任务" → "明天三点开会"。
+  List<String> _previousUserTurns() {
+    final List<String> all = _messages
+        .where((AiChatMessage m) => m.isUser)
+        .map((AiChatMessage m) => m.text)
+        .toList(growable: false);
+    if (all.isEmpty) {
+      return const <String>[];
+    }
+    return all.sublist(0, all.length - 1);
+  }
+
+  /// 上一轮助手已经说出口的回答（最多一条）。
+  ///
+  /// 只带最靠近的一条：小模型的上下文窗口很窄，把整段会话灌进去，规则本身
+  /// 会被挤掉，于是它开始乱填 `task_text`。「我先做哪个」这类追问需要知道
+  /// 上一轮列过什么，一条就够。
+  List<String> _previousAssistantReplies() {
+    for (int i = _messages.length - 1; i >= 0; i--) {
+      final AiChatMessage m = _messages[i];
+      if (m.isUser || m.pending || m.text.trim().isEmpty) {
+        continue;
+      }
+      return <String>[m.text];
+    }
+    return const <String>[];
+  }
+
+  List<ChatTurn> _cloudHistory(String currentMessageId) {
+    final items = <ChatTurn>[];
+    for (final message in _messages) {
+      if (message.id == 'ai-greeting' ||
+          message.id == currentMessageId ||
+          message.pending ||
+          message.text.trim().isEmpty)
+        continue;
+      items.add(ChatTurn(message.isUser ? 'user' : 'assistant', message.text));
+    }
+    // The current user turn has already been appended immediately before the pending reply.
+    if (items.isNotEmpty && items.last.role == 'user') items.removeLast();
+    return items;
+  }
+
+  Future<void> _send([String? preset, AssistantQueryIntent? intent]) async {
     final String text = (preset ?? _input.text).trim();
     if (text.isEmpty) {
       AppFeedback.message(context, '先输入一句话，或者点上面的快捷指令');
       return;
     }
-    if (_thinking) {
+    // 这一条同时挡住"连点两次"和"生成中再发"：_thinking / _generating
+    // 都在 await 之前就置位，第二次点击进不来。
+    // 注意：查询建议**不**置这两位，所以建议生成中不会走到这里被挡。
+    if (_thinking || _generating) {
       AppFeedback.message(context, '上一条还在生成，稍等一下');
       return;
     }
+    // 注意：这里**不等待在途建议**。查询/追问是纯程序路径，不碰原生引擎，
+    // 必须立即响应（四张卡片连点也不互相挡）。只有「创建任务」这条要走原生
+    // 的路径才需要在 _generateWithModel() 里先 drain 旧建议，避免并发。
     _input.clear();
     _inputFocus.unfocus();
 
     final int userSeq = _seq++;
     final int aiSeq = _seq++;
+    final String requestId = 'req-${_reqSeq++}';
     setState(() {
-      _messages.add(AiChatMessage(
-        id: 'u-$userSeq',
-        role: AiRole.user,
-        text: text,
-      ));
-      _messages.add(AiChatMessage(
-        id: 'a-$aiSeq',
-        role: AiRole.assistant,
-        text: '',
-        pending: true,
-      ));
+      _messages.add(
+        AiChatMessage(id: 'u-$userSeq', role: AiRole.user, text: text),
+      );
+      _messages.add(
+        AiChatMessage(
+          id: 'a-$aiSeq',
+          role: AiRole.assistant,
+          text: '',
+          pending: true,
+        ),
+      );
       _thinking = true;
     });
     _reportStats();
     _followTail = true;
     _scrollToBottom();
 
+    final String messageId = 'a-$aiSeq';
+    _trace('request_start', requestId, intent == null ? 'chat' : 'query');
+
+    // ① 卡片点按：意图由按钮**直接给出**，不猜、不问模型。
+    //    这是四张卡片不再走进「还没听出要记的是哪件事」的根本保证。
+    final AssistantQueryIntent? queryIntent = intent;
+    if (queryIntent != null) {
+      await _answerQuery(messageId, text, queryIntent);
+      return;
+    }
+
+    // ② 上一轮的追问（「我先做哪个」「最近的考试是哪一场」）：
+    //    只在确实有上一轮结果时接管，按同一份数据回答，不重新问模型。
+    final AssistantQueryResult? previous = _lastQuery;
+    if (_lastQueryIntent != null && previous != null) {
+      if (AssistantQueryEngine.isOrderFollowUp(text)) {
+        _complete(messageId, AssistantQueryEngine.answerOrder(previous, now));
+        return;
+      }
+      final String? followUp = AssistantQueryEngine.answerFollowUp(
+        previous,
+        text,
+      );
+      if (followUp != null) {
+        _complete(messageId, followUp);
+        return;
+      }
+    }
+
+    // ②' 能力边界这类问题不依赖上一轮，任何时候都该答得上，
+    //    否则会被当成「要记的事情」，又走回缺项追问。
+    final String? capability = AssistantQueryEngine.answerWhyNoWeeklyCount(
+      text,
+    );
+    if (capability != null) {
+      _complete(messageId, capability);
+      return;
+    }
+
+    // 模型身份是应用状态查询，不应进入创建任务提示词；直接回答当前选中的配置。
+    final String normalized = text.replaceAll(RegExp(r'\s+'), '');
+    if (RegExp(r'你(是什么|用的什么|使用的什么)模型|当前(使用的)?模型|用的哪个模型').hasMatch(normalized)) {
+      final cloud = CloudModelStore.instance.assistantConfig;
+      final answer = cloud != null && cloud.assistantEnabled
+          ? '当前使用的是云端${cloud.provider}模型：${cloud.model}。'
+          : CloudModelStore.instance.assistantUsesLocal && _model.status.usable
+          ? '当前使用的是本地模型：${_model.store.record?.displayName ?? '已加载模型'}。'
+          : '当前没有可用模型，请先选择模型。';
+      _complete(messageId, answer);
+      _trace('state_cleared', requestId, 'model_identity');
+      return;
+    }
+
+    // ③ 手动输入：先看是不是四类查询之一。识别不了就照旧交给模型，
+    //    不默认当成创建任务。
+    final AssistantQueryIntent? detected = AssistantQueryEngine.detect(text);
+    if (detected != null) {
+      await _answerQuery(messageId, text, detected);
+      return;
+    }
+
+    // 「引擎已加载、但还没验证」是只差一步的状态：先真的跑一次验证，
+    // 通过就用本地模型回答。旧实现在这里直接降级成演示模式，用户看到的
+    // 就是「模型页写着已加载、助手却在演示」——真机 P7 的现场。
+    if (!CloudModelStore.instance.assistantUsesLocal && !_cloudEnabled) {
+      _complete(messageId, '所选模型不可用，请重新选择模型。');
+      return;
+    }
+    final bool localReady = await _ensureUsableBeforeSend();
+    if (!mounted) {
+      return;
+    }
+    if (localReady) {
+      await _generateWithModel(messageId, requestId, text);
+      return;
+    }
+    if (kReleaseMode) {
+      _complete(messageId, '请先在 AI 模型管理中导入并加载模型，或选择云端模型。');
+    } else {
+      _playDemoReply(messageId, text);
+    }
+  }
+
+  /// 查询路径：**程序算事实，模型只补一句建议**。
+  ///
+  /// 这条路径上没有任何写库调用，也不经过 `TaskIntentValidator` 的创建分支：
+  /// 四张卡片无论模型输出什么，都不可能触发新增、修改或删除。
+  ///
+  /// 取数口径：`ArrangementStore.all` 里 `isActive && !isAiSuggested` 的
+  /// 正式安排（由 [AssistantQueryEngine] 过滤），三类都算。**不读**
+  /// `DemoTaskStore`——那个适配器只投影「任务」，会把考试和个人安排漏掉。
+  Future<void> _answerQuery(
+    String messageId,
+    String userText,
+    AssistantQueryIntent intent,
+  ) async {
+    final AssistantQueryResult result = AssistantQueryEngine.build(
+      intent: intent,
+      arrangements: ArrangementStore.instance.all,
+      now: now,
+      queryText: userText,
+    );
+    _lastQueryIntent = intent;
+    _lastQuery = result;
+
+    if (!_modelReady) {
+      // 模型不可用：查询结果照常给，明说没有模型建议。本轮到这里就完成了，
+      // 不请求、不排队、不碰任何全局生成状态。
+      _complete(
+        messageId,
+        _composeQueryText(result.text, notice: '（本地模型未加载，这次只给出查询结果，没有生成模型建议。）'),
+        cardKind: result.cardKind,
+        card: result.card,
+      );
+      _setSuggestionStatus(messageId, SuggestionStatus.modelNotLoaded);
+      return;
+    }
+
+    // **事实与卡片先上屏，本轮查询到此已完成**。
+    // _complete() 会清掉 _thinking、把消息置为 pending:false；_generating
+    // 从头到尾不参与查询路径，所以发送箭头立刻恢复，用户可以继续对话。
+    _complete(
+      messageId,
+      _composeQueryText(result.text),
+      cardKind: result.cardKind,
+      card: result.card,
+    );
+    _trace('facts_shown', messageId, intent.label);
+    _setSuggestionStatus(messageId, SuggestionStatus.generating);
+    _pendingSuggestions.add(messageId);
+
+    // 建议是**可选补充**：串行挂到推理链尾，30 秒上限，超时就停。
+    // 用 unawaited 故意不阻塞 _answerQuery——这是「事实不被模型扣住」的关键。
+    unawaited(
+      _runQuerySuggestion(
+        messageId: messageId,
+        userText: userText,
+        intent: intent,
+        facts: result.facts,
+      ),
+    );
+  }
+
+  /// 后台生成一条查询建议。无论成功/超时/失败，都只更新**自己那条**消息，
+  /// 不碰 _thinking / _generating，也不影响后续任何一轮对话。
+  Future<void> _runQuerySuggestion({
+    required String messageId,
+    required String userText,
+    required AssistantQueryIntent intent,
+    required String facts,
+  }) async {
+    try {
+      final AssistantReplyEngine engine = _answerEngine;
+      final int cloudVersion = _cloudVersion;
+      final QuerySuggestion picked = await _serialize(
+        () =>
+            !mounted ||
+                (cloudVersion != _cloudVersion) ||
+                !_pendingSuggestions.contains(messageId)
+            ? Future<QuerySuggestion>.value(
+                const QuerySuggestion.none('stopped'),
+              )
+            : _runActive(
+                engine,
+                () => engine.suggestForQuery(
+                  QuerySuggestionRequest(
+                    userText: userText,
+                    intentLabel: intent.label,
+                    facts: facts,
+                  ),
+                ),
+              ),
+        timeout: const Duration(seconds: querySuggestionTimeoutSeconds),
+        traceId: messageId,
+        onTimeout: () {
+          // 超时后请求原生停止；_inferenceTail 会等它真正返回。
+          _trace('stop_issued', messageId, 'suggestion_timeout');
+          unawaited(engine.stop());
+          return const QuerySuggestion.none('timeout');
+        },
+      );
+      _trace(
+        'native_returned',
+        messageId,
+        picked.available ? 'suggestion_ok' : (picked.reason ?? 'none'),
+      );
+      if (!mounted || !_pendingSuggestions.contains(messageId)) {
+        return;
+      }
+      _finishSuggestion(
+        messageId,
+        cloudVersion != _cloudVersion
+            ? const QuerySuggestion.none('stopped')
+            : picked,
+      );
+    } catch (error) {
+      debugPrint('查询建议生成失败：$error');
+      if (mounted && _pendingSuggestions.contains(messageId)) {
+        _finishSuggestion(
+          messageId,
+          const QuerySuggestion.none('engine_threw'),
+        );
+      }
+    } finally {
+      _pendingSuggestions.remove(messageId);
+      _trace('state_cleared', messageId, 'suggestion');
+    }
+  }
+
+  /// 把一条建议的最终结论落到它自己的消息上。
+  void _finishSuggestion(String messageId, QuerySuggestion picked) {
+    if (picked.available) {
+      _setSuggestionStatus(messageId, SuggestionStatus.generated);
+      _appendToQueryMessage(messageId, '建议：${picked.text}');
+      return;
+    }
+    final String? reason = picked.reason;
+    _setSuggestionStatus(
+      messageId,
+      reason == 'timeout' ? SuggestionStatus.timeout : SuggestionStatus.failed,
+    );
+    _appendToQueryMessage(messageId, _suggestionNotice(reason));
+  }
+
+  /// 更新某条消息的独立建议状态；不触碰任何全局生成位。
+  void _setSuggestionStatus(String messageId, SuggestionStatus status) {
+    final int i = _indexOf(messageId);
+    if (i < 0) {
+      return;
+    }
+    setState(
+      () => _messages[i] = _messages[i].copyWith(suggestionStatus: status),
+    );
+  }
+
+  /// 把模型建议（或「没给建议」的说明）追加到已经上屏的查询结果后面。
+  ///
+  /// 只追加一次：同一条消息重复调用不会出现两段相同文字。
+  void _appendToQueryMessage(String messageId, String extra) {
+    final int i = _indexOf(messageId);
+    if (i < 0) {
+      return;
+    }
+    final AiChatMessage current = _messages[i];
+    if (current.text.contains(extra)) {
+      return;
+    }
+    setState(() {
+      _messages[i] = current.copyWith(
+        text: '${current.text.trimRight()}\n\n$extra',
+      );
+    });
+    _scrollToBottom();
+  }
+
+  /// 「模型建议没出来」时该说什么。**不能沉默，也不能假装有建议**。
+  ///
+  /// 每一种失败都落在同一句话的骨架上：这次没有生成模型建议 + 查询结果
+  /// 不受影响。原因只影响中间那句细节，不允许出现「大概给了建议但没显示」
+  /// 这种模糊表述。
+  String _suggestionNotice(String? reason) {
+    switch (reason) {
+      case 'false_claim':
+        return '（模型这次说已经改动了数据，与实际不符，这句话已丢弃，'
+            '本次没有生成模型建议；上面的查询结果不受影响，你的清单没有变化。）';
+      case 'bad_action':
+        return '（模型把这次查询当成了记任务的请求，它的回复已丢弃，'
+            '本次没有生成模型建议；这次没有写入任何内容，查询结果不受影响。）';
+      case 'engine_not_loaded':
+      case 'demo_mode':
+        return '（本地模型未加载，这次只给出查询结果，没有生成模型建议。）';
+      case 'stopped':
+        return '（建议生成已停止，本次没有生成模型建议；上面的查询结果不受影响。）';
+      case 'timeout':
+        return '（本地模型这次没能在 $querySuggestionTimeoutSeconds 秒内给出建议，'
+            '已停止生成，本次没有生成模型建议；上面的查询结果不受影响。）';
+      case 'engine_failed':
+      case 'engine_threw':
+        return '（本地推理失败，本次没有生成模型建议；上面的查询结果不受影响。）';
+      case 'empty_output':
+        return '（本地模型这次没有输出内容，本次没有生成模型建议；'
+            '上面的查询结果不受影响。）';
+      case 'unusable':
+      case 'empty_reply':
+        return '（本地模型的输出不可用，本次没有生成模型建议；'
+            '上面的查询结果不受影响。）';
+      default:
+        return '（本地模型这次没有给出建议，本次没有生成模型建议；'
+            '上面的查询结果不受影响。）';
+    }
+  }
+
+  String _composeQueryText(String facts, {String? suggestion, String? notice}) {
+    final StringBuffer buffer = StringBuffer(facts.trimRight());
+    final String? advice = suggestion?.trim();
+    if (advice != null && advice.isNotEmpty) {
+      buffer
+        ..writeln()
+        ..writeln()
+        ..write('建议：$advice');
+    } else if (notice != null) {
+      buffer
+        ..writeln()
+        ..writeln()
+        ..write(notice);
+    }
+    return buffer.toString();
+  }
+
+  /// 一次不走模型的回复落地（查询、追问都用它）。
+  void _complete(
+    String messageId,
+    String text, {
+    AiCardKind? cardKind,
+    Object? card,
+  }) {
+    final int i = _indexOf(messageId);
+    if (i < 0) {
+      return;
+    }
+    _thinking = false;
+    setState(() {
+      _messages[i] = _messages[i].copyWith(
+        text: text,
+        pending: false,
+        streaming: false,
+        cardKind: cardKind,
+        card: card,
+      );
+    });
+    _scrollToBottom();
+  }
+
+  /// 发送前确认模型真的能推理。
+  ///
+  /// - 已验证：直接放行；
+  /// - 已加载未验证：补跑一次（固定输入、限 16 token），有输出才算通过；
+  /// - 没加载：不放行，走演示规则；界面会写明"模型未加载"。
+  Future<bool> _ensureUsableBeforeSend() async {
+    if (_cloudEnabled) return true;
+    final LocalModelStatus status = _model.status;
+    if (status.usable) {
+      return true;
+    }
+    if (!status.engineLoaded) {
+      return false;
+    }
+    final GenerateResult result = await _model.runSmokeTest();
+    return !(result.failed || result.completionTokens <= 0);
+  }
+
+  /// 演示路径：450ms「思考」+ 逐段吐字。
+  ///
+  /// 这条路径**不会创建任务**，也永远不会被说成"模型生成的"——页头与页脚
+  /// 常驻「演示模式 · 未加载本地模型」。
+  void _playDemoReply(String messageId, String text) {
     final AiReply reply = AiMockData.reply(
       input: text,
       now: now,
       tasks: _store.items,
     );
     final List<String> segments = AiMockData.segments(reply.text);
-    final String messageId = 'a-$aiSeq';
 
-    // 先「思考」450ms 再吐字：直接瞬间出现会显得这不是生成出来的，
-    // 但也不能让用户等太久。
     _thinkingTimer = Timer(const Duration(milliseconds: 450), () {
       if (!mounted) {
         return;
@@ -217,6 +928,253 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       }
       _stream(messageId, reply, segments);
     });
+  }
+
+  /// 真实推理路径：模型出结果 → 程序校验 → 必要时写库 → 上屏。
+  ///
+  /// 这里**没有**逐字动画：文字是真模型产出的，假装逐字生成只是演戏。
+  ///
+  /// 创建任务是唯一会锁住输入框的路径，所以必须有 **30 秒硬超时**：
+  /// 0.8B 在这台设备上生成一段完整 JSON 要几分钟，没有上限就会永久卡在
+  /// 「正在思考」。超时后请求原生停止、清状态、如实说明没有创建任务，
+  /// 数据库一个字节都不写。try/catch/finally 保证每条出口都恢复界面。
+  Future<void> _generateWithModel(
+    String messageId,
+    String requestId,
+    String text,
+  ) async {
+    // 创建任务要走原生。若上一条查询建议还在途，先停掉并等它真正返回，
+    // 否则两个 generate() 会抢同一个引擎（原生单线程池会返回 busy）。
+    // drain 期间先置 _generating，输入框保持锁住，直到本条推理结束。
+    setState(() => _generating = true);
+    if (_pendingSuggestions.isNotEmpty) {
+      await _drainSuggestions();
+      if (!mounted) {
+        return;
+      }
+    }
+
+    final List<String> previous = _previousUserTurns();
+    final List<String> previousAnswers = _previousAssistantReplies();
+    final AssistantReplyEngine engine = _answerEngine;
+    final int cloudVersion = _cloudVersion;
+    // 只在明确要求规划今天/明天时提供对应日程摘要；普通聊天不读取清单。
+    String planningFacts = '';
+    String planningFallback = '';
+    if (RegExp(r'帮我规划|规划一下|制定.{0,5}计划|怎么安排|如何安排|怎么复习|如何复习').hasMatch(text) &&
+        !RegExp(r'提醒我|添加|新增|创建|帮我记|记下来').hasMatch(text) &&
+        RegExp(r'今天|明天').hasMatch(text)) {
+      final DateTime day = text.contains('明天')
+          ? now.add(const Duration(days: 1))
+          : now;
+      final result = AssistantQueryEngine.build(
+        intent: AssistantQueryIntent.planToday,
+        arrangements: ArrangementStore.instance.all,
+        now: day,
+      );
+      planningFallback = AssistantQueryEngine.answerOrder(result, day);
+      final facts = result.facts;
+      planningFacts =
+          '范围：${text.contains('明天') ? '明天' : '今天'}。'
+          '${facts.length > 1200 ? '${facts.substring(0, 1200)}（摘要已截断）' : facts}';
+    }
+    _trace('transport_selected', requestId, _cloudEnabled ? 'cloud' : 'local');
+    _trace('native_generate_start', requestId, 'create_task');
+
+    AssistantDecision decision;
+    try {
+      decision = await _serialize(
+        () => cloudVersion != _cloudVersion
+            ? Future.value(
+                const AssistantDecision.unusable(
+                  '云端配置已更改，本次没有创建任务。',
+                  reason: 'stopped',
+                ),
+              )
+            : _runActive(
+                engine,
+                () => engine is CloudAssistantReplyEngine
+                    ? engine.respondWithHistory(
+                        userText: text,
+                        history: _cloudHistory(messageId),
+                        now: now,
+                        previousUserTurns: previous,
+                        previousAssistantReplies: previousAnswers,
+                        planningFacts: planningFacts,
+                        planningFallback: planningFallback,
+                      )
+                    : engine.respond(
+                        userText: text,
+                        previousUserTurns: previous,
+                        previousAssistantReplies: previousAnswers,
+                        planningFacts: planningFacts,
+                        planningFallback: planningFallback,
+                        now: now,
+                      ),
+              ),
+        timeout: const Duration(seconds: createTimeoutSeconds),
+        traceId: requestId,
+        onTimeout: () {
+          // 原生仍在算：请求停止，_inferenceTail 会等它真正返回再放行下一条。
+          _trace('stop_issued', requestId, 'create_timeout');
+          unawaited(engine.stop());
+          return AssistantDecision.unusable(
+            '本次没有创建任务，模型在规定时间内没有返回可用结果。',
+            reason: 'timeout',
+          );
+        },
+      );
+      _trace(
+        'decision_validated',
+        requestId,
+        '${decision.kind.name}:${decision.reason ?? ''}',
+      );
+      _trace(
+        'native_returned',
+        requestId,
+        decision.canCreate ? 'decision_ok' : (decision.reason ?? 'unusable'),
+      );
+    } catch (error) {
+      // 通道没返回 / 引擎抛出：不能当成"模型答得不好"，要如实说失败。
+      decision = AssistantDecision.unusable(
+        '本次没有创建任务，模型推理出错。',
+        reason: 'engine_threw',
+      );
+      _trace('native_returned', requestId, 'engine_threw');
+    } finally {
+      // 所有出口（成功、超时、异常）都恢复界面；停止请求若已发出，
+      // 下一条推理仍在 _inferenceTail 上排队，不与收尾中的原生调用并发。
+      if (mounted) {
+        setState(() => _generating = false);
+      }
+      _trace('state_cleared', requestId, 'create_task');
+    }
+
+    if (!mounted) {
+      return;
+    }
+    if (cloudVersion != _cloudVersion) {
+      decision = const AssistantDecision.unusable(
+        '云端配置已更改，本次没有创建任务。',
+        reason: 'stopped',
+      );
+    }
+    await _applyDecision(messageId, requestId, _honestCreateFailure(decision));
+  }
+
+  /// 创建任务路径的失败文案：统一带上「本次没有创建任务」。
+  ///
+  /// 引擎返回的 `unusable`（推理失败 / 被停止 / 空输出 / 输出不可用）原本
+  /// 只说「本地推理没跑起来」，用户看不出这条任务到底建没建。创建路径必须
+  /// 明说没建；但 `ask`（缺项追问）是正常回复，不能套这句话。
+  AssistantDecision _honestCreateFailure(AssistantDecision decision) {
+    if (decision.canCreate || decision.kind == AssistantDecisionKind.ask) {
+      return decision;
+    }
+    const Set<String> failureReasons = <String>{
+      'engine_not_loaded',
+      'engine_failed',
+      'engine_threw',
+      'stopped',
+      'timeout',
+      'empty_output',
+      'unusable',
+    };
+    if (!failureReasons.contains(decision.reason)) {
+      return decision;
+    }
+    final String text = decision.text;
+    if (text.contains('本次没有创建任务')) {
+      return decision;
+    }
+    return AssistantDecision.unusable(
+      '本次没有创建任务，$text',
+      reason: decision.reason,
+      note: decision.note,
+    );
+  }
+
+  Future<void> _stopGenerating() async {
+    await (_activeEngine ?? _answerEngine).stop();
+    if (mounted) {
+      AppFeedback.message(context, '已请求停止生成');
+    }
+  }
+
+  /// 把校验结论落到界面；只有 [AssistantDecisionKind.createTask] 会写库。
+  ///
+  /// 文案不再在这里拼：交给 [AssistantReplyText.resolve]，页面与测试共用
+  /// 同一条规则（成功表述只在真的写成功之后出现）。
+  Future<void> _applyDecision(
+    String messageId,
+    String requestId,
+    AssistantDecision decision,
+  ) async {
+    AiCardKind? kind;
+    Object? card;
+    TaskCommitOutcome? outcome;
+
+    if (decision.canCreate && decision.itemType == null) {
+      decision = const AssistantDecision.ask(
+        '这件事应该记为任务、个人安排还是考试？',
+        reason: 'category_unclear',
+      );
+    }
+    if (decision.canCreate) {
+      outcome = await _commits.commit(
+        requestId: requestId,
+        title: decision.taskTitle!,
+        type: decision.itemType!,
+        dueAt: decision.dueAt,
+        dueHasTime: decision.dueHasTime,
+      );
+      if (!mounted) {
+        return;
+      }
+      switch (outcome.status) {
+        case TaskCommitStatus.created:
+          kind = AiCardKind.createdTask;
+          card = AiCreatedTaskPayload(
+            arrangementId: outcome.arrangement!.id,
+            title: decision.taskTitle!,
+          );
+        case TaskCommitStatus.duplicate:
+          final arrangement = outcome.arrangement;
+          if (arrangement != null) {
+            kind = AiCardKind.createdTask;
+            card = AiCreatedTaskPayload(
+              arrangementId: arrangement.id,
+              title: arrangement.arrangementTitle ?? '（无标题）',
+              note: '之前已经加过，没有重复创建',
+            );
+          }
+        case TaskCommitStatus.busy:
+        case TaskCommitStatus.failed:
+          // 都不给卡片：没有真的落地，就不该出现"查看"入口。
+          break;
+      }
+    }
+
+    final String text = AssistantReplyText.resolve(
+      decision: decision,
+      outcome: outcome,
+    );
+
+    final int i = _indexOf(messageId);
+    if (i < 0) {
+      return;
+    }
+    setState(() {
+      _messages[i] = _messages[i].copyWith(
+        text: text,
+        streaming: false,
+        pending: false,
+        cardKind: kind,
+        card: card,
+      );
+      _thinking = false;
+    });
+    _scrollToBottom();
   }
 
   /// 逐段显示。每段 200ms，一段可能是一个短句或一整行。
@@ -233,7 +1191,9 @@ class _AiAssistantPageState extends State<AiAssistantPage>
       }
     });
 
-    _streamTimer = Timer.periodic(const Duration(milliseconds: 200), (Timer timer) {
+    _streamTimer = Timer.periodic(const Duration(milliseconds: 200), (
+      Timer timer,
+    ) {
       if (!mounted) {
         timer.cancel();
         return;
@@ -293,54 +1253,14 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     _scrollToBottom();
   }
 
-  int _indexOf(String id) => _messages.indexWhere((AiChatMessage m) => m.id == id);
+  int _indexOf(String id) =>
+      _messages.indexWhere((AiChatMessage m) => m.id == id);
 
-  void _openTask(TaskItem task) {
-    // 项目二收口：AI 助手的「任务查询」卡和清单 / 概览 / 日历 / 消息
-    // 打开的是**同一条安排**，统一按稳定 ID 进 ArrangementDetailPage。
-    // 不能再用旧的 TaskDetailArgs + TaskItem 快照：那条路没有类型维度，
-    // 也看不到图片附件。卡片上的快照只用于展示，详情一律回 Store 取最新值。
+  void _openArrangementId(String id) {
     Navigator.of(context).pushNamed(
       AppRoutes.arrangementDetail,
-      arguments: ArrangementDetailArgs(id: task.id),
+      arguments: ArrangementDetailArgs(id: id),
     );
-  }
-
-  /// 「确认并设置安排」走**统一安排设置**（B7 第十一节）。
-  ///
-  /// 三条变化，都是硬要求：
-  /// 1. 不再自己构造 `TaskItem`、不再写死成「个人计划」分类；
-  /// 2. 用户必须先选类型（考试 / 任务 / 个人安排）——三类都在同一个面板里；
-  /// 3. 写入走中央 Store（`openQuickAdd` 内部就是 `ArrangementStore`），
-  ///    所以清单、概览、日历会一起出现。
-  ///
-  /// 用户取消则什么都不写，卡片仍可再点。
-  Future<void> _confirmPlan(String messageId, AiStudyPlanPayload plan) async {
-    if (_confirmed.contains(messageId)) {
-      return;
-    }
-    final bool added = await openQuickAdd(
-      context,
-      initialTitle: plan.content,
-      sheetTitle: '把建议设为安排',
-    );
-    if (!added || !mounted) {
-      return;
-    }
-    setState(() => _confirmed.add(messageId));
-  }
-
-  void _confirmAction(String messageId) {
-    if (_confirmed.contains(messageId)) {
-      return;
-    }
-    setState(() => _confirmed.add(messageId));
-    AppFeedback.message(context, '演示模式：确认流程已走完，未执行批量修改');
-  }
-
-  void _cancelAction(String messageId) {
-    setState(() => _confirmed.add(messageId));
-    AppFeedback.message(context, '已取消，数据未改动');
   }
 
   void _showHistory() {
@@ -357,8 +1277,11 @@ class _AiAssistantPageState extends State<AiAssistantPage>
               padding: const EdgeInsets.only(bottom: AppSpacing.s),
               child: Row(
                 children: <Widget>[
-                  Icon(Icons.chat_bubble_outline_rounded,
-                      size: 17, color: context.palette.textSecondary),
+                  Icon(
+                    Icons.chat_bubble_outline_rounded,
+                    size: 17,
+                    color: context.palette.textSecondary,
+                  ),
                   const SizedBox(width: AppSpacing.s),
                   Expanded(
                     child: Column(
@@ -389,15 +1312,28 @@ class _AiAssistantPageState extends State<AiAssistantPage>
     final AppPalette palette = context.palette;
     return AppScaffold(
       title: 'AI 助手',
-      subtitle: '演示模式 · 未加载本地模型，回复由预设规则生成',
+      subtitle: _sourceSubtitle,
       trailing: Row(
         children: <Widget>[
-          _HeaderIcon(
-            icon: Icons.chat_bubble_outline_rounded,
-            label: '历史会话',
-            onTap: _showHistory,
+          TextButton(
+            key: const Key('assistant-model-select'),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) =>
+                    const ModelSelectionPage(consumer: ModelConsumer.assistant),
+              ),
+            ),
+            child: const Text('更换'),
           ),
           const SizedBox(width: AppSpacing.xs),
+          if (!kReleaseMode) ...[
+            _HeaderIcon(
+              icon: Icons.chat_bubble_outline_rounded,
+              label: '历史会话',
+              onTap: _showHistory,
+            ),
+            const SizedBox(width: AppSpacing.xs),
+          ],
           _HeaderIcon(
             icon: Icons.add_comment_outlined,
             label: '新建对话',
@@ -413,12 +1349,23 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                 // 极淡网格背景：科技感只到这里，不做渐变与粒子。
                 Positioned.fill(
                   child: IgnorePointer(
-                    child: CustomPaint(painter: _GridPainter(color: palette.divider)),
+                    child: CustomPaint(
+                      painter: _GridPainter(color: palette.divider),
+                    ),
                   ),
                 ),
                 ListView.builder(
                   controller: _scroll,
-                  padding: const EdgeInsets.only(top: AppSpacing.xs, bottom: AppSpacing.l),
+                  // 回复末尾可能挂一张很高的卡片（任务/考试清单）。默认
+                  // cacheExtent（250）不会提前构建它，ListView 只能用已构建
+                  // 子项估算总高度，`maxScrollExtent` 会偏小；自动滚到底部
+                  // 就会停在卡片上沿之外，画面上留下一段空白、卡片看不见。
+                  // 预先多构建一屏半，让总高度估算包含卡片。
+                  scrollCacheExtent: ScrollCacheExtent.pixels(1600),
+                  padding: const EdgeInsets.only(
+                    top: AppSpacing.xs,
+                    bottom: AppSpacing.l,
+                  ),
                   itemCount: _messages.length + 1,
                   itemBuilder: (BuildContext context, int index) {
                     if (index == _messages.length) {
@@ -437,15 +1384,42 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   }
 
   Widget _buildFootnote(BuildContext context) {
+    final LocalModelStatus status = _model.status;
+    final bool ready = status.usable;
+    final bool loaded = status.engineLoaded;
+    if (_cloudEnabled) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 12),
+        child: Text(
+          '云端模型：对话及相关日程摘要会发送至所选服务，可能产生费用。',
+          textAlign: TextAlign.center,
+        ),
+      );
+    }
+    if (!CloudModelStore.instance.assistantUsesLocal) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 12),
+        child: Text('所选模型不可用，请重新选择模型。', textAlign: TextAlign.center),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.only(top: AppSpacing.l, bottom: AppSpacing.s),
       child: Column(
         children: <Widget>[
-          StatusTag(label: '演示对话 · 无模型推理', tone: StatusTone.neutral, compact: true),
+          StatusTag(
+            label: ready
+                ? '本地模型对话 · 不联网'
+                : (loaded ? '本地模型 · 待验证' : '未加载模型'),
+            tone: ready
+                ? StatusTone.success
+                : (loaded ? StatusTone.warning : StatusTone.neutral),
+            compact: true,
+          ),
           const SizedBox(height: AppSpacing.s),
           Text(
-            '回复由本地固定规则生成，不联网；「确认加入」会写入本机加密数据库，'
-            '关掉应用再打开也还在。',
+            ready
+                ? '本地模型已启用，创建安排前会核对内容。'
+                : (loaded ? '模型已加载，发送时将先验证。' : '选择并加载模型后即可对话。'),
             textAlign: TextAlign.center,
             style: AppTypography.caption(context),
           ),
@@ -477,68 +1451,11 @@ class _AiAssistantPageState extends State<AiAssistantPage>
   Widget _buildCard(AiChatMessage message) {
     final Object? payload = message.card;
     switch (message.cardKind) {
-      case AiCardKind.taskQuery:
-        final AiTaskQueryPayload data = payload! as AiTaskQueryPayload;
-        // 任务可能已被删掉：卡片里显示的是快照，点进去会按 id 再取最新值。
-        return AiTaskQueryCard(
-          tasks: data.tasks,
-          title: data.title,
-          subtitle: data.subtitle,
-          onOpen: _openTask,
-        );
-      case AiCardKind.examQuery:
-        final AiExamQueryPayload data = payload! as AiExamQueryPayload;
-        return AiResponseCard(
-          icon: Icons.event_note_rounded,
-          title: '近期考试',
-          subtitle: data.exams.isEmpty ? '没有未来考试' : '共 ${data.exams.length} 场',
-          child: data.exams.isEmpty
-              ? Text('日历里还没有登记未来的考试。', style: AppTypography.body(context))
-              : Column(
-                  children: <Widget>[
-                    for (final CalendarEvent exam in data.exams)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: AppSpacing.s),
-                        child: Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Text(exam.title,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: AppTypography.body(context)),
-                                  Text(
-                                    '${exam.dateLabel} · ${exam.timeRange}',
-                                    style: AppTypography.caption(context),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            StatusTag(
-                              label: '还有 ${AppDateUtils.daysUntil(exam.date, data.now)} 天',
-                              tone: StatusTone.exam,
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-        );
-      case AiCardKind.studyPlan:
-        final AiStudyPlanPayload data = payload! as AiStudyPlanPayload;
-        final bool confirmed = _confirmed.contains(message.id);
-        return AiStudyPlanCard(
-          dateLabel: data.dateLabel,
-          timeRange: data.timeRange,
-          content: data.content,
-          durationLabel: data.durationLabel,
-          conflictLabel: data.conflictLabel,
-          confirmed: confirmed,
-          onConfirm: () => _confirmPlan(message.id, data),
-          onAdjust: () => AppFeedback.comingSoon(context, feature: '调整计划'),
-        );
+      case AiCardKind.list:
+        final AiListPayload data = payload! as AiListPayload;
+        // 卡片里的行是快照；点一行按 arrangementId 再取最新值，与清单 / 日历
+        // 打开的是同一条安排。
+        return AiListCard(payload: data, onOpen: _openArrangementId);
       case AiCardKind.analysis:
         final AiAnalysisPayload data = payload! as AiAnalysisPayload;
         return AiAnalysisCard(
@@ -549,16 +1466,28 @@ class _AiAssistantPageState extends State<AiAssistantPage>
           conclusion: data.conclusion,
           rangeLabel: data.rangeLabel,
         );
-      case AiCardKind.actionConfirm:
-        final AiConfirmPayload data = payload! as AiConfirmPayload;
-        final bool confirmed = _confirmed.contains(message.id);
-        return AiActionConfirmCard(
-          operation: data.operation,
-          impact: data.impact,
-          description: data.description,
-          confirmed: confirmed,
-          onConfirm: () => _confirmAction(message.id),
-          onCancel: () => _cancelAction(message.id),
+      case AiCardKind.createdTask:
+        final AiCreatedTaskPayload data = payload! as AiCreatedTaskPayload;
+        return AiResponseCard(
+          icon: Icons.playlist_add_check_rounded,
+          title: '已加入清单',
+          subtitle: data.note ?? '点「查看」可以改时间、类型或删除',
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  data.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.body(context),
+                ),
+              ),
+              TextButton(
+                onPressed: () => _openArrangementId(data.arrangementId),
+                child: const Text('查看'),
+              ),
+            ],
+          ),
         );
       case null:
         return const SizedBox.shrink();
@@ -590,9 +1519,16 @@ class _AiAssistantPageState extends State<AiAssistantPage>
               separatorBuilder: (_, _) => const SizedBox(width: AppSpacing.s),
               itemBuilder: (BuildContext context, int index) {
                 final String command = AiMockData.quickCommands[index];
+                // 卡片点按**直接把意图交给页面**：不靠模型从这句话里猜。
+                // 这是「点了卡片却回一句『还没听出要记的是哪件事』」的根治点。
                 return _QuickChip(
                   label: command,
-                  onTap: _thinking ? null : () => _send(command),
+                  onTap: _thinking || _generating
+                      ? null
+                      : () => _send(
+                          command,
+                          AssistantQueryEngine.fromQuickCommand(command),
+                        ),
                 );
               },
             ),
@@ -626,8 +1562,9 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                             hintText: '问点什么，或粘贴一件待办…',
                             hintStyle: AppTypography.body(context)
                                 .copyWith(color: palette.textHint),
-                            contentPadding:
-                                const EdgeInsets.symmetric(vertical: 12),
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 12,
+                            ),
                           ),
                         ),
                       ),
@@ -635,12 +1572,13 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                         button: true,
                         label: '语音输入（尚未接入）',
                         child: IconButton(
-                          onPressed: () => AppFeedback.comingSoon(
-                            context,
-                            feature: '语音输入',
+                          onPressed: () =>
+                              AppFeedback.comingSoon(context, feature: '语音输入'),
+                          icon: Icon(
+                            Icons.mic_none_rounded,
+                            size: 20,
+                            color: palette.textHint,
                           ),
-                          icon: Icon(Icons.mic_none_rounded,
-                              size: 20, color: palette.textHint),
                           tooltip: '语音输入（尚未接入）',
                           splashRadius: 20,
                         ),
@@ -650,32 +1588,68 @@ class _AiAssistantPageState extends State<AiAssistantPage>
                 ),
               ),
               const SizedBox(width: AppSpacing.s),
-              ValueListenableBuilder<TextEditingValue>(
-                valueListenable: _input,
-                builder: (BuildContext context, TextEditingValue value, Widget? _) {
-                  final bool enabled = value.text.trim().isNotEmpty && !_thinking;
-                  return Semantics(
+              if (_generating || _thinking)
+                Padding(
+                  padding: const EdgeInsets.only(right: AppSpacing.s),
+                  child: Semantics(
                     button: true,
-                    label: '发送',
+                    label: '停止生成',
                     child: InkWell(
-                      onTap: enabled ? () => _send() : null,
+                      onTap: _generating ? _stopGenerating : null,
                       customBorder: const CircleBorder(),
                       child: Container(
                         width: 44,
                         height: 44,
                         decoration: BoxDecoration(
-                          color: enabled ? palette.brandFill : palette.neutralSoft,
+                          color: palette.surfaceAlt,
                           shape: BoxShape.circle,
+                          border: Border.all(color: palette.divider),
                         ),
                         child: Icon(
-                          Icons.arrow_upward_rounded,
+                          Icons.stop_rounded,
                           size: 20,
-                          color: enabled ? palette.onBrand : palette.textHint,
+                          color: _generating
+                              ? palette.danger
+                              : palette.textHint,
                         ),
                       ),
                     ),
-                  );
-                },
+                  ),
+                ),
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _input,
+                builder:
+                    (BuildContext context, TextEditingValue value, Widget? _) {
+                      final bool enabled =
+                          value.text.trim().isNotEmpty &&
+                          !_thinking &&
+                          !_generating;
+                      return Semantics(
+                        button: true,
+                        label: '发送',
+                        child: InkWell(
+                          onTap: enabled ? () => _send() : null,
+                          customBorder: const CircleBorder(),
+                          child: Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              color: enabled
+                                  ? palette.brandFill
+                                  : palette.neutralSoft,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.arrow_upward_rounded,
+                              size: 20,
+                              color: enabled
+                                  ? palette.onBrand
+                                  : palette.textHint,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
               ),
             ],
           ),
@@ -704,10 +1678,14 @@ class _AssistantBubble extends StatelessWidget {
             height: 26,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: palette.brandSoft,
+              color: const Color(0xFFFDB927),
               borderRadius: BorderRadius.circular(AppRadius.sm),
             ),
-            child: Icon(Icons.auto_awesome_rounded, size: 15, color: palette.brandInk),
+            child: Icon(
+              Icons.auto_awesome_rounded,
+              size: 15,
+              color: const Color(0xFF0A0A0A),
+            ),
           ),
           const SizedBox(width: AppSpacing.s),
           Flexible(
@@ -720,7 +1698,11 @@ class _AssistantBubble extends StatelessWidget {
                   bottomLeft: Radius.circular(AppRadius.md),
                   bottomRight: Radius.circular(AppRadius.md),
                 ),
-                border: Border.all(color: palette.divider),
+                border: Border.all(
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? palette.divider
+                      : const Color(0xFF0A0A0A),
+                ),
               ),
               padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.m,
@@ -731,15 +1713,49 @@ class _AssistantBubble extends StatelessWidget {
                   ? Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
-                        Icon(Icons.more_horiz_rounded,
-                            size: 18, color: palette.textSecondary),
+                        Icon(
+                          Icons.more_horiz_rounded,
+                          size: 18,
+                          color: palette.textSecondary,
+                        ),
                         const SizedBox(width: 6),
                         Text('正在思考…', style: AppTypography.caption(context)),
                       ],
                     )
-                  : Text(
-                      message.text,
-                      style: AppTypography.body(context).copyWith(height: 1.6),
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        AssistantMessageContent(
+                          text: message.text,
+                          style: AppTypography.body(context)
+                              .copyWith(height: 1.6),
+                        ),
+                        if (message.suggesting) ...<Widget>[
+                          const SizedBox(height: AppSpacing.s),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Icon(
+                                Icons.more_horiz_rounded,
+                                size: 16,
+                                color: palette.textSecondary,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                CloudModelStore
+                                            .instance
+                                            .assistantConfig
+                                            ?.assistantEnabled ==
+                                        true
+                                    ? '正在生成云端模型建议…（不影响继续对话）'
+                                    : '正在生成本地模型建议…（不影响继续对话）',
+                                style: AppTypography.caption(context),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
                     ),
             ),
           ),
@@ -759,10 +1775,7 @@ class _UserBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
     return Padding(
-      padding: const EdgeInsets.only(
-        left: 48,
-        bottom: AppSpacing.m,
-      ),
+      padding: const EdgeInsets.only(left: 48, bottom: AppSpacing.m),
       child: Align(
         alignment: Alignment.centerRight,
         child: Container(
@@ -781,10 +1794,8 @@ class _UserBubble extends StatelessWidget {
           ),
           child: Text(
             text,
-            style: AppTypography.body(context).copyWith(
-              color: palette.onBrand,
-              height: 1.5,
-            ),
+            style: AppTypography.body(context)
+                .copyWith(color: palette.onBrand, height: 1.5),
           ),
         ),
       ),
@@ -887,5 +1898,6 @@ class _GridPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _GridPainter oldDelegate) => oldDelegate.color != color;
+  bool shouldRepaint(covariant _GridPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

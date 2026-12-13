@@ -10,19 +10,16 @@ import '../../../design_system/components/app_buttons.dart';
 import '../../../design_system/components/app_feedback.dart';
 import '../../../design_system/components/app_search_field.dart';
 import '../../../design_system/components/app_scaffold.dart';
-import '../../../design_system/components/app_text_field.dart';
 import '../../../design_system/components/arrangement_group_header.dart';
 import '../../../design_system/components/confirm_dialog.dart';
 import '../../../design_system/components/filter_chip.dart';
 import '../../../design_system/components/state_views.dart';
-import '../../../design_system/components/status_tag.dart';
 import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
 import '../../../navigation/navigation_config.dart';
 import '../../../shared/data/arrangement_progress.dart';
 import '../../../shared/data/arrangement_store.dart';
 import '../../../shared/models/arrangement.dart';
-import '../../quick_add/presentation/quick_add_fab.dart';
 import 'arrangement_presentation.dart';
 import 'widgets/arrangement_card.dart';
 import 'widgets/arrangement_completion_motion.dart';
@@ -71,13 +68,13 @@ enum _TaskGroup {
   /// 原来的「接下来」把「明天交」和「下个月再看」放在一起，
   /// 用户扫一遍分不出哪件事真的急。
   String get label => switch (this) {
-        _TaskGroup.overdue => '已逾期',
-        _TaskGroup.today => '今天',
-        _TaskGroup.soon => '即将到期（3 天内）',
-        _TaskGroup.future => '未来',
-        _TaskGroup.noDue => '无截止时间',
-        _TaskGroup.completed => '已完成',
-      };
+    _TaskGroup.overdue => '已逾期',
+    _TaskGroup.today => '今天',
+    _TaskGroup.soon => '即将到期（3 天内）',
+    _TaskGroup.future => '未来',
+    _TaskGroup.noDue => '无截止时间',
+    _TaskGroup.completed => '已完成',
+  };
 }
 
 /// 清单页（V2.7 B4 起直接读 [ArrangementStore]）。
@@ -126,8 +123,6 @@ class _TasksPageState extends State<TasksPage>
     with TodayAwareMixin<TasksPage>, TickerProviderStateMixin {
   final ArrangementStore _store = ArrangementStore.instance;
   final TextEditingController _searchController = TextEditingController();
-  final TextEditingController _quickAddController = TextEditingController();
-  final FocusNode _quickAddFocus = FocusNode();
 
   String _query = '';
   TaskFilter _filter = TaskFilter.all;
@@ -152,8 +147,9 @@ class _TasksPageState extends State<TasksPage>
       _items.where(_matches).toList(growable: false);
 
   /// 当前结果里选中的数量（用于判断"全选"还是"取消全选"）。
-  int get _selectedInVisibleCount =>
-      _visibleItems.where((Arrangement a) => _selectedIds.contains(a.id)).length;
+  int get _selectedInVisibleCount => _visibleItems
+      .where((Arrangement a) => _selectedIds.contains(a.id))
+      .length;
 
   /// 完成动效（B5 起抽成共享组件，与概览页同一套时序）。
   ///
@@ -188,8 +184,6 @@ class _TasksPageState extends State<TasksPage>
     _store.removeListener(_onStoreChanged);
     _motion.dispose();
     _searchController.dispose();
-    _quickAddController.dispose();
-    _quickAddFocus.dispose();
     // 页面销毁时若还在批量模式，必须把 FAB 恢复，否则工作台会永久没了添加入口。
     if (checklistBatchMode.value) {
       checklistBatchMode.value = false;
@@ -265,90 +259,6 @@ class _TasksPageState extends State<TasksPage>
     );
   }
 
-  /// 快速添加：只在内存里加一条任务，不写数据库。
-  ///
-  /// **不设置截止时间**：用户只输入了名称，我们没有任何理由替他编一个
-  /// 「一小时后」出来。这类安排会显示「未设置截止时间」，
-  /// 也不会被判成逾期。
-  ///
-  /// 快速路径固定建「任务」：输入框上写的就是「任务名称」。要建考试或
-  /// 个人安排走下面的「添加任务 · 设置时间等」，那里有三类选择。
-  Future<void> _quickAdd() async {
-    final String text = _quickAddController.text.trim();
-    if (text.isEmpty) {
-      // 空输入不创建任何东西，只提示一次，避免“点了没反应”。
-      AppFeedback.message(context, '先输入任务名称再添加');
-      return;
-    }
-    // 提交中不接受第二次点击：连点两下会变成两条一模一样的安排。
-    if (_store.hasPendingWrites) {
-      return;
-    }
-    final Arrangement created;
-    try {
-      created = await _store.createArrangement(
-        type: ArrangementType.task,
-        title: text,
-      );
-    } on LocalWriteException {
-      // 写库失败：输入框里的字**不清空**，用户可以直接再点一次重试。
-      if (mounted) {
-        AppFeedback.writeFailed(context);
-      }
-      return;
-    }
-    if (!mounted) {
-      return;
-    }
-    // 新安排加进来后若当前筛选/搜索看不到它，就一起清掉，
-    // 保证「加了却看不见」这种事不会发生。
-    if (!_matches(created)) {
-      setState(() {
-        _filter = TaskFilter.all;
-        _query = '';
-        _searchController.clear();
-      });
-    }
-    _quickAddController.clear();
-    _quickAddFocus.unfocus();
-    // 这里的「已添加」是**提交成功之后**才说的（V2.8 R1）。
-    AppFeedback.message(
-      context,
-      '已添加「$text」· 未设截止时间 · 已保存到本机',
-    );
-  }
-
-  /// 「添加任务」：打开全局统一快速添加面板，并带上输入栏里已经写好的名称。
-  ///
-  /// 为什么复用 [openQuickAdd] 而不是另写一套表单：面板里已经有类型 / 截止 /
-  /// 耗时 / 备注，另建一套必然长出两套不一致的行为
-  /// ——比如一处「只选日期 = 全天」，另一处补成 00:00。
-  ///
-  /// **取消时不清理输入栏**：用户写了名字、点开详细设置、发现要填的东西太多
-  /// 想退回快捷路径，那句话必须还在原处。
-  Future<void> _openDetailedAdd() async {
-    final String draft = _quickAddController.text.trim();
-    _quickAddFocus.unfocus();
-    final bool saved = await openQuickAdd(
-      context,
-      initialTitle: draft,
-      sheetTitle: '添加安排',
-      // 三类都能建，这一行不能省：从清单页进来的用户经常是要加考试。
-      showKindSelector: true,
-    );
-    if (!mounted || !saved) {
-      return;
-    }
-    // 面板里已经把这条安排写进中央数据源；这里只负责清空草稿、
-    // 并把可能挡住它的筛选条件撤掉（否则用户会以为没加成功）。
-    _quickAddController.clear();
-    setState(() {
-      _filter = TaskFilter.all;
-      _query = '';
-      _searchController.clear();
-    });
-  }
-
   /// 勾选 / 取消勾选：数据立即改，视图晚一步动。
   ///
   /// 三段节奏由 [ArrangementCompletionMotion] 提供（B5 起与概览页共用）：
@@ -361,18 +271,21 @@ class _TasksPageState extends State<TasksPage>
   ///
   /// 全程不碰滚动位置：用户在哪就在哪，不把他拽到列表底部。
   void _toggle(Arrangement arrangement) {
-    final List<Arrangement> before =
-        _items.where(_matches).toList(growable: false);
+    final List<Arrangement> before = _items
+        .where(_matches)
+        .toList(growable: false);
     final _Anchor? anchor = _anchorOf(before, arrangement.id);
-    unawaited(_motion.toggle(
-      arrangement,
-      // 找不到落点（当前筛选下看不见它）时退回「直接改状态」，
-      // 不硬塞一个假位置让卡片跳到别的组里。
-      group: anchor?.group ?? _TaskGroup.noDue,
-      index: anchor?.index ?? 0,
-      nextId: anchor?.nextId,
-      reduceMotion: context.reduceMotion || anchor == null,
-    ));
+    unawaited(
+      _motion.toggle(
+        arrangement,
+        // 找不到落点（当前筛选下看不见它）时退回「直接改状态」，
+        // 不硬塞一个假位置让卡片跳到别的组里。
+        group: anchor?.group ?? _TaskGroup.noDue,
+        index: anchor?.index ?? 0,
+        nextId: anchor?.nextId,
+        reduceMotion: context.reduceMotion || anchor == null,
+      ),
+    );
   }
 
   /// 勾选反馈：短句 + 4 秒内可撤销。
@@ -380,8 +293,9 @@ class _TasksPageState extends State<TasksPage>
   /// 撤销动作由共享动效层给（[ArrangementCompletionMotion.undo]），
   /// 这里只负责画提示条。
   void _showCompletionSnack(String message, VoidCallback? onUndo) {
-    final ScaffoldMessengerState? messenger =
-        ScaffoldMessenger.maybeOf(context);
+    final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(
+      context,
+    );
     if (messenger == null) {
       return;
     }
@@ -438,7 +352,7 @@ class _TasksPageState extends State<TasksPage>
           // V2.11：关联消息不再「留在已处理里标注已删除」，而是成对进回收站。
           // 这一点必须提前说清，否则用户会以为消息还在、或者以为会删掉别的东西。
           ? '「${arrangement.displayTitle}」和它对应的原消息会一起移入回收站，'
-              '清单和消息列表都不再显示。'
+                '清单和消息列表都不再显示。'
           : '「${arrangement.displayTitle}」会移入回收站，从清单消失。',
       footnote: '回收站里保留 7 天，期间可原样恢复；也可在提示条上撤销。',
       confirmLabel: '删除',
@@ -471,8 +385,9 @@ class _TasksPageState extends State<TasksPage>
       return;
     }
     final ({Arrangement snapshot, int index}) result = removed;
-    final ScaffoldMessengerState? messenger =
-        ScaffoldMessenger.maybeOf(context);
+    final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(
+      context,
+    );
     if (messenger == null) {
       return;
     }
@@ -558,7 +473,10 @@ class _TasksPageState extends State<TasksPage>
     if (!_selecting || _selectedIds.isEmpty || _batchBusy) {
       return;
     }
-    final Set<String> visibleIds = _items.where(_matches).map((Arrangement a) => a.id).toSet();
+    final Set<String> visibleIds = _items
+        .where(_matches)
+        .map((Arrangement a) => a.id)
+        .toSet();
     _selectedIds.retainWhere(visibleIds.contains);
   }
 
@@ -597,8 +515,9 @@ class _TasksPageState extends State<TasksPage>
     }
     setState(() => _batchBusy = true);
     try {
-      final BatchResult result =
-          await _store.completeAll(_selectedIds.toList(growable: false));
+      final BatchResult result = await _store.completeAll(
+        _selectedIds.toList(growable: false),
+      );
       if (!mounted) {
         return;
       }
@@ -607,10 +526,7 @@ class _TasksPageState extends State<TasksPage>
       final String suffix = result.skipped > 0
           ? '，${result.skipped} 项已是完成态，未重复写入'
           : '';
-      AppFeedback.message(
-        context,
-        '已完成 ${result.succeeded} 项$suffix · 已保存到本机',
-      );
+      AppFeedback.message(context, '已完成 ${result.succeeded} 项$suffix · 已保存到本机');
     } on LocalWriteException {
       if (mounted) {
         AppFeedback.writeFailed(context);
@@ -635,7 +551,8 @@ class _TasksPageState extends State<TasksPage>
     final bool? confirmed = await ConfirmDialog.show(
       context,
       title: '删除选中的 $count 项安排？',
-      message: '这 $count 项安排会移入回收站，'
+      message:
+          '这 $count 项安排会移入回收站，'
           '从清单和日历中消失；其中有消息来源的，原消息会一起进回收站。',
       footnote: '回收站里保留 7 天，期间可原样恢复；取消则不会改动任何数据。',
       confirmLabel: '删除 $count 项',
@@ -650,8 +567,9 @@ class _TasksPageState extends State<TasksPage>
 
     setState(() => _batchBusy = true);
     try {
-      final BatchResult result =
-          await _store.recycleAll(_selectedIds.toList(growable: false));
+      final BatchResult result = await _store.recycleAll(
+        _selectedIds.toList(growable: false),
+      );
       if (!mounted) {
         return;
       }
@@ -659,10 +577,7 @@ class _TasksPageState extends State<TasksPage>
       final String suffix = result.skipped > 0
           ? '，${result.skipped} 项已不在清单中，已跳过'
           : '';
-      AppFeedback.message(
-        context,
-        '已将 ${result.succeeded} 项移入回收站$suffix',
-      );
+      AppFeedback.message(context, '已将 ${result.succeeded} 项移入回收站$suffix');
     } on LocalWriteException {
       if (mounted) {
         AppFeedback.writeFailed(context);
@@ -687,148 +602,115 @@ class _TasksPageState extends State<TasksPage>
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
     final List<Arrangement> all = _items;
-    final List<Arrangement> visible =
-        all.where(_matches).toList(growable: false);
+    final List<Arrangement> visible = all
+        .where(_matches)
+        .toList(growable: false);
     // 今日进度：**全部正式安排**里 dueAt 落在今天的那些，与当前搜索/筛选无关。
     // 这是概览页原来的口径，合并后原样保留，不拿 visible 冒充全部统计。
-    final ({int completed, int pending, int overdue}) progress =
-        todayProgress(all, now);
+    final ({int completed, int pending, int overdue}) progress = todayProgress(
+      all,
+      now,
+    );
     // 停留中的卡片已经不符合筛选条件（勾完就不再是「待完成」），但它还得
     // 留在屏幕上把动画播完，所以「空列表」要连它一起算。
     final bool showEmpty = visible.isEmpty && _motion.isEmpty;
+    final bool emptyChecklist =
+        all.isEmpty && _query.trim().isEmpty && _filter == TaskFilter.all;
 
     final Widget list = ListView(
       // 普通模式底部 96 给 FAB 让位；批量模式底部 200 给批量操作条让位，
       // 保证最后一张卡片不被遮挡（指令第六节 7）。
       padding: EdgeInsets.only(bottom: _selecting ? 200 : 96),
       children: <Widget>[
-          // 概览并进来后，今日进度放在列表最上面：一眼看到「今天还剩几件」，
-          // 再往下才是可操作的安排。统计用全部正式安排，不看当前筛选。
-          TodayProgressSummary(
-            completed: progress.completed,
-            pending: progress.pending,
-            overdue: progress.overdue,
-          ),
-          const SizedBox(height: AppSpacing.m),
-          if (_searching) ...<Widget>[
-            AppSearchField(
-              controller: _searchController,
-              autofocus: true,
-              hintText: '搜索名称、备注、原文或来源',
-              onChanged: (String value) => setState(() {
-                    _query = value;
-                    _pruneSelectionToVisible();
-                  }),
-              trailing: IconButton(
-                icon: Icon(Icons.close_rounded,
-                    size: 18, color: palette.textHint),
-                tooltip: '关闭搜索',
-                onPressed: _toggleSearch,
+        // 概览并进来后，今日进度放在列表最上面：一眼看到「今天还剩几件」，
+        // 再往下才是可操作的安排。统计用全部正式安排，不看当前筛选。
+        TodayProgressSummary(
+          completed: progress.completed,
+          pending: progress.pending,
+          overdue: progress.overdue,
+        ),
+        const SizedBox(height: AppSpacing.m),
+        if (_searching) ...<Widget>[
+          AppSearchField(
+            controller: _searchController,
+            autofocus: true,
+            hintText: '搜索名称、备注、原文或来源',
+            onChanged: (String value) => setState(() {
+              _query = value;
+              _pruneSelectionToVisible();
+            }),
+            trailing: IconButton(
+              icon: Icon(
+                Icons.close_rounded,
+                size: 18,
+                color: palette.textHint,
               ),
-            ),
-            const SizedBox(height: AppSpacing.m),
-          ],
-          // 第 12 节：通栏快速添加。这里只负责「新建任务」，不参与搜索。
-          AppTextField(
-            controller: _quickAddController,
-            focusNode: _quickAddFocus,
-            hintText: '输入任务名称，按回车直接添加',
-            prefixIcon: Icons.add_rounded,
-            textInputAction: TextInputAction.done,
-            onSubmitted: (_) => _quickAdd(),
-            suffix: IconButton(
-              icon: Icon(Icons.arrow_forward_rounded,
-                  size: 18, color: palette.brandInk),
-              tooltip: '快速添加（不设截止时间）',
-              onPressed: _quickAdd,
-            ),
-          ),
-          // 需求：除了「只填名称直接添加」，清单页还要有一个**看得见**的
-          // 详细入口。它打开的是全局统一的快速添加面板（同一个组件、同一套
-          // 时间语义），只是标题写成「添加安排」，并把输入栏里的名字带进去。
-          const SizedBox(height: AppSpacing.s),
-          SecondaryButton(
-            label: '添加安排 · 考试 / 任务 / 个人',
-            icon: Icons.tune_rounded,
-            onPressed: _openDetailedAdd,
-          ),
-          const SizedBox(height: AppSpacing.s),
-          Padding(
-            padding: const EdgeInsets.only(left: 2),
-            child: Text(
-              '回车 = 只记一条任务名称（显示「未设置截止时间」，不算逾期）；'
-              '点「添加安排」可以选考试 / 任务 / 个人安排，并设时间、耗时和备注。'
-              '清单里三类都会出现，卡片上标着类型。'
-              '改动会写入本机加密数据库：日历同步变化，关掉应用再打开也还在。',
-              style: AppTypography.caption(context),
+              tooltip: '关闭搜索',
+              onPressed: _toggleSearch,
             ),
           ),
           const SizedBox(height: AppSpacing.m),
-          _chipRow(
-            <Widget>[
-              for (final TaskFilter filter in TaskFilter.values) ...<Widget>[
-                AppFilterChip(
-                  label: filter.label,
-                  selected: _filter == filter,
-                  onTap: () => setState(() {
-                    _filter = filter;
-                    _pruneSelectionToVisible();
-                  }),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sectionGap),
-          if (showEmpty)
-            EmptyState(
-              icon: Icons.task_alt_rounded,
-              title: _query.isEmpty ? '没有符合条件的安排' : '没有找到「$_query」',
-              message: _query.isEmpty
-                  ? '换个筛选条件，或在上方快速添加一条'
-                  : '换个关键词试试，或清除筛选条件',
-              actionLabel: '清除筛选条件',
-              onAction: () => setState(() {
-                _filter = TaskFilter.all;
-                _query = '';
-                _searchController.clear();
+        ],
+        _chipRow(<Widget>[
+          for (final TaskFilter filter in TaskFilter.values) ...<Widget>[
+            AppFilterChip(
+              label: filter.label,
+              selected: _filter == filter,
+              onTap: () => setState(() {
+                _filter = filter;
                 _pruneSelectionToVisible();
               }),
-            )
-          else
-            _buildGroupedList(context, visible),
-          const SizedBox(height: AppSpacing.xl),
-          Center(
-            child: StatusTag(
-              label: AppStrings.demoBadge,
-              tone: StatusTone.neutral,
             ),
-          ),
-        ],
-      );
+          ],
+        ]),
+        const SizedBox(height: AppSpacing.sectionGap),
+        if (showEmpty && emptyChecklist)
+          const EmptyState(
+            icon: Icons.task_alt_rounded,
+            title: '清单是空的',
+          )
+        else if (showEmpty)
+          EmptyState(
+            icon: Icons.task_alt_rounded,
+            title: _query.isEmpty ? '没有符合条件的安排' : '没有找到「$_query」',
+            message: _query.isEmpty ? '换个筛选条件，或点击右下角添加' : '换个关键词试试，或清除筛选条件',
+            actionLabel: '清除筛选条件',
+            onAction: () => setState(() {
+              _filter = TaskFilter.all;
+              _query = '';
+              _searchController.clear();
+              _pruneSelectionToVisible();
+            }),
+          )
+        else
+          _buildGroupedList(context, visible),
+        const SizedBox(height: AppSpacing.xl),
+      ],
+    );
 
     // 顶层工具条：批量模式 vs 普通浏览。两者视觉明确区分（指令第六节 1）。
     final Widget toolbar = _selecting
         ? _batchToolbar(context, palette, visible.length)
         : (widget.embedded
-            ? Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      '共 ${all.length} 项 · ${AppStrings.demoBadge}',
-                      style: AppTypography.caption(context),
+              ? Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        '共 ${all.length} 项',
+                        style: AppTypography.caption(context),
+                      ),
                     ),
-                  ),
-                  // 显式"选择"入口 + 长按卡片，两种方式都能进批量（指令 3.1）。
-                  IconButton(
-                    tooltip: '批量选择',
-                    onPressed: all.isEmpty ? null : _enterSelection,
-                    icon: const Icon(Icons.checklist_rounded),
-                    color: palette.textSecondary,
-                  ),
-                  _searchButton(context, palette),
-                ],
-              )
-            : const SizedBox.shrink());
+                    // 显式"选择"入口 + 长按卡片，两种方式都能进批量（指令 3.1）。
+                    IconButton(
+                      tooltip: '批量选择',
+                      onPressed: all.isEmpty ? null : _enterSelection,
+                      icon: const Icon(Icons.checklist_rounded),
+                      color: palette.textSecondary,
+                    ),
+                    _searchButton(context, palette),
+                  ],
+                )
+              : const SizedBox.shrink());
 
     // 批量操作条固定在列表下方，不遮挡 FAB / 底部导航 / 末卡。
     final Widget body = Column(
@@ -845,7 +727,7 @@ class _TasksPageState extends State<TasksPage>
       showHeader: !widget.embedded,
       useSafeArea: !widget.embedded,
       title: AppStrings.checklist,
-      subtitle: '共 ${all.length} 项 · ${AppStrings.demoBadge}',
+      subtitle: '共 ${all.length} 项',
       // 非嵌入模式（独立整页）时，右上角放选择 + 搜索；
       // 批量模式改由页内工具条承担；嵌入模式的工具条已在 body 顶部。
       trailing: widget.embedded || _selecting
@@ -989,8 +871,9 @@ class _TasksPageState extends State<TasksPage>
   Map<_TaskGroup, List<Arrangement>> _splitGroups(Iterable<Arrangement> items) {
     final Map<_TaskGroup, List<Arrangement>> groups =
         <_TaskGroup, List<Arrangement>>{
-      for (final _TaskGroup group in _TaskGroup.values) group: <Arrangement>[],
-    };
+          for (final _TaskGroup group in _TaskGroup.values)
+            group: <Arrangement>[],
+        };
     for (final Arrangement a in items) {
       final ArrangementStatus status = arrangementStatusOf(a, now);
       if (status == ArrangementStatus.completed) {
@@ -1133,9 +1016,7 @@ class _TasksPageState extends State<TasksPage>
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.itemGap),
       // 批量模式不套完成动效：选中态切换走的是选择逻辑，不是单条完成动画。
-      child: _selecting
-          ? card
-          : _motion.wrap(card, arrangement.id),
+      child: _selecting ? card : _motion.wrap(card, arrangement.id),
     );
   }
 

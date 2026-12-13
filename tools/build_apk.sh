@@ -62,11 +62,17 @@ fi
 if [ "$MODE" = "internal" ]; then
   # 用 flutter 的 --android-project-arg 直接透传 -P，比环境变量可靠：
   # ORG_GRADLE_PROJECT_* 在复用 Gradle daemon 时不一定能被重新读取。
-  GRADLE_ARGS=(--android-project-arg allowDebugSigning=true)
+  #
+  # disable-abi-filtering 是必需的，不是可选优化：不加它，Flutter 插件会把
+  # abiFilters 改写成 [arm64-v8a, armeabi-v7a, x86_64]，externalNativeBuild
+  # 就会连 32 位也编一遍，而这台机器上 clang 编 armeabi-v7a 的 llama.cpp
+  # unity 文件会直接崩（BUILD FAILED，无 C++ 报错）。本项目不发 32 位包。
+  GRADLE_ARGS=(--android-project-arg allowDebugSigning=true
+               --android-project-arg disable-abi-filtering=true)
   echo "==> 内部测试构建（debug 证书，产物不可发布）"
   OUT_NAME="TaskFlow-v${VERSION_NAME}-internal.apk"
 else
-  GRADLE_ARGS=()
+  GRADLE_ARGS=(--android-project-arg disable-abi-filtering=true)
   echo "==> 正式构建（使用 android/key.properties 指定的证书）"
   OUT_NAME="TaskFlow-v${VERSION_NAME}-release.apk"
 fi

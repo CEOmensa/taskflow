@@ -233,14 +233,6 @@ class _ImportMessagePageState extends State<ImportMessagePage> {
                   icon: Icons.inbox_rounded,
                   onPressed: _submit,
                 ),
-                const SizedBox(height: AppSpacing.m),
-                Center(
-                  child: Text(
-                    AppStrings.demoOnly,
-                    textAlign: TextAlign.center,
-                    style: AppTypography.caption(context),
-                  ),
-                ),
               ],
             ),
           ),

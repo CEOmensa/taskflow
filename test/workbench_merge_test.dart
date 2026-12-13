@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:taskflow/app/app.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
-import 'package:taskflow/design_system/components/app_text_field.dart';
 import 'package:taskflow/design_system/components/filter_chip.dart';
 import 'package:taskflow/design_system/components/segmented_control.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
@@ -54,8 +53,7 @@ void main() {
       .widget<AppSegmentedControl>(find.byType(AppSegmentedControl))
       .selectedIndex;
 
-  testWidgets('顶部只有清单 / 消息，默认进清单，不再有概览的区块',
-      (WidgetTester tester) async {
+  testWidgets('顶部只有清单 / 消息，默认进清单，不再有概览的区块', (WidgetTester tester) async {
     await openApp(tester);
 
     final Finder segments = find.byType(AppSegmentedControl);
@@ -86,26 +84,22 @@ void main() {
       '晚上好',
       '今日概览',
     ]) {
-      expect(find.textContaining(gone), findsNothing,
-          reason: '「$gone」属于已取消的概览页，合并后不该再出现');
+      expect(
+        find.textContaining(gone),
+        findsNothing,
+        reason: '「$gone」属于已取消的概览页，合并后不该再出现',
+      );
     }
   });
 
-  testWidgets('今日进度在页面最上方，位于快速添加输入栏之前',
-      (WidgetTester tester) async {
+  testWidgets('今日进度仍在清单上方，两个添加入口不再显示', (WidgetTester tester) async {
     await openApp(tester);
-
-    final double progressY =
-        tester.getTopLeft(find.byType(TodayProgressSummary)).dy;
-    final double quickAddY =
-        tester.getTopLeft(find.byType(AppTextField).first).dy;
-
-    expect(progressY, lessThan(quickAddY),
-        reason: '「今日进度」要放在清单上方，先看整体再看具体安排');
+    expect(find.byType(TodayProgressSummary), findsOneWidget);
+    expect(find.text('添加一项任务'), findsNothing);
+    expect(find.text('添加安排'), findsNothing);
   });
 
-  testWidgets('只有一份安排列表：清单自己的分组，没有第二份「近期安排」',
-      (WidgetTester tester) async {
+  testWidgets('只有一份安排列表：清单自己的分组，没有第二份「近期安排」', (WidgetTester tester) async {
     await openApp(tester);
 
     // 清单的分组头在，数量只有一份；页面上不存在另一个列表标题。
@@ -114,8 +108,7 @@ void main() {
     expect(find.text('全部安排'), findsNothing);
   });
 
-  testWidgets('消息页仍可到达，导入入口还在；返回键先回清单',
-      (WidgetTester tester) async {
+  testWidgets('消息页仍可到达，导入入口还在；返回键先回清单', (WidgetTester tester) async {
     await openApp(tester);
 
     await openWorkbenchTab(tester, '消息');
@@ -132,8 +125,7 @@ void main() {
     expect(find.byType(TasksPage), findsOneWidget);
   });
 
-  testWidgets('清单页返回交由外层导航处理（不再有回概览这一步）',
-      (WidgetTester tester) async {
+  testWidgets('清单页返回交由外层导航处理（不再有回概览这一步）', (WidgetTester tester) async {
     await openApp(tester);
     expect(selectedTab(tester), 0);
 
@@ -145,8 +137,7 @@ void main() {
     expect(find.byType(TasksPage), findsOneWidget);
   });
 
-  testWidgets('两个子页都有全局快速添加按钮，列表底部给它留了位置',
-      (WidgetTester tester) async {
+  testWidgets('两个子页都有全局快速添加按钮，列表底部给它留了位置', (WidgetTester tester) async {
     await openApp(tester);
     expect(find.byType(QuickAddFab), findsOneWidget);
 
@@ -167,29 +158,31 @@ void main() {
 
     await openWorkbenchTab(tester, '消息');
     expect(find.byType(QuickAddFab), findsOneWidget);
-    expect(find.byType(QuickAddFab), findsOneWidget,
-        reason: '切页后全局添加入口仍在，且只有一份');
+    expect(
+      find.byType(QuickAddFab),
+      findsOneWidget,
+      reason: '切页后全局添加入口仍在，且只有一份',
+    );
   });
 
-  testWidgets('筛选状态在切到消息再切回、以及切底部栏目后仍保留',
-      (WidgetTester tester) async {
+  testWidgets('筛选状态在切到消息再切回、以及切底部栏目后仍保留', (WidgetTester tester) async {
     await openApp(tester);
 
     await tester.tap(find.widgetWithText(AppFilterChip, '已完成'));
     await tester.pumpAndSettle();
     expect(
-      tester.widget<AppFilterChip>(
-        find.widgetWithText(AppFilterChip, '已完成'),
-      ).selected,
+      tester
+          .widget<AppFilterChip>(find.widgetWithText(AppFilterChip, '已完成'))
+          .selected,
       isTrue,
     );
 
     await openWorkbenchTab(tester, '消息');
     await openWorkbenchTab(tester, '清单');
     expect(
-      tester.widget<AppFilterChip>(
-        find.widgetWithText(AppFilterChip, '已完成'),
-      ).selected,
+      tester
+          .widget<AppFilterChip>(find.widgetWithText(AppFilterChip, '已完成'))
+          .selected,
       isTrue,
       reason: 'KeepAlivePage 保住页面，筛选不能被重置成「全部」',
     );
@@ -200,9 +193,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(
-      tester.widget<AppFilterChip>(
-        find.widgetWithText(AppFilterChip, '已完成'),
-      ).selected,
+      tester
+          .widget<AppFilterChip>(find.widgetWithText(AppFilterChip, '已完成'))
+          .selected,
       isTrue,
       reason: '切到底部其他栏目再回来，清单筛选状态也要还在',
     );

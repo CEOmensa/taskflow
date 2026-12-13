@@ -45,29 +45,25 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('AI 模型状态面板：写明未接入，不伪造加载态',
-      (WidgetTester tester) async {
+  testWidgets('AI 模型状态面板：写明未接入，不伪造加载态', (WidgetTester tester) async {
     await openProfile(tester);
 
     expect(find.byType(AiModelStatusCard), findsOneWidget);
     expect(find.text('未加载本地模型'), findsOneWidget);
-    expect(find.text('预设规则 · 演示'), findsOneWidget);
+    expect(find.text('已就绪'), findsNothing);
     // 反面断言：任何「正在加载 / 已就绪 / 占用 xx MB」都不许出现。
     expect(find.textContaining('正在加载'), findsNothing);
     expect(find.textContaining('已就绪'), findsNothing);
     expect(find.textContaining('MB'), findsNothing);
   });
 
-  testWidgets('完整设置列表：智能 / 基础 / 关于三组都在',
-      (WidgetTester tester) async {
+  testWidgets('完整设置列表：智能 / 基础 / 关于三组都在', (WidgetTester tester) async {
     await openProfile(tester);
 
     for (final String group in <String>['智能', '基础', '关于']) {
       expect(find.text(group), findsOneWidget, reason: '缺少「$group」分组');
     }
     for (final String item in <String>[
-      'AI 模型管理',
-      'AI 自动化',
       // 「通知监听」是**通知收集**的入口（授权引导 + 来源选择 + 同步），
       // 不属于被取消的基础提醒，所以它必须还在这里。
       '通知监听',
@@ -82,12 +78,13 @@ void main() {
     }
   });
 
-  testWidgets('本轮撤下的占位入口与统计宫格都不在了',
-      (WidgetTester tester) async {
+  testWidgets('本轮撤下的占位入口与统计宫格都不在了', (WidgetTester tester) async {
     await openProfile(tester);
 
     for (final String gone in <String>[
       // 基础提醒：负责人 2026-12-02 决定本期取消。
+      'AI 模型管理',
+      'AI 自动化',
       '提醒与通知',
       '本地提醒（后续版本）',
       // 学习偏好：负责人决定本期从「我的」页面移除。
@@ -99,11 +96,7 @@ void main() {
     ]) {
       expect(find.text(gone), findsNothing, reason: '「$gone」应该已经撤下');
     }
-    expect(
-      find.byType(DataManageGrid),
-      findsNothing,
-      reason: '数据管理统计宫格整块撤下',
-    );
+    expect(find.byType(DataManageGrid), findsNothing, reason: '数据管理统计宫格整块撤下');
     expect(
       find.textContaining('清理演示数据'),
       findsNothing,
@@ -111,24 +104,14 @@ void main() {
     );
   });
 
-  testWidgets('通知收集与回收站两个真实入口都还在',
-      (WidgetTester tester) async {
+  testWidgets('通知收集与回收站两个真实入口都还在', (WidgetTester tester) async {
     await openProfile(tester);
 
-    expect(
-      find.text('通知监听'),
-      findsOneWidget,
-      reason: '通知收集是另一项能力，入口必须保留',
-    );
-    expect(
-      find.text('回收站'),
-      findsOneWidget,
-      reason: '回收站改成独立入口，不能因为宫格撤了就没了',
-    );
+    expect(find.text('通知监听'), findsOneWidget, reason: '通知收集是另一项能力，入口必须保留');
+    expect(find.text('回收站'), findsOneWidget, reason: '回收站改成独立入口，不能因为宫格撤了就没了');
   });
 
-  testWidgets('点「回收站」：进的是真回收站页面，不是占位页',
-      (WidgetTester tester) async {
+  testWidgets('点「回收站」：进的是真回收站页面，不是占位页', (WidgetTester tester) async {
     await openProfile(tester);
 
     await tester.tap(find.text('回收站'));
@@ -144,20 +127,19 @@ void main() {
     );
   });
 
-  testWidgets('帮助与已知限制：只说当前不发定时提醒，不再承诺后续交付',
-      (WidgetTester tester) async {
+  testWidgets('帮助与已知限制：只说当前不发定时提醒，不再承诺后续交付', (WidgetTester tester) async {
     await openProfile(tester);
 
     await tester.tap(find.text('帮助与已知限制'));
     await tester.pumpAndSettle();
 
     expect(
-      find.textContaining('按安排时间主动发送定时通知'),
+      find.textContaining('不会在安排到期时主动发送提醒'),
       findsOneWidget,
       reason: '要如实说明当前的行为',
     );
     expect(
-      find.textContaining('系统通知收集'),
+      find.textContaining('通知收集'),
       findsOneWidget,
       reason: '不能把"没有定时提醒"写成"没有通知收集"',
     );
@@ -172,12 +154,6 @@ void main() {
       findsNothing,
       reason: '「清理演示数据」按钮已撤，帮助页不能还这么写',
     );
-    // 数据安全说明必须还在。
-    expect(
-      find.textContaining('本地加密数据库'),
-      findsWidgets,
-      reason: '数据保存在本机加密库这件事必须继续写清楚',
-    );
     expect(
       find.textContaining('备份恢复'),
       findsWidgets,
@@ -185,8 +161,7 @@ void main() {
     );
   });
 
-  testWidgets('小屏 + 1.35 倍字体：面板与设置列表都不溢出',
-      (WidgetTester tester) async {
+  testWidgets('小屏 + 1.35 倍字体：面板与设置列表都不溢出', (WidgetTester tester) async {
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(320, 640);
     addTearDown(() {

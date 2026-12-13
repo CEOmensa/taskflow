@@ -203,6 +203,8 @@ object WeChatMessageFilter {
             // 空正文、缺字段：保留。
             return false
         }
+        // 用户要求：正文包含“记得”时必须进入后续消息判断。
+        if (bodies.any { it.contains("记得") }) return false
         // 支付判定放在「多段内容」检查**之前**：支付通知的信号本来就分散在
         // 标题（品牌标识）和正文（金额、结果语汇）里，不能因为有两段就漏掉。
         if (isPaymentResult(input.title, bodies)) {

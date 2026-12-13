@@ -59,3 +59,19 @@ app.*.map.json
 
 # 复验脚本的临时 UI dump（每次 dump 都会覆盖写，几十 KB × 很多个，不进 Git）
 /tools/reverify/_*.xml
+
+# 本地推理引擎源码：解压后约 203 MB，不进 Git。
+# 固定版本 b12939 / 提交 0df4073…；获取与校验方式见 third_party/README.md。
+# 该目录不进版本库，但"依赖已就位后可离线构建"仍然成立——
+# 首次准备需要一次下载，之后构建全程不需要网络。
+/third_party/llama.cpp/
+
+# 模型权重文件：几百 MB 到几 GB，绝不可能进 Git，也不随 APK 打包。
+*.gguf
+
+# 提交材料与打包产物（2026-12-13 提交用，不进仓库）
+/submission/
+/dist/
+/history/
+/历史版本/
+TaskFlow-Coze-import.zip

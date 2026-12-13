@@ -27,6 +27,7 @@ class AppFilterChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
+    final Color ink = palette.brandFill;
     final String text = count == null ? label : '$label $count';
     return Semantics(
       button: true,
@@ -38,12 +39,9 @@ class AppFilterChip extends StatelessWidget {
             : const Duration(milliseconds: 150),
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
-          color: selected ? palette.brandFill : palette.surface,
+          color: selected ? ink : palette.surface,
           borderRadius: AppRadius.buttonBorder,
-          border: Border.all(
-            color: selected ? palette.brandFill : palette.divider,
-            width: 1,
-          ),
+          border: Border.all(color: selected ? ink : palette.divider, width: 1),
         ),
         child: Material(
           type: MaterialType.transparency,
@@ -61,7 +59,7 @@ class AppFilterChip extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: AppTypography.bodyStrong(context).copyWith(
                   fontSize: 12.5,
-                  color: selected ? palette.onBrand : palette.textSecondary,
+                  color: selected ? Colors.white : palette.textSecondary,
                 ),
               ),
             ),

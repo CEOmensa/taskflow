@@ -1,0 +1,8 @@
+{
+  "round": 1,
+  "maxRounds": 5,
+  "blocked": false,
+  "baseline": "5ec1e2d",
+  "startedAt": "2026-12-01",
+  "note": "round 为当前进行中的轮次；blocked 为 true 时定时任务不再取活。baseline 是每轮验收的对比起点提交。"
+}

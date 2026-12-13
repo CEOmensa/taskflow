@@ -85,6 +85,46 @@ android {
         // 用自带的 runner，不引 androidx.test：为了验收多拉一堆依赖不值得，
         // 而且这台机器不一定能联网取依赖。
         testInstrumentationRunner = "cn.edu.cumt.taskflow.LegacySeedInstrumentation"
+
+        // ------------------------------------------------------------------
+        // v2.19 本地推理：只编两个 ABI
+        //
+        // - arm64-v8a：真机目标；
+        // - x86_64：只为模拟器验证链路。
+        //
+        // **必须配合 -Pdisable-abi-filtering=true**：Flutter 的 Gradle 插件默认会
+        // 清空并写死 abiFilters 为 [arm64-v8a, armeabi-v7a, x86_64]，那样
+        // externalNativeBuild 会连 armeabi-v7a 也编一遍（本项目不发 32 位包），
+        // 白花一分多钟并往 APK 里塞一份用不上的库。
+        //
+        // 只想验证模拟器链路时可用 -Pllm.abis=x86_64 缩短构建时间；
+        // 出正式包不要传这个参数。
+        // ------------------------------------------------------------------
+        val llmAbis = (project.findProperty("llm.abis") as String?)
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.takeIf { it.isNotEmpty() }
+            ?: listOf("arm64-v8a", "x86_64")
+        ndk {
+            abiFilters += llmAbis
+        }
+        externalNativeBuild {
+            cmake {
+                // llama.cpp 用到 C++ 异常与 STL，与 Flutter 引擎共用同一份运行时，
+                // 避免出现两个 libc++_shared 的 ODR 问题。
+                arguments += listOf("-DANDROID_STL=c++_shared")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            // 与 NDK r28 配套的 CMake 版本；写在 build 文件里，构建结果就不依赖
+            // 开发机 PATH 上碰巧是哪个 cmake。
+            version = "3.22.1"
+        }
     }
 
     signingConfigs {
@@ -106,6 +146,32 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
+        }
+
+        // ------------------------------------------------------------------
+        // 设备测试隔离（v3.1）
+        //
+        // debug 构建装成 cn.edu.cumt.taskflow.devtest，与正式包
+        // cn.edu.cumt.taskflow **完全独立**：不同的包名 → 不同的
+        // /data/data 目录 → 不同的 Android Keystore 条目 → 不同的数据库与密钥。
+        // 卸载测试包只会删 devtest 自己的数据，碰不到正式包。
+        //
+        // 为什么是 .devtest 而不是 .test：
+        //   Gradle 给仪器化测试 APK 用的是 <applicationId>.test，
+        //   即正式包的测试包本来就叫 cn.edu.cumt.taskflow.test
+        //   （见 src/androidTest 里 LegacySeedInstrumentation 的用法说明）。
+        //   再用 .test 会撞名，adb 分不清要卸载哪个。
+        //
+        // 这个后缀**只加在 debug 上**：
+        //   - release 的 applicationId、签名、升级路径一个字没动；
+        //   - flutter build apk --release 的产物仍是 cn.edu.cumt.taskflow；
+        //   - 正式用户不会看到 devtest 包，也不会被它覆盖。
+        //
+        // 代价（要说清楚）：flutter run 的 debug 包也变成 devtest 了。
+        // 这是刻意的——开发调试本来就不该往正式包的库里写东西。
+        // ------------------------------------------------------------------
+        getByName("debug") {
+            applicationIdSuffix = (project.findProperty("taskflow.testSuffix") as String?) ?: ".devtest"
         }
     }
 }

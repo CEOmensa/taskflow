@@ -18,6 +18,14 @@ import org.junit.Test
  */
 class WeChatMessageFilterTest {
 
+    @org.junit.Test
+    fun reminderIsNeverFilteredBeforeIntake() {
+        org.junit.Assert.assertFalse(WeChatMessageFilter.shouldFilter(
+            WeChatMessageFilter.Input(WeChatMessageFilter.WECHAT_PACKAGE, listOf("记得了"))))
+        org.junit.Assert.assertFalse(WeChatMessageFilter.shouldFilter(
+            WeChatMessageFilter.Input(WeChatMessageFilter.WECHAT_PACKAGE, listOf("记得明天带电脑"))))
+    }
+
     private fun wechat(vararg bodies: String): WeChatMessageFilter.Input =
         WeChatMessageFilter.Input(
             packageName = WeChatMessageFilter.WECHAT_PACKAGE,

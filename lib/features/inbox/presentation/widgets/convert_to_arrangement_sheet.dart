@@ -220,10 +220,14 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
   );
   late final TextEditingController _note = TextEditingController();
   late final TextEditingController _hours = TextEditingController(
-    text: _preset?.durationMinutes == null ? '' : '${_preset!.durationMinutes! ~/ 60}',
+    text: _preset?.durationMinutes == null
+        ? ''
+        : '${_preset!.durationMinutes! ~/ 60}',
   );
   late final TextEditingController _minutes = TextEditingController(
-    text: _preset?.durationMinutes == null ? '' : '${_preset!.durationMinutes! % 60}',
+    text: _preset?.durationMinutes == null
+        ? ''
+        : '${_preset!.durationMinutes! % 60}',
   );
 
   /// 类型：AI 给了就用 AI 的，没给就按原文里的「考试」说法预选。
@@ -452,7 +456,8 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
       setState(() {
         _submitting = false;
         _lastOutcome = outcome;
-        _submitError = '${outcome.reusedExisting ? '这条消息已有安排，本次只补存未保存的图片（名称和时间不会改）；' : '安排已创建；'}'
+        _submitError =
+            '${outcome.reusedExisting ? '这条消息已有安排，本次只补存未保存的图片（名称和时间不会改）；' : '安排已创建；'}'
             '但$which图片没存上（共 ${report.imported.length + report.failed.length} 张）：'
             '${report.firstError ?? '请重试'}。'
             '可以点「重试保存图片」只补这几张，或点取消结束。';
@@ -480,13 +485,13 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
     final ConvertSubmitOutcome? partial = _lastOutcome;
     if (partial != null && !partial.complete) {
       // 明确交代「安排已经有了，只是有几张图没存上」，不能让用户以为全没了。
-      final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
+      final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(
+        context,
+      );
       final int count = partial.imageReport.failed.length;
       messenger?.showSnackBar(
         SnackBar(
-          content: Text(
-            '安排已保存，但 $count 张图片没存上；可在安排详情页重新添加。',
-          ),
+          content: Text('安排已保存，但 $count 张图片没存上；可在安排详情页重新添加。'),
           duration: const Duration(seconds: 5),
         ),
       );
@@ -504,13 +509,7 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
     if (!_hasTime) {
       return '$day（未指定时间）';
     }
-    return '$day ${AppDateUtils.timeLabel(DateTime(
-      date.year,
-      date.month,
-      date.day,
-      _hour!,
-      _minute ?? 0,
-    ))}';
+    return '$day ${AppDateUtils.timeLabel(DateTime(date.year, date.month, date.day, _hour!, _minute ?? 0))}';
   }
 
   /// 第二行说明：这份值是哪儿来的、可不可信。
@@ -519,9 +518,7 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
       if (_edited) {
         return '已清除时间，创建后这条安排不设时间。';
       }
-      return _preset?.timeNote ??
-          _guess.note ??
-          '原文没有可识别的时间，可以手动选择日期和时间。';
+      return _preset?.timeNote ?? _guess.note ?? '原文没有可识别的时间，可以手动选择日期和时间。';
     }
     if (_edited) {
       return '已按你的修改保存，创建前可再核对一次。';
@@ -538,317 +535,326 @@ class _ConvertToArrangementSheetState extends State<ConvertToArrangementSheet> {
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
-    final String? evidence =
-        _preset != null ? _preset!.timeEvidence : _guess.evidence;
+    final String? evidence = _preset != null
+        ? _preset!.timeEvidence
+        : _guess.evidence;
     final bool fromGuess = !_edited && evidence != null && _date != null;
     // 只到日：原文（或 AI）只给了日期，没有具体几点。
     final bool dateOnly =
-        !_edited && _date != null && (_preset != null ? !_preset!.dueHasTime : !_guess.hasTime);
+        !_edited &&
+        _date != null &&
+        (_preset != null ? !_preset!.dueHasTime : !_guess.hasTime);
     return PopScope<Object?>(
       // 写入已经开始时拦住系统返回键；失败停在面板里，用户能重试或取消。
       canPop: !_submitting,
       child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        if (_preset != null) ...<Widget>[
-          Container(
-            key: const Key('convert-ai-preset'),
-            width: double.infinity,
-            padding: const EdgeInsets.all(AppSpacing.m),
-            decoration: BoxDecoration(
-              color: palette.brandSoft,
-              borderRadius: AppRadius.cardBorder,
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Icon(Icons.auto_awesome_rounded,
-                    size: AppSpacing.iconSmall, color: palette.brandInk),
-                const SizedBox(width: AppSpacing.s),
-                Expanded(
-                  child: Text(
-                    '下面是 AI 接管（本地演示规则）预填的内容。'
-                    '类型、名称、日期、时间、耗时都能改，点「创建安排」才会写入。',
-                    style: AppTypography.caption(context)
-                        .copyWith(color: palette.brandInk, height: 1.45),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppSpacing.l),
-        ],
-        Text('原消息', style: AppTypography.overline(context)),
-        const SizedBox(height: AppSpacing.s),
-        // 原文照抄，不改写、不摘要：用户要能对照自己填的名称和时间。
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(AppSpacing.l),
-          decoration: BoxDecoration(
-            color: palette.surfaceAlt,
-            borderRadius: AppRadius.cardBorder,
-            border: Border(
-              left: BorderSide(color: palette.brand, width: 3),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              // V2.18：与详情页同一套渲染——有逐条消息就按条列，
-              // 让用户在填名称时能看清「这句是谁说的」。
-              MessageBodyView(
-                text: widget.message.detail,
-                lines: widget.message.messageLines,
-                extraText: widget.message.notificationExtraText,
-                bodyMerged: widget.message.bodyMerged,
-                linesUnknown: widget.message.messageLinesUnknown,
-                fromNotification: widget.message.hasNotificationDetails,
-                showHeader: false,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (_preset != null) ...<Widget>[
+            Container(
+              key: const Key('convert-ai-preset'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(AppSpacing.m),
+              decoration: BoxDecoration(
+                color: palette.brandSoft,
+                borderRadius: AppRadius.cardBorder,
               ),
-              const SizedBox(height: AppSpacing.s),
-              // 完整来源：应用 / 类型 / 群名 / 发送人。建安排时就能看清
-              // 它将来会挂在哪条来源下，而不是建完才在卡片上看到。
-              MessageOriginBlock(
-                origin: widget.message.origin,
-                labelWidth: 56,
-                // 与详情页同一个口径：系统通知里缺的字段是「系统没给」。
-                missingSuffix: widget.originMissingSuffix,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: AppSpacing.l),
-        Text('类型', style: AppTypography.overline(context)),
-        const SizedBox(height: AppSpacing.s),
-        Wrap(
-          spacing: AppSpacing.s,
-          runSpacing: AppSpacing.s,
-          children: <Widget>[
-            for (final ArrangementType type in ArrangementType.values)
-              _TypeChoice(
-                label: type.label,
-                selected: _type == type,
-                onTap: () => setState(() => _type = type),
-              ),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.xs),
-        Text(
-          '类型按原消息里的常见说法预选（提到「考试」就先选考试），可以改。',
-          style: AppTypography.caption(context).copyWith(color: palette.textHint),
-        ),
-        const SizedBox(height: AppSpacing.l),
-        Text('安排名称', style: AppTypography.overline(context)),
-        const SizedBox(height: AppSpacing.s),
-        AppTextField(
-          controller: _title,
-          hintText: '安排名称不能为空',
-          prefixIcon: Icons.edit_outlined,
-          textInputAction: TextInputAction.done,
-          onChanged: (_) => setState(() {}),
-          onSubmitted: (_) => _submit(),
-        ),
-        const SizedBox(height: AppSpacing.l),
-        Text('日期与时间', style: AppTypography.overline(context)),
-        const SizedBox(height: AppSpacing.s),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(AppSpacing.l),
-          decoration: BoxDecoration(
-            color: palette.surfaceAlt,
-            borderRadius: AppRadius.cardBorder,
-            border: Border.all(color: palette.divider),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Row(
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Icon(
-                    _date == null
-                        ? Icons.event_busy_outlined
-                        : (_hasTime
-                            ? Icons.event_available_outlined
-                            : Icons.event_outlined),
-                    size: AppSpacing.iconSmall + 2,
-                    color: _date == null ? palette.textHint : palette.brandInk,
+                    Icons.auto_awesome_rounded,
+                    size: AppSpacing.iconSmall,
+                    color: palette.brandInk,
                   ),
                   const SizedBox(width: AppSpacing.s),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          _dueValueLabel,
-                          style: AppTypography.bodyStrong(context),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _dueStatusLabel,
-                          style: AppTypography.caption(context).copyWith(
-                            color: (!_edited && _guess.recognized && _date != null)
-                                ? palette.brandInk
-                                : palette.textHint,
-                          ),
-                        ),
-                      ],
+                    child: Text(
+                      '下面是 AI 接管预填的内容。'
+                      '类型、名称、日期、时间、耗时都能改，点「创建安排」才会写入。',
+                      style: AppTypography.caption(context)
+                          .copyWith(color: palette.brandInk, height: 1.45),
                     ),
                   ),
                 ],
               ),
-              if (fromGuess) ...<Widget>[
+            ),
+            const SizedBox(height: AppSpacing.l),
+          ],
+          Text('原消息', style: AppTypography.overline(context)),
+          const SizedBox(height: AppSpacing.s),
+          // 原文照抄，不改写、不摘要：用户要能对照自己填的名称和时间。
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(AppSpacing.l),
+            decoration: BoxDecoration(
+              color: palette.surfaceAlt,
+              borderRadius: AppRadius.cardBorder,
+              border: Border(left: BorderSide(color: palette.brand, width: 3)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                // V2.18：与详情页同一套渲染——有逐条消息就按条列，
+                // 让用户在填名称时能看清「这句是谁说的」。
+                MessageBodyView(
+                  text: widget.message.detail,
+                  lines: widget.message.messageLines,
+                  extraText: widget.message.notificationExtraText,
+                  bodyMerged: widget.message.bodyMerged,
+                  linesUnknown: widget.message.messageLinesUnknown,
+                  fromNotification: widget.message.hasNotificationDetails,
+                  showHeader: false,
+                ),
                 const SizedBox(height: AppSpacing.s),
-                Text(
-                  '识别依据：「$evidence」',
-                  style: AppTypography.caption(context),
+                // 完整来源：应用 / 类型 / 群名 / 发送人。建安排时就能看清
+                // 它将来会挂在哪条来源下，而不是建完才在卡片上看到。
+                MessageOriginBlock(
+                  origin: widget.message.origin,
+                  labelWidth: 56,
+                  // 与详情页同一个口径：系统通知里缺的字段是「系统没给」。
+                  missingSuffix: widget.originMissingSuffix,
                 ),
               ],
-              if (dateOnly) ...<Widget>[
-                const SizedBox(height: AppSpacing.xs),
-                Text(
-                  '原文没有写具体几点，这里只填日期，需要的话自己补一个时间。',
-                  style: AppTypography.caption(context),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.l),
+          Text('类型', style: AppTypography.overline(context)),
+          const SizedBox(height: AppSpacing.s),
+          Wrap(
+            spacing: AppSpacing.s,
+            runSpacing: AppSpacing.s,
+            children: <Widget>[
+              for (final ArrangementType type in ArrangementType.values)
+                _TypeChoice(
+                  label: type.label,
+                  selected: _type == type,
+                  onTap: () => setState(() => _type = type),
                 ),
-              ],
-              const SizedBox(height: AppSpacing.m),
-              Wrap(
-                spacing: AppSpacing.s,
-                runSpacing: AppSpacing.s,
-                children: <Widget>[
-                  _DueAction(
-                    label: _date == null ? '选择日期' : '修改日期',
-                    icon: Icons.event_outlined,
-                    onPressed: _pickDate,
-                  ),
-                  _DueAction(
-                    // 没有日期时不允许单独选时间：那样又会替用户猜一个日期。
-                    label: _hasTime ? '修改时间' : '添加时间',
-                    icon: Icons.schedule_rounded,
-                    onPressed: _date == null ? null : _pickTime,
-                  ),
-                  if (_date != null)
-                    _DueAction(
-                      label: '清除',
-                      icon: Icons.close_rounded,
-                      onPressed: _clearDue,
+            ],
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            '类型按原消息里的常见说法预选（提到「考试」就先选考试），可以改。',
+            style: AppTypography.caption(context)
+                .copyWith(color: palette.textHint),
+          ),
+          const SizedBox(height: AppSpacing.l),
+          Text('安排名称', style: AppTypography.overline(context)),
+          const SizedBox(height: AppSpacing.s),
+          AppTextField(
+            controller: _title,
+            hintText: '安排名称不能为空',
+            prefixIcon: Icons.edit_outlined,
+            textInputAction: TextInputAction.done,
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (_) => _submit(),
+          ),
+          const SizedBox(height: AppSpacing.l),
+          Text('日期与时间', style: AppTypography.overline(context)),
+          const SizedBox(height: AppSpacing.s),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(AppSpacing.l),
+            decoration: BoxDecoration(
+              color: palette.surfaceAlt,
+              borderRadius: AppRadius.cardBorder,
+              border: Border.all(color: palette.divider),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Icon(
+                      _date == null
+                          ? Icons.event_busy_outlined
+                          : (_hasTime
+                                ? Icons.event_available_outlined
+                                : Icons.event_outlined),
+                      size: AppSpacing.iconSmall + 2,
+                      color: _date == null
+                          ? palette.textHint
+                          : palette.brandInk,
                     ),
+                    const SizedBox(width: AppSpacing.s),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            _dueValueLabel,
+                            style: AppTypography.bodyStrong(context),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _dueStatusLabel,
+                            style: AppTypography.caption(context).copyWith(
+                              color:
+                                  (!_edited &&
+                                      _guess.recognized &&
+                                      _date != null)
+                                  ? palette.brandInk
+                                  : palette.textHint,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                if (fromGuess) ...<Widget>[
+                  const SizedBox(height: AppSpacing.s),
+                  Text(
+                    '识别依据：「$evidence」',
+                    style: AppTypography.caption(context),
+                  ),
                 ],
+                if (dateOnly) ...<Widget>[
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    '原文没有写具体几点，这里只填日期，需要的话自己补一个时间。',
+                    style: AppTypography.caption(context),
+                  ),
+                ],
+                const SizedBox(height: AppSpacing.m),
+                Wrap(
+                  spacing: AppSpacing.s,
+                  runSpacing: AppSpacing.s,
+                  children: <Widget>[
+                    _DueAction(
+                      label: _date == null ? '选择日期' : '修改日期',
+                      icon: Icons.event_outlined,
+                      onPressed: _pickDate,
+                    ),
+                    _DueAction(
+                      // 没有日期时不允许单独选时间：那样又会替用户猜一个日期。
+                      label: _hasTime ? '修改时间' : '添加时间',
+                      icon: Icons.schedule_rounded,
+                      onPressed: _date == null ? null : _pickTime,
+                    ),
+                    if (_date != null)
+                      _DueAction(
+                        label: '清除',
+                        icon: Icons.close_rounded,
+                        onPressed: _clearDue,
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.l),
+          Text('预计耗时（可选）', style: AppTypography.overline(context)),
+          const SizedBox(height: AppSpacing.s),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: AppTextField(
+                  controller: _hours,
+                  hintText: '0',
+                  labelText: '小时',
+                  keyboardType: const TextInputType.numberWithOptions(
+                    signed: true,
+                  ),
+                  textInputAction: TextInputAction.next,
+                  onChanged: (_) => setState(() => _durationError = null),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.s),
+              Expanded(
+                child: AppTextField(
+                  controller: _minutes,
+                  hintText: '0',
+                  labelText: '分钟',
+                  keyboardType: const TextInputType.numberWithOptions(
+                    signed: true,
+                  ),
+                  textInputAction: TextInputAction.done,
+                  onChanged: (_) => setState(() => _durationError = null),
+                ),
               ),
             ],
           ),
-        ),
-        const SizedBox(height: AppSpacing.l),
-        Text('预计耗时（可选）', style: AppTypography.overline(context)),
-        const SizedBox(height: AppSpacing.s),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Expanded(
-              child: AppTextField(
-                controller: _hours,
-                hintText: '0',
-                labelText: '小时',
-                keyboardType: const TextInputType.numberWithOptions(signed: true),
-                textInputAction: TextInputAction.next,
-                onChanged: (_) => setState(() => _durationError = null),
-              ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            _durationError ?? '两格都留空就是不设耗时；耗时只影响日历里时间块的长度。',
+            style: AppTypography.caption(context).copyWith(
+              color: _durationError == null ? null : palette.dangerInk,
             ),
-            const SizedBox(width: AppSpacing.s),
-            Expanded(
-              child: AppTextField(
-                controller: _minutes,
-                hintText: '0',
-                labelText: '分钟',
-                keyboardType: const TextInputType.numberWithOptions(signed: true),
-                textInputAction: TextInputAction.done,
-                onChanged: (_) => setState(() => _durationError = null),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.xs),
-        Text(
-          _durationError ?? '两格都留空就是不设耗时；耗时只影响日历里时间块的长度。',
-          style: AppTypography.caption(context).copyWith(
-            color: _durationError == null ? null : palette.dangerInk,
           ),
-        ),
-        const SizedBox(height: AppSpacing.l),
-        Text('备注（可选）', style: AppTypography.overline(context)),
-        const SizedBox(height: AppSpacing.s),
-        AppTextField(
-          controller: _note,
-          hintText: '例如：带计算器和学生证',
-          maxLines: 2,
-          textInputAction: TextInputAction.newline,
-        ),
-        if (_canAttach) ...<Widget>[
           const SizedBox(height: AppSpacing.l),
-          Text('图片（可选）', style: AppTypography.overline(context)),
+          Text('备注（可选）', style: AppTypography.overline(context)),
           const SizedBox(height: AppSpacing.s),
-          PendingImageSection(
-            key: _imageKey,
-            picker: widget.picker,
-            discardTemp: widget.discardTemp,
-            keyPrefix: 'convert-image',
-            onChanged: _onImagesChanged,
+          AppTextField(
+            controller: _note,
+            hintText: '例如：带计算器和学生证',
+            maxLines: 2,
+            textInputAction: TextInputAction.newline,
           ),
-        ],
-        const SizedBox(height: AppSpacing.l),
-        Wrap(
-          spacing: AppSpacing.s,
-          runSpacing: AppSpacing.s,
-          children: <Widget>[
-            StatusTag(label: '类型：${_type.label}', tone: StatusTone.brand),
-            const StatusTag(
-                label: '保存到本机', tone: StatusTone.neutral),
+          if (_canAttach) ...<Widget>[
+            const SizedBox(height: AppSpacing.l),
+            Text('图片（可选）', style: AppTypography.overline(context)),
+            const SizedBox(height: AppSpacing.s),
+            PendingImageSection(
+              key: _imageKey,
+              picker: widget.picker,
+              discardTemp: widget.discardTemp,
+              keyPrefix: 'convert-image',
+              onChanged: _onImagesChanged,
+            ),
           ],
-        ),
-        if (_submitError != null) ...<Widget>[
+          const SizedBox(height: AppSpacing.l),
+          Wrap(
+            spacing: AppSpacing.s,
+            runSpacing: AppSpacing.s,
+            children: <Widget>[
+              StatusTag(label: '类型：${_type.label}', tone: StatusTone.brand),
+              const StatusTag(label: '保存到本机', tone: StatusTone.neutral),
+            ],
+          ),
+          if (_submitError != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.m),
+            Text(
+              _submitError!,
+              style: AppTypography.caption(context)
+                  .copyWith(color: palette.dangerInk),
+            ),
+          ],
+          const SizedBox(height: AppSpacing.l),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: SecondaryButton(
+                  label: '取消',
+                  height: AppSpacing.smallButtonHeight + 4,
+                  onPressed: _submitting ? null : _cancel,
+                ),
+              ),
+              const SizedBox(width: AppSpacing.m),
+              Expanded(
+                child: PrimaryButton(
+                  label: _submitting
+                      ? '正在创建…'
+                      : (_lastOutcome == null || _lastOutcome!.complete
+                            ? '创建安排'
+                            : '重试保存图片'),
+                  height: AppSpacing.smallButtonHeight + 4,
+                  icon: Icons.playlist_add_check_rounded,
+                  onPressed: _canSubmit ? _submit : null,
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: AppSpacing.m),
           Text(
-            _submitError!,
-            style: AppTypography.caption(context)
-                .copyWith(color: palette.dangerInk),
+            '请核对名称和时间。保存后，安排会出现在清单和日历中。',
+            style: AppTypography.caption(context),
           ),
         ],
-        const SizedBox(height: AppSpacing.l),
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: SecondaryButton(
-                label: '取消',
-                height: AppSpacing.smallButtonHeight + 4,
-                onPressed: _submitting ? null : _cancel,
-              ),
-            ),
-            const SizedBox(width: AppSpacing.m),
-            Expanded(
-              child: PrimaryButton(
-                label: _submitting
-                    ? '正在创建…'
-                    : (_lastOutcome == null || _lastOutcome!.complete
-                        ? '创建安排'
-                        : '重试保存图片'),
-                height: AppSpacing.smallButtonHeight + 4,
-                icon: Icons.playlist_add_check_rounded,
-                onPressed: _canSubmit ? _submit : null,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.m),
-        Text(
-          '确认后这条消息变成已处理，安排同时出现在清单和日历里；'
-          '原消息与来源不变，随时能在已处理列表里回看。名称和时间由固定规则'
-          '预填，都可以改。选好的图片会在安排保存后加密入库；全部成功才关闭面板，'
-          '有图片没存上会明确告诉你是第几张，可以只重试那几张。'
-          '不调用在线服务，也没有接入本地 AI。',
-          style: AppTypography.caption(context),
-        ),
-      ],
       ),
     );
   }

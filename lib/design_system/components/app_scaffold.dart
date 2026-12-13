@@ -107,7 +107,7 @@ class AppScaffold extends StatelessWidget {
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: AppTheme.overlayStyle(Theme.of(context).brightness),
-      child: ColoredBox(
+      child: Material(
         color: palette.background,
         child: useSafeArea
             ? SafeArea(bottom: false, child: _withKeyboardDismiss(context, content))

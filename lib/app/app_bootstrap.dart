@@ -8,9 +8,8 @@
 /// 1. 取数据库口令（Keystore 解包，失败就停在这里）
 /// 2. 打开加密数据库（失败就停在这里，绝不删库重建）
 /// 3. 建仓储
-/// 4. 首次安装？写演示种子并打标记
-/// 5. 把数据灌进 ArrangementStore（页面照旧读它）
-/// 6. runApp
+/// 4. 从数据库加载安排与设置
+/// 5. runApp
 /// ```
 ///
 /// 任何一步失败，都进入"明确的错误页"，而不是带着半截状态启动——
@@ -30,10 +29,14 @@ import '../data/local/app_database.dart';
 import '../data/models/persistence_models.dart';
 import '../data/notifications/notification_gateway.dart';
 import '../data/notifications/notification_ingest.dart';
+import '../data/notifications/notification_review_repository.dart';
+import '../data/notifications/notification_wake_coordinator.dart';
 import '../data/repositories/repositories.dart';
 import '../data/repositories/sqlite_repositories.dart';
 import '../data/security/database_key_manager.dart';
 import '../shared/data/arrangement_store.dart';
+import '../features/ai_takeover/data/ai_takeover_store.dart';
+import '../features/ai_cloud/data/cloud_model_store.dart';
 import 'app.dart';
 import 'database_error_app.dart';
 
@@ -86,10 +89,6 @@ class AppFailed extends AppStartup {
   final DatabaseOpenFailure failure;
 }
 
-/// 演示种子的版本标记。改种子内容时 +1，但**不要**因此重灌用户数据。
-const String kSeedVersionKey = 'seed_version';
-const String kSeedVersionValue = '1';
-
 class AppBootstrap {
   const AppBootstrap._();
 
@@ -119,31 +118,16 @@ class AppBootstrap {
           SqliteNotificationReceiptRepository(context);
 
       // 附件的文件层。构造本身不碰磁盘，真正的读写发生在第一次用时。
-      final AttachmentService attachmentService =
-          AttachmentService(repository: attachmentRepository);
-
-      final bool firstInstall =
-          (await settingsRepository.read(kSeedVersionKey)) == null;
+      final AttachmentService attachmentService = AttachmentService(
+        repository: attachmentRepository,
+      );
 
       await ArrangementStore.instance.loadFromRepository(
         arrangementRepository,
-        // 只在"第一次安装"时写演示数据。
-        // 判断依据是设置里的标记，不是"表是否为空"——
-        // 用户把数据全删光之后，下次启动不该又冒出一堆演示任务。
-        seedIfEmpty:
-            firstInstall ? ArrangementStore.buildInitialSeed() : null,
       );
 
-      if (firstInstall) {
-        await settingsRepository.write(kSeedVersionKey, kSeedVersionValue);
-        await logRepository.append(OperationLogEntry(
-          entityType: 'database',
-          entityId: 'init',
-          action: 'seeded',
-          detail: '首次安装写入演示数据 v$kSeedVersionValue',
-          createdAt: AppClock.now(),
-        ));
-      }
+      await AiTakeoverStore.instance.attachSettings(settingsRepository);
+      await CloudModelStore.instance.attach(settingsRepository);
 
       // 回收站过期清理（V2.7 B2 的既有行为，数据落库后照样要做）。
       // 放在加载之后：清理的是库里真实存在的记录，不是内存里的种子。
@@ -161,7 +145,9 @@ class AppBootstrap {
       final NotificationIngest ingest = NotificationIngest.attach(
         gateway: PlatformNotificationListenerGateway(),
         receipts: receiptRepository,
+        reviewRepository: SqliteNotificationReviewRepository(database.db),
       );
+      NotificationWakeCoordinator(ingest).attach();
       try {
         await ingest.pull();
       } catch (error) {
@@ -170,6 +156,10 @@ class AppBootstrap {
           debugPrint('通知收取失败：${error.runtimeType}');
         }
       }
+
+      // Existing pending messages and later committed additions are handled
+      // independently of the currently open page.
+      AiTakeoverStore.instance.startMonitoring();
 
       // 附件一致性收尾（P4a），两步都要，顺序不能反：
       //
@@ -194,34 +184,40 @@ class AppBootstrap {
         }
       }
       try {
-        final AttachmentCleanupReport reconciled =
-            await attachmentService.reconcileOrphans(
-          arrangementExists: (String id) async =>
-              await arrangementRepository.findById(id) != null,
-        );
-        final AttachmentCleanupReport swept =
-            await attachmentService.purgeOrphans();
+        final AttachmentCleanupReport reconciled = await attachmentService
+            .reconcileOrphans(
+              arrangementExists: (String id) async =>
+                  await arrangementRepository.findById(id) != null,
+            );
+        final AttachmentCleanupReport swept = await attachmentService
+            .purgeOrphans();
 
         if (reconciled.rowsRemoved > 0 || swept.filesRemoved > 0) {
-          await logRepository.append(OperationLogEntry(
-            entityType: 'attachment',
-            entityId: 'orphan',
-            action: 'swept',
-            // 只记数量，不记路径（路径可能带用户目录结构）。
-            detail: '对账删除附件 ${reconciled.rowsRemoved} 条，'
-                '清理无引用文件 ${swept.filesRemoved} 个',
-            createdAt: AppClock.now(),
-          ));
+          await logRepository.append(
+            OperationLogEntry(
+              entityType: 'attachment',
+              entityId: 'orphan',
+              action: 'swept',
+              // 只记数量，不记路径（路径可能带用户目录结构）。
+              detail:
+                  '对账删除附件 ${reconciled.rowsRemoved} 条，'
+                  '清理无引用文件 ${swept.filesRemoved} 个',
+              createdAt: AppClock.now(),
+            ),
+          );
         }
         if (!reconciled.complete || !swept.complete) {
           // 删不掉的文件不是"清理完成"：留着下次再试，并留下痕迹。
-          await logRepository.append(OperationLogEntry(
-            entityType: 'attachment',
-            entityId: 'orphan',
-            action: 'cleanup_pending',
-            detail: '待清理文件 ${reconciled.pendingFiles.length + swept.pendingFiles.length} 个',
-            createdAt: AppClock.now(),
-          ));
+          await logRepository.append(
+            OperationLogEntry(
+              entityType: 'attachment',
+              entityId: 'orphan',
+              action: 'cleanup_pending',
+              detail:
+                  '待清理文件 ${reconciled.pendingFiles.length + swept.pendingFiles.length} 个',
+              createdAt: AppClock.now(),
+            ),
+          );
         }
       } catch (error) {
         if (kDebugMode) {
@@ -229,18 +225,20 @@ class AppBootstrap {
         }
       }
 
-      return AppReady(AppServices(
-        database: database,
-        context: context,
-        arrangements: arrangementRepository,
-        messages: arrangementRepository,
-        attachments: attachmentRepository,
-        attachmentFiles: attachmentService,
-        settings: settingsRepository,
-        logs: logRepository,
-        notificationReceipts: receiptRepository,
-        notificationIngest: ingest,
-      ));
+      return AppReady(
+        AppServices(
+          database: database,
+          context: context,
+          arrangements: arrangementRepository,
+          messages: arrangementRepository,
+          attachments: attachmentRepository,
+          attachmentFiles: attachmentService,
+          settings: settingsRepository,
+          logs: logRepository,
+          notificationReceipts: receiptRepository,
+          notificationIngest: ingest,
+        ),
+      );
     } on DatabaseOpenFailure catch (failure) {
       return AppFailed(failure);
     } catch (error) {
@@ -249,12 +247,14 @@ class AppBootstrap {
       if (kDebugMode) {
         debugPrint('启动失败：${error.runtimeType}');
       }
-      return AppFailed(DatabaseOpenFailure(
-        DatabaseOpenReason.io,
-        '应用启动时遇到问题，本地数据未被修改。请重启应用；'
-        '若反复出现，请保留应用数据并反馈问题。',
-        technicalDetail: error.runtimeType.toString(),
-      ));
+      return AppFailed(
+        DatabaseOpenFailure(
+          DatabaseOpenReason.io,
+          '应用启动时遇到问题，本地数据未被修改。请重启应用；'
+          '若反复出现，请保留应用数据并反馈问题。',
+          technicalDetail: error.runtimeType.toString(),
+        ),
+      );
     }
   }
 
@@ -268,10 +268,7 @@ class AppBootstrap {
         _registerFlushOnPause();
         runApp(const TaskFlowApp());
       case AppFailed(:final failure):
-        runApp(DatabaseErrorApp(
-          failure: failure,
-          onRetry: retryAndBoot,
-        ));
+        runApp(DatabaseErrorApp(failure: failure, onRetry: retryAndBoot));
     }
   }
 
@@ -329,6 +326,7 @@ class _FlushOnPauseObserver with WidgetsBindingObserver {
     }
     try {
       await ingest.pull();
+      AiTakeoverStore.instance.retryPending();
     } catch (error) {
       if (kDebugMode) {
         debugPrint('回到前台收取通知失败：${error.runtimeType}');

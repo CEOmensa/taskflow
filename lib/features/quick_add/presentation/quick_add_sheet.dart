@@ -216,10 +216,8 @@ class QuickAddSheet extends StatefulWidget {
     return AppBottomSheet.show<QuickAddResult>(
       context,
       title: title,
-      subtitle: subtitle ??
-          (editing
-              ? '改完点保存，清单、详情和日历会一起更新'
-              : '一句话说清楚就行，识别不了的部分你还能手动改'),
+      subtitle:
+          subtitle ?? (editing ? null : '识别不了的部分还能手动添加、修改。\n添加任务、考试或个人安排。'),
       child: QuickAddSheet(
         initialKind: initialKind,
         initialTitle: initialTitle,
@@ -268,7 +266,8 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
           (_editingArrangement != null ? true : !widget.isEditing));
 
   late final TextEditingController _text = TextEditingController(
-    text: _editing?.title ??
+    text:
+        _editing?.title ??
         _editingArrangement?.arrangementTitle ??
         widget.initialTitle,
   );
@@ -449,9 +448,7 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
     } else if (hours == 0 && minutes == 0) {
       // 「不设耗时」只在**已经有耗时**的时候出现（那时才有东西可清）。
       // 新建任务时屏幕上没有这个按钮，提示就不能指着它说。
-      error = _duration == null
-          ? '至少填 1 分钟；两格都留空就是不设耗时'
-          : '至少填 1 分钟，或点「不设耗时」';
+      error = _duration == null ? '至少填 1 分钟；两格都留空就是不设耗时' : '至少填 1 分钟，或点「不设耗时」';
     }
     if (error != null) {
       setState(() => _durationError = error);
@@ -501,8 +498,7 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
           _guessNote = '$_guessNote ${result.timeNote}';
         }
       } else {
-        _guessNote = result.timeNote ??
-            '这句话里没有能落到具体某一天的时间，日期先留空——我不会替你编一个。';
+        _guessNote = result.timeNote ?? '这句话里没有能落到具体某一天的时间，日期先留空——我不会替你编一个。';
       }
 
       // 类型：只有用户没亲手选过，识别才有权改。
@@ -592,8 +588,13 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
     }
     final DateTime base = _dueAt!;
     setState(() {
-      _dueAt =
-          DateTime(base.year, base.month, base.day, picked.hour, picked.minute);
+      _dueAt = DateTime(
+        base.year,
+        base.month,
+        base.day,
+        picked.hour,
+        picked.minute,
+      );
       _dueHasTime = true;
       _guessNote = '时间已手动选择：${_two(picked.hour)}:${_two(picked.minute)}。';
     });
@@ -652,33 +653,6 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
     );
   }
 
-  /// 类型那一行的说明。null = 还没识别过，不占地方。
-  ///
-  /// 三种情形说三句不同的话，别让用户猜「为什么它没变」：
-  /// 1. 判不了 → 明确写「无法确定类型，请手动选择」；
-  /// 2. 用户手选过、识别想改 → 说明分歧，并写清「保留你的选择」；
-  /// 3. 没手选过 → 写识别结论 + 依据。
-  String? _kindNote() {
-    final ClassificationResult? result = _result;
-    if (result == null) {
-      return null;
-    }
-    if (_kindPicked && _kind != null) {
-      if (result.type == null) {
-        return '识别判不了类型，保留你选的「${_kind!.label}」。想改就点上面的胶囊。';
-      }
-      if (_kindOf(result.type) != _kind) {
-        return '识别更倾向「${result.type!.label}」，你手动选了「${_kind!.label}」，'
-            '保留你的选择（想换就点「${result.type!.label}」）。';
-      }
-      return '识别结果和你选的「${_kind!.label}」一致：${result.reason}';
-    }
-    if (result.type == null) {
-      return '无法确定类型，请手动选择：考试 / 任务 / 个人安排。';
-    }
-    return '识别为「${result.type!.label}」：${result.reason}';
-  }
-
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
@@ -688,23 +662,11 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
     final String note = stale
         ? '原文已修改，点「识别」按新内容重新识别（当前结果仍按上一次的原文）。'
         : _guessNote;
-    // 原文一变，类型的判断依据也过期了：这时只留「请重新识别」这一条，
-    // 不再显示上一次的类型理由，否则用户会以为类型已经按新原文更新过。
-    final String? kindNote = stale ? null : _kindNote();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Text(
-          widget.isEditing
-              ? '修改安排内容，保存后清单与日历一起更新'
-              // 三类都能建，标题就别只写「任务或考试」——
-              // 用户看到什么就以为能建什么。
-              : '一句话添加任务、考试或个人安排……',
-          style: AppTypography.bodyStrong(context).copyWith(fontSize: 15),
-        ),
-        const SizedBox(height: AppSpacing.s),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -748,22 +710,21 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
         ),
         // 识别结果说明只在新建时出现：编辑模式下没有识别这一步，
         // 留一行「还没有识别」等于凭空造一个不存在的问题。
-        if (!widget.isEditing) ...<Widget>[
+        if (!widget.isEditing && _result != null) ...<Widget>[
           const SizedBox(height: AppSpacing.s),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Icon(
-                _dueAt == null ? Icons.info_outline_rounded : Icons.check_circle_outline_rounded,
+                _dueAt == null
+                    ? Icons.info_outline_rounded
+                    : Icons.check_circle_outline_rounded,
                 size: 15,
                 color: _dueAt == null ? palette.textHint : palette.brandInk,
               ),
               const SizedBox(width: AppSpacing.xs),
               Expanded(
-                child: Text(
-                  note,
-                  style: AppTypography.caption(context),
-                ),
+                child: Text(note, style: AppTypography.caption(context)),
               ),
             ],
           ),
@@ -772,30 +733,6 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
 
         if (_showKinds) ...<Widget>[
           _label(context, '类型'),
-          if (kindNote != null) ...<Widget>[
-            const SizedBox(height: AppSpacing.xs),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Icon(
-                  _kind == null
-                      ? Icons.error_outline_rounded
-                      : Icons.check_circle_outline_rounded,
-                  size: 15,
-                  color: _kind == null ? palette.dangerInk : palette.brandInk,
-                ),
-                const SizedBox(width: AppSpacing.xs),
-                Expanded(
-                  child: Text(
-                    kindNote,
-                    style: AppTypography.caption(context).copyWith(
-                      color: _kind == null ? palette.dangerInk : null,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
           const SizedBox(height: AppSpacing.s),
           Wrap(
             spacing: AppSpacing.s,
@@ -836,37 +773,22 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
               label: _dueAt == null
                   ? (_kind == QuickAddKind.task ? '不设截止时间' : '不设时间')
                   : '${AppDateUtils.dayOnlyLabel(_dueAt!, AppClock.now())}'
-                      '${_dueHasTime ? ' ${_two(_dueAt!.hour)}:${_two(_dueAt!.minute)}' : '（全天）'}',
+                        '${_dueHasTime ? ' ${_two(_dueAt!.hour)}:${_two(_dueAt!.minute)}' : '（全天）'}',
               selected: _dueAt != null,
               onTap: _pickDate,
             ),
-            _Choice(label: '选时间', selected: _dueAt != null && _dueHasTime, onTap: _pickTime),
-            _Choice(label: '清空', selected: false, onTap: _dueAt == null ? null : _clearDue, disabled: _dueAt == null),
+            _Choice(
+              label: '选时间',
+              selected: _dueAt != null && _dueHasTime,
+              onTap: _pickTime,
+            ),
+            _Choice(
+              label: '清空',
+              selected: false,
+              onTap: _dueAt == null ? null : _clearDue,
+              disabled: _dueAt == null,
+            ),
           ],
-        ),
-        const SizedBox(height: AppSpacing.xs),
-        // 三种状态各说一句话。用户最容易误解的是「只选了日期」会不会被
-        // 当成当天零点——这里直接写清楚判断口径，而不是留他自己猜。
-        // 任务与「考试 / 个人安排」的判断口径不同：前者论逾期，后者论
-        // 「这段安排什么时候到」。
-        Text(
-          _dueAt == null
-              ? (_kind == QuickAddKind.task
-                  ? '不设截止时间：清单显示「未设置截止时间」，永远不会被判成逾期。'
-                  : '不设时间：这条安排只留在清单里，不占日历的时间轴。')
-              : _dueHasTime
-                  ? (_kind == QuickAddKind.task
-                      ? '保存后按 '
-                          '${AppDateUtils.dayOnlyLabel(_dueAt!, AppClock.now())} '
-                          '${_two(_dueAt!.hour)}:${_two(_dueAt!.minute)} 判断是否逾期。'
-                      : '保存后按 '
-                          '${AppDateUtils.dayOnlyLabel(_dueAt!, AppClock.now())} '
-                          '${_two(_dueAt!.hour)}:${_two(_dueAt!.minute)} '
-                          '排在日历上，勾完成表示它已经过去了。')
-                  : (_kind == QuickAddKind.task
-                      ? '只到日：显示「（全天）」，当天之内都算未逾期，过了这一天才变成「已逾期」。'
-                      : '只到日：日历上按「全天」显示，不补一个 00:00。'),
-          style: AppTypography.caption(context),
         ),
         const SizedBox(height: AppSpacing.l),
 
@@ -881,8 +803,9 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
                   controller: _hoursController,
                   hintText: '0',
                   labelText: '小时',
-                  keyboardType:
-                      const TextInputType.numberWithOptions(signed: true),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    signed: true,
+                  ),
                   textInputAction: TextInputAction.next,
                 ),
               ),
@@ -892,8 +815,9 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
                   controller: _minutesController,
                   hintText: '0',
                   labelText: '分钟',
-                  keyboardType:
-                      const TextInputType.numberWithOptions(signed: true),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    signed: true,
+                  ),
                   textInputAction: TextInputAction.done,
                   onSubmitted: (_) => _commitDuration(),
                 ),
@@ -982,11 +906,6 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
             ],
           ),
         ],
-        const SizedBox(height: AppSpacing.xs),
-        Text(
-          '只决定日历里时间块的长度，不参与逾期判断。不填也能保存。',
-          style: AppTypography.caption(context),
-        ),
         const SizedBox(height: AppSpacing.l),
 
         _label(context, '备注（可选）'),
@@ -1030,7 +949,8 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
         const SizedBox(height: AppSpacing.l),
 
         PrimaryButton(
-          label: widget.submitLabel ??
+          label:
+              widget.submitLabel ??
               (widget.isEditing
                   ? '保存修改'
                   : switch (_kind) {
@@ -1042,28 +962,6 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
                     }),
           icon: widget.isEditing ? Icons.check_rounded : Icons.add_rounded,
           onPressed: _submit,
-        ),
-        const SizedBox(height: AppSpacing.s),
-        Text(
-          widget.isEditing
-              ? '保存后立刻更新清单、详情和日历。改错了可以在提示条上撤销；'
-                  '改动会写进本机加密数据库，关掉应用再打开也还在。'
-              : switch (_kind) {
-                  null =>
-                    '类型还没定：先在上面选一个，三类都会写进清单，'
-                        '有时间的还会出现在日历。'
-                        '我不替你默认成任务——猜错了你反而要去改两遍。',
-                  QuickAddKind.task =>
-                    '保存后清单、今日进度和日历都会立刻变化，'
-                        '改动会写进本机加密数据库，关掉应用再打开也还在。',
-                  QuickAddKind.exam =>
-                    '考试会同时进清单和日历（橙色事件）——清单里要能看到它，'
-                        '否则只剩日历时容易漏。勾完成表示这场已经考过。',
-                  QuickAddKind.personal =>
-                    '个人安排会同时进清单和日历（绿色事件）。它是安排，不是催命符；'
-                        '清单里只提醒你「有这么件事」。',
-                },
-          style: AppTypography.caption(context).copyWith(color: palette.textHint),
         ),
       ],
     );
@@ -1127,10 +1025,8 @@ class _Choice extends StatelessWidget {
           ),
           child: Text(
             label,
-            style: AppTypography.bodyStrong(context).copyWith(
-              fontSize: 12.5,
-              color: foreground,
-            ),
+            style: AppTypography.bodyStrong(context)
+                .copyWith(fontSize: 12.5, color: foreground),
           ),
         ),
       ),

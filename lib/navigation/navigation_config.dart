@@ -103,6 +103,9 @@ class AppRoutes {
   /// 通知监听设置（项目五）。
   static const String notificationSettings = '/settings/notifications';
   static const String aiModel = '/ai/model';
+
+  /// 开源许可与第三方声明（llama.cpp 的 MIT 要求应用内可见）。
+  static const String openSourceLicenses = '/settings/licenses';
   static const String recycleBin = '/profile/recycle';
 }
 

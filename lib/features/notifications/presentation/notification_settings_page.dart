@@ -18,12 +18,10 @@ import '../../../design_system/typography.dart';
 ///
 /// ## 这一页要回答用户的四个问题
 ///
-/// 1. **你现在读我什么？** —— 页首那张说明卡，逐条写出来，不写"为了改善体验"
-///    这种话；
-/// 2. **现在到底有没有权限？** —— 状态卡给四档真实状态，包括"已授权但服务
+/// 1. **现在到底有没有权限？** —— 状态卡给四档真实状态，包括"已授权但服务
 ///    还没连上"这一档（真机上最常见、也最容易被误读成失败）；
-/// 3. **哪些应用会被收？** —— 来源开关，默认全关，勾了才收；
-/// 4. **收进来的在哪？** —— 「同步当前通知」与消息页入口。
+/// 2. **哪些应用会被收？** —— 来源开关，默认全关，勾了才收；
+/// 3. **收进来的在哪？** —— 「同步当前通知」与消息页入口。
 ///
 /// ## 为什么不自动检测权限变化
 ///
@@ -50,7 +48,8 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
 
   bool _loading = true;
   bool _busy = false;
-  NotificationAuthorization _auth = const NotificationAuthorization.unsupported();
+  NotificationAuthorization _auth =
+      const NotificationAuthorization.unsupported();
   Set<String> _enabled = <String>{};
 
   /// 本次进入页面后手动加过的包名。
@@ -157,8 +156,9 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     }
     setState(() => _busy = true);
     try {
-      final List<String> saved =
-          await _gateway.setEnabledSources(next.toList(growable: false));
+      final List<String> saved = await _gateway.setEnabledSources(
+        next.toList(growable: false),
+      );
       if (!mounted) {
         return;
       }
@@ -169,7 +169,10 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
       }
     } on NotificationBridgeException catch (error) {
       if (mounted) {
-        AppFeedback.message(context, error.message.isEmpty ? '保存来源设置失败。' : error.message);
+        AppFeedback.message(
+          context,
+          error.message.isEmpty ? '保存来源设置失败。' : error.message,
+        );
       }
     } finally {
       if (mounted) {
@@ -228,12 +231,9 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     final AppPalette palette = context.palette;
     return AppScaffold(
       title: '通知监听',
-      subtitle: '从 Android 系统通知里收集消息',
       body: ListView(
         padding: const EdgeInsets.only(bottom: AppSpacing.xxl),
         children: <Widget>[
-          _boundaryCard(context, palette),
-          const SizedBox(height: AppSpacing.l),
           _statusCard(context, palette),
           const SizedBox(height: AppSpacing.l),
           if (_auth.supported) ...<Widget>[
@@ -250,73 +250,6 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
             const SizedBox(height: AppSpacing.m),
             _manualAddCard(context, palette),
           ],
-          const SizedBox(height: AppSpacing.sectionGap),
-          Text(
-            '关闭某个来源后，不再接收它的新通知；已经保存的消息不会自动删除，'
-            '需要时到消息页自己处理。',
-            style: AppTypography.caption(context),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 页首：把「读什么、不读什么」摆在最前面。
-  ///
-  /// 这段文案是本项目的诚实边界，改动前先想清楚：只要有一句写大了，
-  /// 用户就会以为应用能读到完整聊天记录。
-  Widget _boundaryCard(BuildContext context, AppPalette palette) {
-    final List<String> lines = <String>[
-      '只读取 Android 系统通知栏里**已经弹出**的那条通知内容。',
-      '读取的字段：应用包名、通知标题、通知正文、通知时间，'
-          '以及系统在 MessagingStyle 里明确给出的会话名与发送人。',
-      '通知标题常常是发送人或群名，所以它只作为来源信息展示，'
-          '不会被当成消息摘要；列表标题由正文在本地生成。',
-      '拿不到的字段显示「未提供」，不会从正文里猜人名或群名。',
-      '数据只保存在本机的加密数据库里；应用没有联网权限。',
-      '不能读取微信、QQ 等应用内部的完整聊天记录——'
-          '系统通知里没有的东西，这里也没有。',
-      '随时可以在系统设置里关闭，关掉后立即停止收集。',
-    ];
-    return AppCard(
-      backgroundColor: palette.brandSoft,
-      borderColor: Colors.transparent,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Icon(Icons.shield_outlined, size: 18, color: palette.brandInk),
-              const SizedBox(width: AppSpacing.s),
-              Expanded(
-                child: Text(
-                  '开启前先说清楚',
-                  style: AppTypography.bodyStrong(context)
-                      .copyWith(color: palette.brandInk),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.m),
-          for (final String line in lines)
-            Padding(
-              padding: const EdgeInsets.only(bottom: AppSpacing.s),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text('· ', style: AppTypography.caption(context).copyWith(
-                        color: palette.brandInk,
-                      )),
-                  Expanded(
-                    child: Text(
-                      line.replaceAll('**', ''),
-                      style: AppTypography.caption(context)
-                          .copyWith(color: palette.brandInk),
-                    ),
-                  ),
-                ],
-              ),
-            ),
         ],
       ),
     );
@@ -333,10 +266,22 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     }
     final NotificationAuthState state = _auth.state;
     final (StatusTone tone, IconData icon) = switch (state) {
-      NotificationAuthState.connected => (StatusTone.success, Icons.check_circle_outline_rounded),
-      NotificationAuthState.grantedNotConnected => (StatusTone.warning, Icons.hourglass_empty_rounded),
-      NotificationAuthState.revoked => (StatusTone.neutral, Icons.lock_outline_rounded),
-      NotificationAuthState.unsupported => (StatusTone.danger, Icons.block_rounded),
+      NotificationAuthState.connected => (
+        StatusTone.success,
+        Icons.check_circle_outline_rounded,
+      ),
+      NotificationAuthState.grantedNotConnected => (
+        StatusTone.warning,
+        Icons.hourglass_empty_rounded,
+      ),
+      NotificationAuthState.revoked => (
+        StatusTone.neutral,
+        Icons.lock_outline_rounded,
+      ),
+      NotificationAuthState.unsupported => (
+        StatusTone.danger,
+        Icons.block_rounded,
+      ),
     };
 
     return AppCard(
@@ -352,27 +297,33 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
                 color: tone == StatusTone.success
                     ? palette.success
                     : tone == StatusTone.warning
-                        ? palette.warning
-                        : tone == StatusTone.danger
-                            ? palette.danger
-                            : palette.textSecondary,
+                    ? palette.warning
+                    : tone == StatusTone.danger
+                    ? palette.danger
+                    : palette.textSecondary,
               ),
               const SizedBox(width: AppSpacing.s),
               Expanded(
-                child: Text(
-                  state.label,
-                  style: AppTypography.bodyStrong(context),
-                ),
+                child: state == NotificationAuthState.grantedNotConnected
+                    ? const SizedBox.shrink()
+                    : Text(
+                        state.label,
+                        style: AppTypography.bodyStrong(context),
+                      ),
               ),
               StatusTag(
                 label: state.canReceive ? '收集中' : '未收集',
-                tone: state.canReceive ? StatusTone.success : StatusTone.neutral,
+                tone: state.canReceive
+                    ? StatusTone.success
+                    : StatusTone.neutral,
                 compact: true,
               ),
             ],
           ),
-          const SizedBox(height: AppSpacing.m),
-          Text(_statusHint(state), style: AppTypography.caption(context)),
+          if (state != NotificationAuthState.grantedNotConnected) ...<Widget>[
+            const SizedBox(height: AppSpacing.m),
+            Text(_statusHint(state), style: AppTypography.caption(context)),
+          ],
           if (_auth.lastConnectedAt != null) ...<Widget>[
             const SizedBox(height: AppSpacing.s),
             Text(
@@ -384,7 +335,8 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
             const SizedBox(height: AppSpacing.s),
             Text(
               '最近一次异常：${_errorLabel(_auth.lastError!)}',
-              style: AppTypography.caption(context).copyWith(color: palette.warning),
+              style: AppTypography.caption(context)
+                  .copyWith(color: palette.warning),
             ),
           ],
           // 被挡下的旧迁移条目：内容确实在暂存里、读得出来，只是证明不了
@@ -397,14 +349,16 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
             const SizedBox(height: AppSpacing.s),
             Text(
               _heldBackHint(),
-              style: AppTypography.caption(context).copyWith(color: palette.warning),
+              style: AppTypography.caption(context)
+                  .copyWith(color: palette.warning),
             ),
           ],
           if (_loadError != null) ...<Widget>[
             const SizedBox(height: AppSpacing.s),
             Text(
               _loadError!,
-              style: AppTypography.caption(context).copyWith(color: palette.danger),
+              style: AppTypography.caption(context)
+                  .copyWith(color: palette.danger),
             ),
           ],
           const SizedBox(height: AppSpacing.m),
@@ -413,11 +367,15 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
               Expanded(
                 child: FilledButton.tonalIcon(
                   key: const Key('notification-open-settings'),
-                  onPressed: _busy || !_auth.supported ? null : _openSystemSettings,
+                  onPressed: _busy || !_auth.supported
+                      ? null
+                      : _openSystemSettings,
                   icon: const Icon(Icons.settings_outlined, size: 18),
-                  label: Text(state == NotificationAuthState.revoked
-                      ? '去系统设置开启'
-                      : '查看系统设置'),
+                  label: Text(
+                    state == NotificationAuthState.revoked
+                        ? '去系统设置开启'
+                        : '查看系统设置',
+                  ),
                 ),
               ),
               const SizedBox(width: AppSpacing.s),
@@ -496,8 +454,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
         return '现在会收集下面勾选的来源的新通知。收到的消息进入「消息 → 待处理」，'
             '由你确认后才会变成安排。';
       case NotificationAuthState.grantedNotConnected:
-        return '权限已经有了，但系统还没把服务连上。刚授权或刚重启手机时常见，'
-            '等几秒再点右上角刷新；一直这样就去系统设置确认本应用仍被勾选。';
+        return '';
       case NotificationAuthState.revoked:
         return '还没有通知使用权。点下面的按钮打开系统设置，在「通知使用权」里勾选'
             '「消息收集」，然后返回本页。';
@@ -514,7 +471,11 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
         children: <Widget>[
           Row(
             children: <Widget>[
-              Icon(Icons.download_done_rounded, size: 18, color: palette.brandInk),
+              Icon(
+                Icons.download_done_rounded,
+                size: 18,
+                color: palette.brandInk,
+              ),
               const SizedBox(width: AppSpacing.s),
               Expanded(
                 child: Text('当前通知', style: AppTypography.bodyStrong(context)),
@@ -523,22 +484,18 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
           ),
           const SizedBox(height: AppSpacing.s),
           Text(
-            '把通知栏里现在还在的通知收一遍。只在你点这个按钮时读一次，'
-            '不会在后台反复扫描。',
-            style: AppTypography.caption(context),
-          ),
-          const SizedBox(height: AppSpacing.s),
-          Text(
             '累计已收 ${_auth.acceptedTotal} 条 · 累计丢弃 ${_auth.droppedTotal} 条'
             '${_auth.droppedInSession > 0 ? '（本次 ${_auth.droppedInSession} 条）' : ''}',
-            style: AppTypography.caption(context).copyWith(color: palette.textSecondary),
+            style: AppTypography.caption(context)
+                .copyWith(color: palette.textSecondary),
           ),
           const SizedBox(height: AppSpacing.xs),
           // 容量与丢弃必须说清楚：我们不截断正文，也绝不把「没保存」说成「已收」。
           Text(
             '单条通知上限 64 KiB、暂存总量 4 MiB。超出上限的通知不会被截断保存，'
-            '会计入上面的「丢弃」；要保留更长的内容，只能由原应用把通知写短一点。',
-            style: AppTypography.caption(context).copyWith(color: palette.textHint),
+            '会计入上面的「丢弃」。',
+            style: AppTypography.caption(context)
+                .copyWith(color: palette.textHint),
           ),
           if (_auth.corruptTotal > 0) ...<Widget>[
             const SizedBox(height: AppSpacing.xs),
@@ -576,8 +533,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
       ..._enabled.where((String pkg) => knownLabelOf(pkg) == null),
       // 刚加过又关掉的，也留在列表里，避免「一关就再也找不到」。
       ..._addedPackages.where(
-        (String pkg) =>
-            knownLabelOf(pkg) == null && !_enabled.contains(pkg),
+        (String pkg) => knownLabelOf(pkg) == null && !_enabled.contains(pkg),
       ),
     ];
 
@@ -597,8 +553,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
   ) {
     final SourceAppInfo? info = _apps[packageName];
     final bool installed = info?.installed ?? false;
-    final String name =
-        appDisplayNameOf(packageName, info?.label);
+    final String name = appDisplayNameOf(packageName, info?.label);
     final bool on = _enabled.contains(packageName);
 
     return AppCard(

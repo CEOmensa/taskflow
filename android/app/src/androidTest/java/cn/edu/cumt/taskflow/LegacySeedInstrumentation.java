@@ -65,19 +65,42 @@ import javax.crypto.SecretKey;
  * 复原一律走宿主机备份覆盖 + SHA-256 校验，步骤见
  * {@code android/app/src/androidTest/README.md}。
  *
- * <p><b>怎么跑</b>（模式与确认标记都放在应用私有目录：
- * {@code Instrumentation.getIntent()} 不在公开 SDK 里，编译不过）：
+ * <p><b>怎么跑</b>（模式与确认标记都放在**目标应用**的私有目录，
+ * 路径一律由 {@code getTargetContext().getFilesDir()} 得出，**不要在命令行里
+ * 手写 /data/data/<包名>**——写死包名正是"装的是 devtest、写的却是正式包"
+ * 这类事故的来源。下文的 {@code $DIR} 请按实际目标包现取：
+ * {@code DIR=$("$ADB" shell "run-as $PKG pwd")/files"}）：
  * <pre>
- * adb shell "echo -n unsupported  &gt; /data/data/cn.edu.cumt.taskflow/files/legacy_seed_mode"
- * adb shell "echo -n REWRITES-APP-DATA &gt; /data/data/cn.edu.cumt.taskflow/files/legacy_seed_ack"
+ * adb shell "echo -n unsupported  &gt; $DIR/legacy_seed_mode"
+ * adb shell "echo -n REWRITES-APP-DATA &gt; $DIR/legacy_seed_ack"
  * adb shell am instrument -w \
- *   cn.edu.cumt.taskflow.test/cn.edu.cumt.taskflow.LegacySeedInstrumentation
+ *   $PKG.test/cn.edu.cumt.taskflow.LegacySeedInstrumentation
  * </pre>
+ *
+ * <p><b>禁止对隔离包 {@code cn.edu.cumt.taskflow.devtest} 使用。</b>
+ * 它依赖正式包旧队列里保留的 {@code L1}/{@code L2} 行，对 devtest 跑没有意义；
+ * 更糟的是照着老文档抄 `/data/data/<包名>` 的人一旦抄错，就会把模式文件写进
+ * 另一个包。所以本工具在写任何文件之前会核对目标包名，不是正式包直接中止
+ * （见 {@link #PRODUCTION_PACKAGE}）。
  */
 public class LegacySeedInstrumentation extends Instrumentation {
 
     private static final String TAG = "LegacySeed";
     private static final String ALIAS = "taskflow.notification.spool.v1";
+
+    /**
+     * 本工具**唯一**允许的目标包。
+     *
+     * <p>它构造的是正式包旧队列的形态（`spool.bin` 尾部必须逐字是 {@code L1} /
+     * {@code L2}），对隔离包 {@code cn.edu.cumt.taskflow.devtest} 跑既没意义，
+     * 又会把"可以用它对 devtest 造数据"这个误解坐实——那正是最危险的一条路：
+     * 文档里的 {@code /data/data/<包名>} 一旦抄错，模式文件就落进了别的包。
+     *
+     * <p>所以这里做一道**在写任何文件之前**的硬闸：目标包不等于本常量就中止。
+     * 对正式包的行为与以前完全一致（包名相同 → 放行 → 原有校验照旧）。
+     */
+    public static final String PRODUCTION_PACKAGE = "cn.edu.cumt.taskflow";
+
     /** 模式文件名（放在应用私有目录，宿主机以 root 写入）。 */
     public static final String MODE_FILE = "legacy_seed_mode";
     /**
@@ -152,6 +175,30 @@ public class LegacySeedInstrumentation extends Instrumentation {
         }
     }
 
+    /**
+     * 目标包必须是正式包，否则**什么都不写**就中止。
+     *
+     * <p>为什么用 {@code context.getPackageName()} 而不是比较文件路径：
+     * 路径本来就是从目标上下文算出来的（{@code getFilesDir()}），比路径等于
+     * 自证；会比不出任何东西。真正会错的是"这个人以为自己在操作 A 包，
+     * 实际装的是 B 包"，那只有包名能发现。
+     *
+     * <p>注意：本类的 Java 包名恒为 {@code cn.edu.cumt.taskflow}（applicationId
+     * 后缀不改包名），所以这里比的是**运行时 applicationId**，devtest 构建下
+     * 会得到 {@code cn.edu.cumt.taskflow.devtest} 并被拒。
+     */
+    private void requireProductionTarget(Context context) {
+        String pkg = context.getPackageName();
+        if (PRODUCTION_PACKAGE.equals(pkg)) {
+            return;
+        }
+        throw new IllegalStateException(
+            "目标包是 " + pkg + "，不是 " + PRODUCTION_PACKAGE + "：本工具只允许对正式包运行。"
+                + "它依赖正式包旧队列里的 L1/L2 保留行，对隔离包跑没有意义；"
+                + "而且极易被「照抄文档」的人写错目录。已中止，未写任何数据文件"
+                + "（只写了本次结果文件 " + RESULT_FILE + "）。");
+    }
+
     /** 读模式；没写、写了空、写了不认识的模式，一律失败——**不猜、不默认写入**。 */
     private String readMode(Context context) throws Exception {
         File file = new File(context.getFilesDir(), MODE_FILE);
@@ -195,11 +242,15 @@ public class LegacySeedInstrumentation extends Instrumentation {
     }
 
     private String run(Context context, String mode) throws Exception {
+        // 第一道闸，也是唯一一道"跨包防护"：包名不对，连诊断模式都不跑。
+        requireProductionTarget(context);
         StringBuilder report = new StringBuilder();
         File dir = new File(context.getFilesDir(), SPOOL_DIR);
         File legacy = new File(dir, LEGACY_NAME);
         File pending = new File(dir, "pending");
 
+        report.append("package=").append(context.getPackageName()).append('\n');
+        report.append("filesDir=").append(context.getFilesDir().getAbsolutePath()).append('\n');
         report.append("uid=").append(android.os.Process.myUid()).append('\n');
         report.append("aliases=").append(listAliases()).append('\n');
         report.append("canSeeAppClass=").append(canLoad("cn.edu.cumt.taskflow.NotificationSpool")).append('\n');

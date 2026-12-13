@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../app/app_config.dart';
 import '../design_system/components/placeholder_page.dart';
+import '../features/ai_local/presentation/ai_model_page.dart';
 import '../features/inbox/presentation/import_message_page.dart';
 import '../features/inbox/presentation/processed_messages_page.dart';
+import '../features/about/presentation/open_source_licenses_page.dart';
 import '../features/notifications/presentation/notification_settings_page.dart';
 import '../features/profile/presentation/settings_pages.dart';
 import '../features/recycle/presentation/recycle_bin_page.dart';
@@ -75,11 +77,21 @@ class AppNavigation {
       case AppRoutes.recycleBin:
         return _page<Object?>(const RecycleBinPage(), settings);
 
+      case AppRoutes.aiModel:
+        // v2.19：本地模型管理。模型状态是进程级单例，从「我的」进和从
+        // 助手页的错误提示进，看到的是同一份状态。
+        return _page<Object?>(const AiModelPage(), settings);
+
       case AppRoutes.themeSettings:
         return _page<Object?>(const ThemeSettingsPage(), settings);
 
       case AppRoutes.about:
         return _page<void>(const AboutPage(), settings);
+
+      case AppRoutes.openSourceLicenses:
+        // llama.cpp 是 MIT：许可要求声明随副本一起分发。这一页就是
+        // APK 里那份声明，不是给开发者看的 README。
+        return _page<void>(const OpenSourceLicensesPage(), settings);
 
       case AppRoutes.notificationSettings:
         return _page<Object?>(

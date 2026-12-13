@@ -1,18 +1,35 @@
 name: taskflow
-description: "TaskFlow Offline 1.0 - 项目五补充：通知可靠性与多条消息对应（逐条发送人、更新不丢、确认式暂存）；V2.18.1 补修通知链路可靠性"
+description: "TaskFlow Offline 1.0 - 项目五补充：通知可靠性与多条消息对应（逐条发送人、更新不丢、确认式暂存）；V2.18.1 补修通知链路可靠性；V3.0.0 接入本地 GGUF 推理（llama.cpp）与 AI 助手任务创建"
 publish_to: 'none'
-version: 2.18.9+51
+version: 4.0.6+59
 
 environment:
   sdk: '>=3.13.0 <4.0.0'
 
-# 依赖策略：只使用 Flutter SDK 自带的包，零第三方依赖，保证完全离线可构建。
-# flutter_localizations 用于 Android 中文显示与 Material 组件（如日期选择器）中文化。
+# 依赖策略（2026-12-03 按实际改写）：
+#
+# 原来的注释写的是"只使用 Flutter SDK 自带的包，零第三方依赖"——这句话在
+# 引入 path_provider / sqflite_sqlcipher 之后就已经不成立，v2.19 接入
+# llama.cpp 之后更不能这么写。实际情况是：
+#
+#   1. Dart 运行时依赖：path_provider、sqflite_sqlcipher（都是第三方）；
+#   2. Dart dev 依赖：integration_test（SDK 自带）、sqflite_common_ffi（第三方）；
+#   3. 原生依赖：llama.cpp（MIT），以源码形式放在 third_party/llama.cpp，
+#      由 android/app/src/main/cpp/CMakeLists.txt 静态链进 libtaskflow_llm.so。
+#      固定 tag b12939 / 提交 0df4073…，来源与校验方式见 third_party/README.md。
+#      **该源码不进 Git**，首次准备需要一次下载；之后构建全程不需要网络。
+#   4. v2.19 没有新增任何第三方 Dart 包：本地推理走 MethodChannel + Kotlin + JNI。
+#
+# "离线可构建"仍然成立，但前提是依赖已就位（pub 缓存 + third_party 源码），
+# 不能理解成"空机器 clone 下来就能离线构建"。
 dependencies:
   flutter:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
+  flutter_markdown: 0.7.7+1
+  flutter_math_fork: 0.7.4
+  markdown: 7.3.0
   path_provider: ^2.1.6
   sqflite_sqlcipher: ^3.4.1
 

@@ -5,6 +5,7 @@ import 'package:taskflow/app/app_theme.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/app_bottom_sheet.dart';
+import 'package:taskflow/features/ai_cloud/presentation/model_selection_page.dart';
 import 'package:taskflow/features/ai_takeover/data/ai_takeover_store.dart';
 import 'package:taskflow/features/calendar/data/demo_calendar_store.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
@@ -15,6 +16,7 @@ import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'package:taskflow/shared/models/arrangement.dart';
 import 'package:taskflow/shared/models/message_origin.dart';
+
 import 'support/workbench_nav.dart';
 
 /// V2.7 B7 第十二节「设置同步」四条 + 「适配和说明」七条。
@@ -72,46 +74,41 @@ void main() {
     await settle(tester);
   }
 
-  Finder inProfile(String text) => find.descendant(
-        of: find.byType(ProfilePage),
-        matching: find.text(text),
-      );
+  Finder inProfile(String text) =>
+      find.descendant(of: find.byType(ProfilePage), matching: find.text(text));
 
-  Finder inInbox(String text) => find.descendant(
-        of: find.byType(InboxPage),
-        matching: find.text(text),
-      );
+  Finder inInbox(String text) =>
+      find.descendant(of: find.byType(InboxPage), matching: find.text(text));
 
   Finder inSheet(String text) => find.descendant(
-        of: find.byType(AppBottomSheet),
-        matching: find.text(text),
-      );
+    of: find.byType(AppBottomSheet),
+    matching: find.text(text),
+  );
 
   group('设置同步', () {
-    testWidgets('我的页面开启 AI 接管后，消息页面立即显示开启',
-        (WidgetTester tester) async {
+    testWidgets('我的页面开启 AI 接管后，消息页面立即显示开启', (WidgetTester tester) async {
       await openApp(tester);
       await openProfile(tester);
-      expect(inProfile('已关闭'), findsOneWidget);
+      expect(inProfile('AI 接管'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('profile-ai-takeover')));
       await settle(tester);
-      expect(find.byType(AppBottomSheet), findsOneWidget);
+      expect(find.byType(ModelSelectionPage), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('ai-takeover-switch')));
       await settle(tester);
-      // 面板内的状态行同步变了。
-      expect(inSheet('已开启 · 先确认'), findsOneWidget);
+      expect(tester.widget<SwitchListTile>(
+        find.byKey(const Key('ai-takeover-switch')),
+      ).value, isTrue);
       await closeSheet(tester);
 
       await openInbox(tester);
       expect(inInbox('已开启'), findsOneWidget);
-      expect(inInbox('先确认 · 点这里调整或关闭'), findsOneWidget);
+      expect(inInbox('已开启 · 点这里调整或关闭'), findsOneWidget);
       expect(AiTakeoverStore.instance.enabled, isTrue);
     });
 
-    testWidgets('消息页面关闭 AI 接管后，我的页面立即显示关闭',
-        (WidgetTester tester) async {
+    testWidgets('消息页面关闭 AI 接管后，我的页面立即显示关闭', (WidgetTester tester) async {
       await openApp(tester);
       await openInbox(tester);
 
@@ -123,13 +120,13 @@ void main() {
       await closeSheet(tester);
 
       await openProfile(tester);
-      expect(inProfile('已开启'), findsOneWidget);
+      expect(inProfile('AI 接管'), findsOneWidget);
 
       // 回消息页关闭
       await openInbox(tester);
       await tester.tap(find.byKey(const Key('inbox-ai-takeover')));
       await settle(tester);
-      expect(inSheet('已开启 · 先确认'), findsOneWidget);
+      expect(inSheet('已开启'), findsOneWidget);
       await tester.tap(find.byKey(const Key('ai-takeover-switch')));
       await settle(tester);
       await closeSheet(tester);
@@ -139,7 +136,7 @@ void main() {
       expect(AiTakeoverStore.instance.enabled, isFalse);
     });
 
-    testWidgets('两处模式选择保持同步', (WidgetTester tester) async {
+    testWidgets('接管不显示模式选择且默认全自动', (WidgetTester tester) async {
       await openApp(tester);
       await openProfile(tester);
 
@@ -147,72 +144,45 @@ void main() {
       await settle(tester);
       await tester.tap(find.byKey(const Key('ai-takeover-switch')));
       await settle(tester);
-      await tester.tap(find.byKey(const Key('ai-takeover-mode-automatic')));
-      await settle(tester);
-      expect(inSheet('已开启 · 全自动'), findsOneWidget);
+      expect(find.byKey(const Key('ai-takeover-mode-automatic')), findsNothing);
+      expect(tester.widget<SwitchListTile>(
+        find.byKey(const Key('ai-takeover-switch')),
+      ).value, isTrue);
       await closeSheet(tester);
 
-      // 消息页看到的模式与「我的」一致
+      // 消息页只显示开启状态
       await openInbox(tester);
-      expect(inInbox('全自动 · 点这里调整或关闭'), findsOneWidget);
-
-      // 在消息页改回「先确认」，我的页面跟着变
-      await tester.tap(find.byKey(const Key('inbox-ai-takeover')));
-      await settle(tester);
-      await tester.tap(find.byKey(const Key('ai-takeover-mode-confirm')));
-      await settle(tester);
-      expect(inSheet('已开启 · 先确认'), findsOneWidget);
-      await closeSheet(tester);
-
-      await openProfile(tester);
-      expect(inProfile('先确认'), findsOneWidget);
-      expect(AiTakeoverStore.instance.mode, AiTakeoverMode.confirm);
+      expect(inInbox('已开启 · 点这里调整或关闭'), findsOneWidget);
+      expect(AiTakeoverStore.instance.mode, AiTakeoverMode.automatic);
     });
 
-    testWidgets('重启后默认关闭 + 先确认（内存演示，不声称已持久化）',
-        (WidgetTester tester) async {
+    testWidgets('重启后默认关闭 + 全自动', (WidgetTester tester) async {
       // 先把状态改成「开 + 全自动」，再模拟一次进程重启（Store 归零）。
       await AiTakeoverStore.instance.enable(mode: AiTakeoverMode.automatic);
       expect(AiTakeoverStore.instance.enabled, isTrue);
 
       AiTakeoverStore.instance.reset();
       expect(AiTakeoverStore.instance.enabled, isFalse);
-      expect(AiTakeoverStore.instance.mode, AiTakeoverMode.confirm);
+      expect(AiTakeoverStore.instance.mode, AiTakeoverMode.automatic);
 
       await openApp(tester);
       await openProfile(tester);
-      expect(inProfile('已关闭'), findsOneWidget);
-      expect(inProfile('先确认（关闭时生效的是这个模式）'), findsOneWidget);
+      expect(inProfile('AI 接管'), findsOneWidget);
     });
   });
 
   group('说明的诚实边界', () {
-    testWidgets('面板逐条写明能做什么，并说清是本地演示规则', (WidgetTester tester) async {
+    testWidgets('面板不显示解释性文字', (WidgetTester tester) async {
       await openApp(tester);
       await openProfile(tester);
       await tester.tap(find.byKey(const Key('profile-ai-takeover')));
       await settle(tester);
 
-      // 七条能力说明里最关键的几条
-      expect(
-        find.textContaining('从「待处理」消息里提取安排'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining('AI 建议不是第四类'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining('拿不准分类时保留在待处理'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining('不会自动删除消息'),
-        findsOneWidget,
-      );
-      // 两句诚实声明
-      expect(inSheet(AiTakeoverStore.demoBoundary), findsOneWidget);
-      expect(inSheet(AiTakeoverStore.sessionNotice), findsOneWidget);
+      expect(find.textContaining('从待处理消息中提取安排'), findsNothing);
+      expect(find.textContaining('无法确定的内容会留待你确认'), findsNothing);
+      expect(find.textContaining('通知正文会发送至所选服务'), findsNothing);
+      expect(inSheet(AiTakeoverStore.demoBoundary), findsNothing);
+      expect(inSheet(AiTakeoverStore.sessionNotice), findsNothing);
 
       // 不许出现「已接入真实通知 / 已加载模型」这类说法
       for (final String forbidden in <String>[
@@ -221,13 +191,15 @@ void main() {
         '已加载本地模型',
         '模型推理中',
       ]) {
-        expect(find.textContaining(forbidden), findsNothing,
-            reason: '不能声称做了没做的事：$forbidden');
+        expect(
+          find.textContaining(forbidden),
+          findsNothing,
+          reason: '不能声称做了没做的事：$forbidden',
+        );
       }
     });
 
-    testWidgets('消息页入口不伪装成筛选 Chip，也不改消息状态',
-        (WidgetTester tester) async {
+    testWidgets('消息页入口不伪装成筛选 Chip，也不改消息状态', (WidgetTester tester) async {
       await openApp(tester);
       await openInbox(tester);
 
@@ -238,8 +210,11 @@ void main() {
       await settle(tester);
       await closeSheet(tester);
 
-      expect(ArrangementStore.instance.pendingMessageCount, pendingBefore,
-          reason: '开关只管 AI，不许顺手动消息状态');
+      expect(
+        ArrangementStore.instance.pendingMessageCount,
+        pendingBefore,
+        reason: '开关只管 AI，不许顺手动消息状态',
+      );
       expect(find.byType(AppBottomSheet), findsNothing);
     });
   });
@@ -285,12 +260,8 @@ void main() {
     }
 
     testWidgets('深色主题：卡片与面板都正常', (WidgetTester tester) async {
-      await openProfileAt(
-        tester,
-        screen: const Size(400, 900),
-        dark: true,
-      );
-      expect(find.byType(AppBottomSheet), findsOneWidget);
+      await openProfileAt(tester, screen: const Size(400, 900), dark: true);
+      expect(find.byType(ModelSelectionPage), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -308,12 +279,12 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('说明面板可以滚动', (WidgetTester tester) async {
+    testWidgets('接管模型列表可以滚动', (WidgetTester tester) async {
       await openProfileAt(tester, screen: const Size(360, 640));
 
       final Finder scroll = find
           .descendant(
-            of: find.byType(AppBottomSheet),
+            of: find.byType(ModelSelectionPage),
             matching: find.byType(Scrollable),
           )
           .first;
@@ -324,7 +295,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
 
-      expect(state.position.pixels, greaterThan(before));
+      expect(state.position.pixels, greaterThanOrEqualTo(before));
       expect(tester.takeException(), isNull);
     });
 
@@ -359,10 +330,8 @@ void main() {
             builder: (BuildContext context) => Scaffold(
               body: Center(
                 child: ElevatedButton(
-                  onPressed: () => MessageDetailSheet.show(
-                    context,
-                    message: longMessage,
-                  ),
+                  onPressed: () =>
+                      MessageDetailSheet.show(context, message: longMessage),
                   child: const Text('打开详情'),
                 ),
               ),

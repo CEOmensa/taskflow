@@ -40,7 +40,12 @@ const Map<int, MigrationScript> kMigrations = <int, MigrationScript>{
   6: _migrateToV6,
   7: _migrateToV7,
   8: _migrateToV8,
+  9: _migrateToV9,
 };
+
+Future<void> _migrateToV9(DatabaseExecutor db) async {
+  await db.execute(kCreateNotificationReviewTable);
+}
 
 /// v7 → v8（通知来源隔离）：给安排表补 `origin_package`。
 ///
@@ -92,8 +97,9 @@ Future<void> _migrateToV2(DatabaseExecutor db) async {
   final List<Map<String, Object?>> columns = await db.rawQuery(
     'PRAGMA table_info(${Tables.attachments})',
   );
-  final bool hasColumn =
-      columns.any((Map<String, Object?> row) => row['name'] == 'orphaned_at');
+  final bool hasColumn = columns.any(
+    (Map<String, Object?> row) => row['name'] == 'orphaned_at',
+  );
 
   if (!hasColumn) {
     await db.execute(

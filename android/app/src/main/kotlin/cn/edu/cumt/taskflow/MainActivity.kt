@@ -28,6 +28,15 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             this,
         )
+        // v2.19：选本地模型文件。与选图分开成两条通道，因为两者的写入目标
+        // 与体量完全不同（模型可能 1 GB+，且直接写进私有目录，不落缓存）。
+        ModelFilePickerBridge.register(
+            flutterEngine.dartExecutor.binaryMessenger,
+            this,
+        )
+        // v2.19：本地推理引擎（llama.cpp / JNI）。与选文件分开成两条通道：
+        // 选文件要 startActivityForResult，推理要一条长驻、可中断的调用。
+        LocalLlmBridge.register(flutterEngine.dartExecutor.binaryMessenger)
         // 项目五：通知监听。服务本身由系统绑定，这里只挂"查询状态 / 开关来源 /
         // 取走暂存队列"的通道——不持有服务实例，也不在这里收取通知。
         NotificationBridge.register(
@@ -41,12 +50,17 @@ class MainActivity : FlutterActivity() {
         if (ImagePickerBridge.onActivityResult(requestCode, resultCode, data)) {
             return
         }
+        if (ModelFilePickerBridge.onActivityResult(requestCode, resultCode, data)) {
+            return
+        }
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onDestroy() {
         ImagePickerBridge.detach()
+        ModelFilePickerBridge.detach()
+        LocalLlmBridge.detach()
         NotificationBridge.detach()
         super.onDestroy()
     }

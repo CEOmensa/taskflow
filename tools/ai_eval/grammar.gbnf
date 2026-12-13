@@ -1,0 +1,9 @@
+root ::= "{" "\"intent\":" intent "," "\"task_text\":" str "," "\"task_text_evidence\":" str "," "\"who\":" who "," "\"time_text\":" str "," "\"done\":" bool "," "\"canceled\":" bool "," "\"multi\":" bool "," "\"reason\":" str "}"
+
+intent ::= "\"create\"" | "\"none\"" | "\"modify\"" | "\"cancel\"" | "\"ask\""
+
+who ::= "\"self\"" | "\"other\"" | "\"unknown\""
+
+bool ::= "true" | "false"
+
+str ::= "\"" [^"]* "\""

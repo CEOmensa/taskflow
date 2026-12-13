@@ -1,0 +1,127 @@
+TaskFlow v2.18.9 通知收取调查记录（模拟器 · emulator-5554 / Android 14 / API 34）
+日期：2026-12-02
+背景：设备验收（第 11 批）过程中，投递的系统通知**没有被 TaskFlow 收取**。
+本文件只记录现象、已做过的检查与结论；**本轮没有修改任何通知收集相关代码**。
+
+================================================================
+一、现象
+================================================================
+在模拟器上用 shell 投递系统通知（来源包名 com.android.shell），
+TaskFlow 的暂存目录 pending/ 里**没有出现新的 .nentry 条目**，
+prefs 里也没有累计接收计数（total_accepted 保持原值）。
+
+与「上一轮成功那次」的差异：上一轮（第 10 批之前那次设备验收）同样的投递方式
+收到过 372 字节的真密文条目。
+
+================================================================
+二、已做过的检查（逐条，含证据）
+================================================================
+【1】通知是否真的进了系统？
+  cmd notification post --verbose 后立刻 dumpsys notification --noredact：
+    extras={ android.title=String (ACC-RETEST-B)
+             android.text=String (RECONNECT-RETEST-B)
+             android.appInfo=ApplicationInfo(d5b5889 com.android.shell) }
+  → 通知**确实落地系统**，来源包名是 com.android.shell，标题与正文齐全，
+    channel=shell_cmd，FLAG_GROUP_SUMMARY 未置位，isOngoing 为假。
+  → 排除「通知没发出去」。
+
+【2】监听器有没有被登记？
+  settings get secure enabled_notification_listeners 含
+    cn.edu.cumt.taskflow/cn.edu.cumt.taskflow.TaskFlowNotificationListenerService
+  dumpsys notification 里能看到对应的
+    android.service.notification.INotificationListener$Stub$Proxy@...
+  且多处 mConnected=true。
+  → 排除「监听器没登记」。
+
+【3】服务到底有没有完成绑定？—— 这是关键的一条
+  onListenerConnected() 会执行 requirePrefs().edit()
+      .putLong(KEY_LAST_CONNECTED, System.currentTimeMillis())。
+  也就是说 **prefs 里的 last_connected_at 是"服务真的连上过"的证据**。
+
+  现象：pkill 掉应用进程后，用 cmd notification allow_listener 重新绑定，
+  再投递通知，prefs 的 last_connected_at **始终是人工写入的旧值
+  1796216991234，从未被系统改写** → onListenerConnected() 一次都没被调用。
+  用 `am start` 把应用拉到前台之后，last_connected_at 才变成真实时间
+  1796219764758（设置页对应显示「上次连接：2026-12-02 13:56」）。
+  → 结论：在「进程被杀掉、只有后台服务」的状态下，
+    **系统的绑定请求没有走完**，通知回调因此根本不会送到本应用。
+  → 这解释了上一轮那次为什么能成：那次监听器是在应用进程存活时连上的。
+
+【4】白名单来源是否匹配？
+  NotificationSpool.isAllowed(packageName) = enabledSources.contains(packageName)
+  （按**包名精确匹配**，无通配，见 NotificationSpool.kt:228）
+  过滤链（NotificationSpool.enqueue，:290 起）：
+    包名为空 → isAllowed 为假 → isOngoing → notification 为空 →
+    FLAG_GROUP_SUMMARY → 队列满 → extract 无可保存文本
+  → 排查期间用「外部直接写 SharedPreferences」注入
+    enabled_sources=com.android.shell 来放行。
+
+【5】外部注入的白名单可靠吗？—— 不可靠
+  应用在前台启动后，prefs 里的 enabled_sources **被应用自己覆盖消失了**
+  （写入后一度能看到 com.android.shell，启动应用后又不见了）。
+  设置页的来源集合是「内置清单 + 已勾选包名」，由应用自己维护并整体写回；
+  外部改 SharedPreferences 属于非产品路径，会被同步流程覆盖。
+  → 外部注入不是可复现的可靠手段。
+
+【6】走产品内路径重试 —— 收取成功
+  在「我的 → 通知监听 → 其他应用」里**手动添加包名 com.android.shell**
+  并打开其开关（产品正规路径，设置页会把它作为「Shell」列出来），
+  随即用与前面**完全相同**的命令投递：
+    su 2000 cmd notification post -t 'ACC-UI-A' 'UI路径复测A' 'UI-PATH-RETEST-A'
+  结果：
+    pending/ 出现 1796220031323_000001.nentry（332 字节，真密文）
+    prefs 的 total_accepted 变为 1
+  → **通知收取链路本身是好的**（在「服务已连上」+「白名单由产品内设置」的前提下）。
+
+================================================================
+三、结论
+================================================================
+本轮观察到的「重连后未收取」由**两个外部原因**叠加，都不在产品代码里：
+
+  原因 A（设备/操作层面）：应用进程被杀后，只靠
+  `cmd notification allow_listener` 并不能让服务走完绑定；
+  onListenerConnected() 没有被调用（last_connected_at 不被更新），
+  系统因此不会把通知回调送给本应用。
+  → 需要把应用拉到前台（am start）让绑定完成。
+
+  原因 B（验收手段层面）：从宿主机外部直接写 SharedPreferences 注入
+  enabled_sources 不稳定，应用自己的来源同步流程会把它覆盖。
+  → 正确做法是用设置页的「其他应用 → 手动添加包名」写入来源。
+
+因此：**不修改通知收集代码**。目前没有证据指向 TaskFlow 的通知收取实现有缺陷。
+需要注意的是，「进程被杀后绑定不完成」这条属于 Android 平台行为，
+它对**真实用户**的影响是：通知监听服务被系统回收后，
+若应用进程没有被重新拉起，可能需要用户打开一次应用才能恢复收取。
+这一条尚未验证（见下）。
+
+================================================================
+四、还需要验证的内容（下一步）
+================================================================
+1. 服务在「进程被杀 → 系统重绑 → 应用未前台」的状态下，绑定是否会
+   在**等待一段时间后**自动完成（本次只观察到「立刻没连上」，
+   没有观察「过几分钟是否连上」）。需要在设备上静置若干分钟后
+   再看 last_connected_at 是否变化。
+2. 真实用户场景下的表现：让系统回收应用进程（adb shell am kill 或
+   低内存回收），不打开应用，等系统投递一条真实来源的通知
+   （例如系统下载完成、闹钟应用），看是否会被收取。
+   这决定「重连后是否需要用户手动打开一次应用」。
+3. 物理真机上的同一场景（厂商 ROM 的进程回收策略不同）。
+4. enabled_notification_listeners 里那个**不存在的组件**
+   cn.edu.cumt.taskflow/cn.edu.cumt.taskflow.NotificationListener
+   （历史环境修复留下的痕迹）是否影响绑定。
+   本轮验证过：`cmd notification allow_listener` **不会**移除它（列表保持不变），
+   且在它存在的情况下收取依然成功，**因此它不是本次未收取的原因**；
+   但它是否会干扰别的场景，仍未验证。
+5. 若 1/2 确认「需要用户打开一次应用」，则要在应用内给出可见提示
+   （当前设置页有「上次连接」与刷新按钮，但未说明这一点）。
+
+================================================================
+五、本轮对设备的影响（已复原）
+================================================================
+- 通知收取调查产生的暂存条目 1796220031323_000001.nentry（332 字节）
+  **从未入库**（taskflow.db 哈希自始至终为 853ab2f3…ac83），已删除；
+- 来源「Shell / com.android.shell」已通过设置页关闭（enabled_sources 为空集）；
+- prefs 已回到应用自身的正确状态（last_connected_at 为真实连接时间，
+  total_accepted=1 对应库里那条 07:51 的验收通知）；
+- 旧队列验收场景四件套哈希逐字节未变，bad/ 为空；
+- enabled_notification_listeners 未被改动（cmd allow_listener 是幂等追加）。

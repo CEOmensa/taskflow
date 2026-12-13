@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:taskflow/app/app.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
@@ -13,14 +13,14 @@ import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 import 'package:taskflow/shared/data/arrangement_store.dart';
 import 'package:taskflow/shared/models/arrangement.dart';
 import 'support/workbench_nav.dart';
+import 'support/fake_arrangement_repository.dart';
 
-/// V2.7 B3：待处理消息的三条去路。
+/// 待处理消息的两条去路。
 ///
 /// | 去路 | 状态迁移 | 副作用 |
 /// |---|---|---|
 /// | 转为清单 | `pending·none` → `processed·active` | 清单 / 概览 / 日历同时出现 |
 /// | 删除 | `pending·none` → `recycle·none` | 进回收站，可撤销 |
-/// | 转化为已处理 | `pending·none` → `processed·none` | 不建安排、不进日历 |
 void main() {
   final DateTime fixedNow = DateTime(2026, 11, 15, 15, 30);
 
@@ -86,6 +86,19 @@ void main() {
 
   Arrangement record(String messageId) =>
       ArrangementStore.instance.byMessageId(messageId)!;
+
+  testWidgets('待处理为空时只显示空状态，保留上方导入入口', (tester) async {
+    await ArrangementStore.instance.loadFromRepository(
+      FailingArrangementRepository(),
+    );
+    addTearDown(ArrangementStore.instance.detachRepositoryForTest);
+    await openInbox(tester);
+    await tester.ensureVisible(find.text('待处理是空的'));
+    expect(find.text('待处理是空的'), findsOneWidget);
+    expect(find.textContaining('导入一条消息，或等待通知'), findsNothing);
+    expect(find.text('导入消息'), findsNothing);
+    expect(find.byKey(const Key('inbox-import')), findsOneWidget);
+  });
 
   testWidgets('转为清单：pending·none → processed·active，清单 / 概览 / 日历同步',
       (WidgetTester tester) async {
@@ -190,21 +203,8 @@ void main() {
     expect(DemoTaskStore.instance.total, 11,
         reason: '种子 10 条 + 刚转化出来的这一条');
 
-    // 进已处理 → 详情 → 删除
-    await tester.scrollUntilVisible(
-      find.byKey(const Key('inbox-processed-summary')),
-      300,
-      scrollable: pageScrollableOf(InboxPage),
-    );
-    await settle(tester);
-    await tester.tap(find.byKey(const Key('inbox-processed-summary')));
-    await settle(tester);
-
-    // 已处理卡片显示的是安排名（转化时用户确认过的那个），不是原摘要。
-    await tester.tap(find.text(planTitle));
-    await settle(tester);
-    await tapAndSettle(tester, find.widgetWithText(SecondaryButton, '删除'));
-    await tapAndSettle(tester, find.widgetWithText(PrimaryButton, '删除'));
+    // 已处理入口已移除；底层仍需保证历史消息的回收和撤销不影响安排。
+    expect(await ArrangementStore.instance.moveToRecycle('msg-007'), isTrue);
     await settle(tester);
 
     // processed·active → recycle·active：安排没被连带删除
@@ -215,41 +215,28 @@ void main() {
         reason: '删消息不该连带删安排：仍是种子 10 条 + 刚转化的这条');
 
     // 撤销之后回到 processed·active，而不是 pending
-    await tester.tap(find.text('撤销'));
+    expect(await ArrangementStore.instance.undoRecycle('msg-007'), isTrue);
     await settle(tester);
     expect(record('msg-007').messageState, MessageState.processed);
     expect(record('msg-007').arrangementState, ArrangementState.active);
   });
 
-  testWidgets('转化为已处理：processed·none，不建安排、不进清单与日历',
+  testWidgets('待处理卡片只显示转为清单和删除',
       (WidgetTester tester) async {
     await openInbox(tester);
-    final int tasksBefore = DemoTaskStore.instance.total;
-    final int eventsBefore = DemoCalendarStore.instance.confirmedEvents.length;
-
-    await tapAndSettle(tester, cardAction(noticeSummary, '转化为已处理'));
-    await settle(tester);
-
-    final Arrangement saved = record('msg-001');
-    expect(saved.messageState, MessageState.processed);
-    expect(saved.arrangementState, ArrangementState.none);
-    expect(saved.arrangementTitle, isNull, reason: '不生成安排就不该有安排名');
-
-    expect(DemoTaskStore.instance.total, tasksBefore);
-    expect(DemoCalendarStore.instance.confirmedEvents.length, eventsBefore);
-    expect(ArrangementStore.instance.processedMessageCount, 3);
-    await expectPendingCount(tester, 7);
-    expect(find.textContaining('不进入清单，也不进入日历'), findsOneWidget);
+    expect(cardAction(noticeSummary, '转为清单'), findsOneWidget);
+    expect(cardAction(noticeSummary, '删除'), findsOneWidget);
+    expect(cardAction(noticeSummary, '转化为已处理'), findsNothing);
   });
 
-  testWidgets('卡片点开的详情里也有三条去路', (WidgetTester tester) async {
+  testWidgets('消息详情只提供转为清单和删除', (WidgetTester tester) async {
     await openInbox(tester);
 
     await tapAndSettle(tester, cardOf(noticeSummary));
     expect(find.text('消息详情'), findsOneWidget);
     expect(find.text('待处理'), findsWidgets);
     expect(find.widgetWithText(PrimaryButton, '转为清单'), findsOneWidget);
-    expect(find.widgetWithText(SecondaryButton, '转化为已处理'), findsOneWidget);
+    expect(find.widgetWithText(SecondaryButton, '转化为已处理'), findsNothing);
     expect(find.widgetWithText(SecondaryButton, '删除'), findsOneWidget);
 
     // 取消（点面板外部）不改任何状态

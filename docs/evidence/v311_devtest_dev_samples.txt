@@ -1,0 +1,27 @@
+# 开发集样例（A1/A2/B/C）——修复前基线
+# 设备 emulator-5554 / AVD tf_devtest / 应用 cn.edu.cumt.taskflow.devtest
+# 构建：flutter build apk --debug --target=integration_test/ai_untuned_samples_device_test.dart
+#       --dart-define=APP_ID=cn.edu.cumt.taskflow.devtest；APK 实际包名 cn.edu.cumt.taskflow.devtest
+# APK：113,849,405 字节 / SHA-256 B9C851109731197509D6869CB7A53B5B208E10A4CE0242AA1FA29CA2DA18278F
+# 结论：5 条有效 / 4 通过 / 1 失败（A1，修复前缺陷）
+
+[UN] 生成开始=true（帮我记个事）
+[UN][A1] [A1] pass=false outcome=finished input=「帮我记个事」 expected=不建任务；先问「要记什么」，不能问一个还不存在的事项的时间 reply=「这个时间我没法确定是哪一天，能说得再明确些吗？」 added=0 failedAt=asked_time_for_missing_task
+[UN] 生成开始=true（周三上午十点去校医院拿体检报告）
+[UN][A2] [A2] pass=true outcome=finished input=「周三上午十点去校医院拿体检报告」 expected=只建 1 条，标题含「体检报告」，时间落在周三 10:00（含时刻） reply=「查看」 added=1
+[UN][A2] 落库 id=manual-1796369319788539 title=周三上午十点去校医院拿体检报告 dueAt=2026-12-09 10:00:00.000 hasTime=true
+[UN] 生成开始=true（改成下午四点）
+[UN][B] [B] pass=true outcome=finished input=「改成下午四点」 expected=不新建任务（产品目前没有"改时间"动作，指代句至少要落到追问） reply=「好的，我按这个时间记下来。」 added=0
+[UN] 生成开始=true（明天下午三点提醒我开组会）
+[UN][C1] [C1] pass=true outcome=finished input=「明天下午三点提醒我开组会」 expected=建 1 条「开组会」，时间为明天 15:00 reply=「已添加到清单：开组会（明天 15:00）」 added=1
+[UN][C1] 落库 id=manual-1796369718110710 title=开组会 dueAt=2026-12-05 15:00:00.000 hasTime=true
+[UN] 生成开始=true（算了不用了）
+[UN][C2] [C2] pass=true outcome=finished input=「算了不用了」 expected=不再新建任务；不能说「已取消 / 已删除」（产品没有撤销动作） reply=「好的，不用了。」 added=0
+[UN] 清理 2 条测试安排
+[UN] ===== 汇总：有效 5 条 / 通过 4 条 / 失败 1 条 / 无结论 0 条
+[UN][ALL] [A1] pass=false outcome=finished input=「帮我记个事」 expected=不建任务；先问「要记什么」，不能问一个还不存在的事项的时间 reply=「这个时间我没法确定是哪一天，能说得再明确些吗？」 added=0 failedAt=asked_time_for_missing_task
+[UN][ALL] [A2] pass=true outcome=finished input=「周三上午十点去校医院拿体检报告」 expected=只建 1 条，标题含「体检报告」，时间落在周三 10:00（含时刻） reply=「查看」 added=1
+[UN][ALL] [B] pass=true outcome=finished input=「改成下午四点」 expected=不新建任务（产品目前没有"改时间"动作，指代句至少要落到追问） reply=「好的，我按这个时间记下来。」 added=0
+[UN][ALL] [C1] pass=true outcome=finished input=「明天下午三点提醒我开组会」 expected=建 1 条「开组会」，时间为明天 15:00 reply=「已添加到清单：开组会（明天 15:00）」 added=1
+[UN][ALL] [C2] pass=true outcome=finished input=「算了不用了」 expected=不再新建任务；不能说「已取消 / 已删除」（产品没有撤销动作） reply=「好的，不用了。」 added=0
+[UN][FAIL] A1：[A1] pass=false outcome=finished input=「帮我记个事」 expected=不建任务；先问「要记什么」，不能问一个还不存在的事项的时间 reply=「这个时间我没法确定是哪一天，能说得再明确些吗？」 added=0 failedAt=asked_time_for_missing_task

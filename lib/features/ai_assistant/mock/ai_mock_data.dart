@@ -1,8 +1,6 @@
 import '../../../core/utils/date_utils.dart';
-import '../../../shared/models/arrangement_type.dart';
-import '../../../shared/models/calendar_event.dart';
 import '../../../shared/models/task_item.dart';
-import '../../calendar/data/demo_calendar_store.dart';
+import '../domain/assistant_query.dart';
 import '../model/ai_chat_message.dart';
 
 /// 一次模拟回复：文字 + 可选的一张结构化卡片。
@@ -14,36 +12,67 @@ class AiReply {
   final Object? card;
 }
 
-/// ⚠️ 演示数据 + 规则回复（DEMO ONLY）
+/// 演示模式的**文案与占位数据**。
 ///
-/// 这里**没有任何模型推理**：回复由关键词匹配 + 本地固定文案组成，
-/// 统计数字全部现算自共享演示任务源与日历演示数据，不编造。
+/// ## v3.1.2 删掉了什么
 ///
-/// 为什么不做成"更像 AI"的随机文案：这个页面存在的意义是让用户看清
-/// 「AI 助手会长什么样、能做什么」，而不是让人误以为模型已经跑起来了。
-/// 页头因此常驻「演示模式 · 未加载本地模型」。
+/// 旧版本在这里用关键词匹配生成四类答复，其中两条是编的：
+/// - 「帮我安排今天」固定吐出「晚上 19:00–20:30，避开白天的课」——应用
+///   没有空闲时段表，这个时间段是写死的；
+/// - 「分析本周效率」把「已完成 / 全部任务」当成本周完成率。
+///
+/// 四张快捷卡片现在走 `AssistantQueryEngine`：真正读本机的安排、按真实
+/// 截止时间分组排序。这里只剩欢迎语、历史占位和一句「没听懂」。
 class AiMockData {
   const AiMockData._();
 
-  /// 快捷指令（策划案 6.3-B）。
-  static const List<String> quickCommands = <String>[
-    '帮我安排今天',
-    '分析本周效率',
-    '查看近期考试',
-    '整理未完成任务',
-  ];
+  /// 快捷指令。定义在 [AssistantQueryEngine] 里，卡片点按走精确映射——
+  /// 保证「显示的指令」和「识别的指令」不会因为两处各写一份而漂移。
+  static List<String> get quickCommands => AssistantQueryEngine.quickCommands;
 
   /// 首次进入时的欢迎语。
-  static AiChatMessage greeting(DateTime now, List<TaskItem> tasks) {
-    final int pending = tasks.where((TaskItem t) => !t.isCompleted).length;
+  ///
+  /// [modelReady] 必须传**真实**状态：本地模型可用时还写「演示模式」，
+  /// 会让用户以为回复是预设的；反过来，模型没加载却写「由本地模型生成」，
+  /// 就是伪造。两句话都只描述此刻为真的那一句。
+  static AiChatMessage greeting(
+    DateTime now,
+    List<TaskItem> tasks, {
+    bool modelReady = false,
+    bool modelLoaded = false,
+  }) {
     return AiChatMessage(
       id: 'ai-greeting',
       role: AiRole.assistant,
-      text: '我是 TaskFlow 的 AI 助手。当前是**演示模式**：'
-          '本地模型尚未加载，下面的回复由预设规则生成，不会联网、也不会上传任何内容。\n'
-          '现在你手上有 $pending 项未完成任务。可以直接点下面的快捷指令，'
-          '也可以自己输入一句话试试。',
+      text: greetingText(
+        now,
+        tasks,
+        modelReady: modelReady,
+        modelLoaded: modelLoaded,
+      ),
     );
+  }
+
+  /// 欢迎语正文。单独拆出来，是为了在模型加载完成后能就地换掉这句话。
+  ///
+  /// 三种状态都要能如实说：已验证可用 / 已加载但还没验证 / 没有模型。
+  static String greetingText(
+    DateTime now,
+    List<TaskItem> tasks, {
+    bool modelReady = false,
+    bool modelLoaded = false,
+  }) {
+    final int pending = tasks.where((TaskItem t) => !t.isCompleted).length;
+    if (modelReady) {
+      return '你好，我是 TaskFlow 助手。本地模型已加载。\n'
+          '你有 $pending 项未完成任务。可以问我安排，也可以让我帮你记录。';
+    }
+    if (modelLoaded) {
+      return '你好，我是 TaskFlow 助手。本地模型已加载，发送时将先验证。\n'
+          '你有 $pending 项未完成任务。';
+    }
+    return '你好，我是 TaskFlow 助手。尚未加载模型，请先选择模型。\n'
+        '你有 $pending 项未完成任务，可以先查看已有安排。';
   }
 
   /// 历史会话（演示占位，点开只有说明，没有真实记录）。
@@ -55,162 +84,20 @@ class AiMockData {
     ];
   }
 
-  /// 根据用户输入生成一条模拟回复。
+  /// 没有加载模型时，对「不是查询」的输入如实说明能力边界。
+  ///
+  /// 不假装理解、不编答案、更不会写库。查询类输入走不到这里——它们由
+  /// [AssistantQueryEngine] 直接回答。
   static AiReply reply({
     required String input,
     required DateTime now,
     required List<TaskItem> tasks,
-    List<CalendarEvent>? events,
   }) {
-    final String text = input.trim();
-    // 默认读共享日历源：AI 的「近期考试」与日历上的考试必须是同一批。
-    // 只读**正式**安排——未确认的 AI 建议不该被当成「你的近期考试」报出来。
-    final List<CalendarEvent> allEvents =
-        events ?? DemoCalendarStore.instance.confirmedEvents;
-
-    if (text.contains('安排') || text.contains('计划') || text.contains('今天')) {
-      return _plan(now, tasks, allEvents);
-    }
-    if (text.contains('效率') || text.contains('分析') || text.contains('统计')) {
-      return _analysis(tasks);
-    }
-    if (text.contains('考试')) {
-      return _exams(now, allEvents);
-    }
-    if (text.contains('整理') || text.contains('清理') || text.contains('排期')) {
-      return _tidy(tasks);
-    }
-    if (text.contains('任务') || text.contains('待办')) {
-      return _taskQuery(tasks);
-    }
-    return AiReply(
-      text: '这句话我还处理不了——演示模式只认几条固定指令。'
-          '试着点下面的「帮我安排今天」或「分析本周效率」，'
-          '这些我是能给出结构化结果的。真正的自然语言理解要等本地模型接入之后。',
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // 各类回复
-  // ---------------------------------------------------------------------------
-
-  static AiReply _plan(
-    DateTime now,
-    List<TaskItem> tasks,
-    List<CalendarEvent> events,
-  ) {
-    final List<TaskItem> todayPending = tasks
-        .where((TaskItem t) => !t.isCompleted && t.isToday(now))
-        .toList();
-    final TaskItem? focus = todayPending.isEmpty ? null : todayPending.first;
-    final String content = focus == null
-        ? '复习这周的课程笔记，并把散落的消息整理成任务'
-        : '完成「${focus.title}」，然后留 30 分钟复盘';
-
-    // 冲突判断只做「同一天有没有安排」这一层，不做真实时间重叠计算。
-    final bool hasTodayEvent =
-        events.any((CalendarEvent e) => AppDateUtils.isSameDay(e.date, now));
-    final String? conflict = hasTodayEvent
-        ? '当天已有其他安排，建议核对时间'
-        : null;
-
-    return AiReply(
-      text: '按你今天的待办（${todayPending.length} 项未完成）排了一段 90 分钟的时段，'
-          '放在晚上 19:00–20:30，避开白天的课。'
-          '这是**待确认的安排建议**，不是第四种类型：确认时你可以把它放进'
-          '考试、任务或个人安排。建议由固定规则生成，不是模型推理结果。',
-      cardKind: AiCardKind.studyPlan,
-      card: AiStudyPlanPayload(
-        dateLabel: AppDateUtils.dayOnlyLabel(now, now),
-        timeRange: '19:00 – 20:30',
-        content: content,
-        durationLabel: '90 分钟',
-        conflictLabel: conflict,
-      ),
-    );
-  }
-
-  static AiReply _analysis(List<TaskItem> tasks) {
-    final int total = tasks.length;
-    final int completed = tasks.where((TaskItem t) => t.isCompleted).length;
-    final int overdue = tasks
-        .where((TaskItem t) => t.status(DateTime.now()) == TaskStatus.overdue)
-        .length;
-    final int pending = total - completed;
-    final double ratio = total == 0 ? 0 : completed / total;
-
-    final String conclusion;
-    if (total == 0) {
-      conclusion = '当前没有演示任务，先添加一条再看分析。';
-    } else if (overdue > 0) {
-      conclusion = '完成率 ${(ratio * 100).round()}%，但有 $overdue 项已经逾期。'
-          '建议先把逾期的处理掉——它们会一直挂在「已逾期」分组里。';
-    } else if (pending > 0) {
-      conclusion = '完成率 ${(ratio * 100).round()}%，暂无逾期。'
-          '剩下的 $pending 项可以按截止时间从近到远处理。';
-    } else {
-      conclusion = '全部 ${total} 项都完成了，这部分数据可以放心清掉。';
-    }
-
-    return AiReply(
-      text: '下面是按本地演示数据算的，数字和任务页完全一致：',
-      cardKind: AiCardKind.analysis,
-      card: AiAnalysisPayload(
-        completed: completed,
-        total: total,
-        overdue: overdue,
-        pending: pending,
-        conclusion: conclusion,
-      ),
-    );
-  }
-
-  static AiReply _exams(DateTime now, List<CalendarEvent> events) {
-    final List<CalendarEvent> exams = events
-        .where((CalendarEvent e) =>
-            e.type == ArrangementType.exam &&
-            !AppDateUtils.dateOnly(e.date).isBefore(AppDateUtils.dateOnly(now)))
-        .toList()
-      ..sort((CalendarEvent a, CalendarEvent b) => a.date.compareTo(b.date));
-
-    return AiReply(
-      text: exams.isEmpty
-          ? '接下来没有登记在日历里的考试。'
-          : '近期有 ${exams.length} 场考试，最近一场在 ${exams.first.dateLabel}。',
-      cardKind: AiCardKind.examQuery,
-      card: AiExamQueryPayload(exams: exams, now: now),
-    );
-  }
-
-  static AiReply _tidy(List<TaskItem> tasks) {
-    final int pending = tasks.where((TaskItem t) => !t.isCompleted).length;
-    return AiReply(
-      text: '把 $pending 项未完成任务重新排期属于**批量修改**，'
-          '按规范需要你明确确认。演示阶段这条流程走到「确认」就结束，不会真的改动数据。',
-      cardKind: AiCardKind.actionConfirm,
-      card: AiConfirmPayload(
-        operation: '重新排期 $pending 项未完成任务',
-        impact: '将修改 $pending 条任务的截止时间，逾期状态会随之变化；此操作不可一键还原。',
-        description: '按截止时间与预计耗时，把它们分散排到未来 7 天的空闲时段。',
-      ),
-    );
-  }
-
-  static AiReply _taskQuery(List<TaskItem> tasks) {
-    final List<TaskItem> pending = tasks
-        .where((TaskItem t) => !t.isCompleted)
-        .toList(growable: false);
-    final List<TaskItem> shown = pending.take(4).toList(growable: false);
-    return AiReply(
-      text: pending.isEmpty
-          ? '当前没有未完成的任务。'
-          : '未完成的有 ${pending.length} 项，先列出最靠前的 ${shown.length} 项：',
-      cardKind: AiCardKind.taskQuery,
-      card: AiTaskQueryPayload(
-        tasks: shown,
-        title: pending.length > shown.length ? '未完成任务（前 ${shown.length} 项）' : '未完成任务',
-        subtitle: '共 ${pending.length} 项 · 来自本地演示数据',
-      ),
+    return const AiReply(
+      text:
+          '当前是演示模式：没有加载本地模型，这句话我理解不了，也不会替你把事情记下来。\n'
+          '上面的四张卡片可以直接点——它们不依赖模型，会用本机数据算出结果。'
+          '要记新建的任务，请先在「AI 模型管理」里导入并加载一个模型。',
     );
   }
 

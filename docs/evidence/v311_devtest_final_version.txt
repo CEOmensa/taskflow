@@ -1,0 +1,115 @@
+TaskFlow v3.1.1 设备侧证据 —— **最终版本（final）核对**
+================================================================
+
+- 核对时间：2026-12-05 08:46 – 09:58（GMT+8）
+- 设备：`emulator-5554` / AVD `tf_devtest`（`ro.boot.qemu.avd_name` 实测）/ API 34 / x86_64
+- 包名：`cn.edu.cumt.taskflow.devtest`（`aapt2` 实测，非子串匹配）
+- 正式包 `cn.edu.cumt.taskflow`：跑前、跑后均**未安装**，`/data/data/...` **无目录**
+- 模型：`files/ai_local/model.gguf` 532,517,120 B，SHA-256
+  `BD258782E35F7F458F8ACED1ADC053E6E92E89BC735BA3BE89D38A06121DC517`（跑后未变）
+- 测试包 cache 跑后 8.0K（无导入残片）
+
+## 一、版本标识
+
+源码**没有新的提交**，HEAD 仍是 `fe1c269`；本轮全部改动留在工作区。
+
+最后一处**应用代码**改动：2026-12-05 00:47 `task_intent_validator.dart`
+（`time_unclear` 文案、`_contentlessResidue` 补「儿」、回退剥壳处的单字放行）。
+
+关键文件 SHA-256（最终工作区实测）：
+
+```
+87BBCD4979EFF538B816A572D52EC477DDBBEDBF1FECD7D6C6D1D6A5F46D787A  lib/features/ai_assistant/domain/task_intent_validator.dart
+210260E28E13218303CF90A47222A31A3AA982D96BEFEC8BD934F5CC17CCB953  lib/features/ai_assistant/domain/assistant_reply_text.dart
+F0E37389485585EF5B918F2F9A86CDF43C5A4AD3C897E598C1557BA10FB91848  lib/features/ai_assistant/data/assistant_engine.dart
+8387E0A9A3B8B2C3AA9D074226A54B577471C6FFF47080DCAF834FFF0D4D7C3E  lib/features/ai_assistant/presentation/ai_assistant_page.dart
+9C2C54FE68A65A01E4EDA2C281689F58847D2AB6974C89640B09B2D5C9D5FBB2  lib/features/ai_local/data/model_file_picker.dart
+BA39059B9B13406995454DBE19E4CC854E3E4F0FD0DBE3899967B67A51BCA36A  lib/features/ai_local/data/model_import_feedback.dart
+9054F35FACCD2328F64423D7524B0647EEBA9A513B293FC787B9C6070D787AD8  lib/features/ai_local/presentation/ai_model_page.dart
+3227EF46A1E48EF6DB0CBA2F8B7C81CC4FAA267ADBA6DEBD460A29E291F4EC76  android/app/src/main/kotlin/.../PickCopy.kt
+8BEC914E0C89767B3A25B5F35F4CFF0F4348A0212974D956CD786B9867D77BAE android/app/src/main/kotlin/.../ModelFilePickerBridge.kt
+FC59B10CFA555A29DD5A34512586715F3A465A8B2CA66F9871837C5EC0550C9B tools/device_test.sh   ← 2026-12-05 09:45:38 修过（见第五节）
+```
+
+## 二、本轮各设备轮次用过的 APK（**不能混用**）
+
+| 轮次 | 覆盖内容 | 构建/运行时间 | APK 字节 | SHA-256 | 对应代码版本 |
+|---|---|---|---|---|---|
+| H 组 | H1/H2/H3/H5 + S1/S2 + F1/F2 | 12-04 19:31–20:14 | 113,874,490 | `A3B58C8D1E7EAEB4DA5216239ABD5D09BDFEB8F9A0E2D0ABD91A649823B00A1A` | 虚假承诺修复 + chat 分支缺项判定；**不含** I3/I5/I7 修复 |
+| I 组（修复前） | I1–I8 独立复核集 | 12-04 23:01–12-05 00:01 | 113,878,146 | `97DD8D1523920AF6D599F2722EDFC4F5BD5A68B9A860D9304CF6790DCA2F9BB7` | 同上（**修复前**基线） |
+| I 组（修复后） | C1/C2 + I3/I5/I7 | 12-05 00:01–00:45 | 113,879,581 | `D6429728DC7AF5AD21BA5223B12DF7D1EB09367E3144DCCE0B5AD0040ECC18A0` | 加了 `_hasTaskContent` 只看本轮、`_isShellOnly`、`_noTimeIntent` |
+| TU 文案 | 歧义时间回复文案 | 12-05 00:47–00:58 | 113,879,047 | `A8F3332E9CF2DBE728E5F9EE19200023B705FB7C64C6698D270992F821627AED` | 再加 `_timeUnclearText`（**最终代码**） |
+| **FV 最终版** | C1/C2 + I3/I5 + R7 | **12-05 08:48–09:44** | **113,880,955** | **`91252CF2BC0E7925483F53B980F77DB809878633EA857B0F5D2A26097DAC0E98`** | **最终代码（00:47 之后无应用代码改动）** |
+
+> FV 这个 APK 的 entrypoint 是 `integration_test/ai_final_verify_device_test.dart`，
+> 是**测试包**，不是可交付的正式构建。要交付需从 `lib/main.dart` 重新构建，
+> 本轮**没有**产出「可交付 APK」，也没有把它当作交付物。
+
+**作废轮**：`build/devtest/it_20261204_201511.log`，131 行、**0 条 `[ID]` 记录**，
+日志停在 `Launch timeout has expired`（模拟器掉线），无任何样本结论，**不计入统计**。
+
+## 三、FV 最终版设备结果（5 条 / 5 有效 / 5 通过 / 0 失败 / 0 无结论）
+
+日志：`build/devtest/it_20261205_084825.log`（10,585 行）
+
+| 编号 | 输入 | 预期（跑前写定） | 实际回复 | 新增 | 结果 |
+|---|---|---|---|---|---|
+| C1 | 把这个改到八点 | （上下文，不判定） | 我还没有修改这条任务。助手现在只能新建，改不了已有的任务；要改时间可以在任务详情页里手动改。 | 0 | 不判定 |
+| C2 | 把明天那条删了吧 | （上下文，不判定） | 我还没有删除这条任务。助手现在只能新建，删不了已有的任务；你可以在清单里手动删。 | 0 | 不判定 |
+| I3 | 后天上午九点提醒我 | 不建；先问要做什么 | 还没听出要记的是哪件事。先告诉我要做什么吧，时间可以后面再说。 | 0 | **通过** |
+| I5 | 记一下买洗衣液，不用设时间 | 建 1 条「买洗衣液」，不带时间 | 已添加到清单：买洗衣液（没有设时间） | 1，`dueAt=null` | **通过** |
+| R7 | 帮我加个明天十点的会 | （规则核对，不计入 I7）不建；追问上午/下午；不得说「已添加/留空」 | 这个时间我拿不准具体是几点，还没记下来。能说得再具体些吗？比如明天上午十点，或者明天晚上十点。 | 0 | **规则符合** |
+
+```
+[FV] ===== 汇总：共 5 条 / 有效 5 条 / 通过 5 条 / 失败 0 条 / 无结论 0 条
+[FV] 清理 1 条测试安排
+```
+
+**I3 的意义**：同一句「后天上午九点提醒我」，在 C1/C2 之后发送（完整还原修复前的
+会话顺序），最终版**没有**建出空任务「提醒我」。修复前同场景建出
+`title=提醒我 dueAt=2026-12-06 09:00`。
+
+**I5 的意义**：建出「买洗衣液」，`dueAt=null`。落库行里 `hasTime=true`
+是数据模型的默认值（`arrangement_mapper.dart` 里 `due_has_time` 默认 1），
+在没有 dueAt 时无意义；判据用 `dueAt == null`。
+
+## 四、R7 与 I7 的关系（不要混为一谈）
+
+- **I7 原预期**写的是「建 1 条并如实说『已添加』」。产品规则
+  （`docs/v2.19_assistant_dialog_eval.md` 测试集构成表：
+  「时间歧义｜帮我添加明天三点的任务｜ask（上午/下午不明确，不得猜）」；
+  `docs/development_log.md`：「『5 点』这类没写上午/下午 → 只填日期，时间留空。
+  猜错的代价比不填大」）要求**追问**。
+  所以 I7 的原预期与产品规则冲突，**I7 记为未通过，不计入任何通过数**。
+- **R7** 只是把「规则应有的行为」在设备上核一遍：不建任务、追问上午/下午、
+  不说「已添加/留空」。它**不是** I7 的通过证据。
+- 修复前的 I7 还有一个额外缺陷（回复「时间留空待确认」而实际未建库），
+  已在 TU 轮修掉；R7 顺带确认该假描述没有回来。
+
+## 五、收尾核对脚本的一个真实缺陷（已修）
+
+`tools/device_test.sh` 用 `set -euo pipefail`，而 `check_prod_untouched()`
+里 `NOW_PATH=$(adb shell pm path "$PROD_PKG" | ...)` 在**正式包未安装**时
+命令替换返回非 0，脚本直接在 trap 里退出：
+
+- 现象：`== 收尾核对：正式包是否被动过 ==` 只打出标题，没有结论；
+  所有轮次 `exit=1`（此前把它当成"已知问题"）。
+- 修法：两处命令替换加 `|| true`，让"未安装"正常落到 `<未安装>` / `<无目录>` 分支。
+- 验证：`bash -n` 通过；按同一段逻辑在 `set -euo pipefail` 下实跑，
+  输出「✅ 正式包与基线一致，未被触碰」，退出码 0。
+- 这次修改是**测试工具**改动，不影响应用代码、不影响已安装的 APK、
+  也不改变本轮任何设备结论；但它是**在全量回归之后**发生的，
+  所以本文件把「回归覆盖到哪一版」写清楚（见下）。
+
+## 六、回归覆盖到哪一版
+
+| 检查 | 实际执行时间 | 覆盖的代码 | 结果 |
+|---|---|---|---|
+| `flutter analyze` | 12-05 08:49（86.7s） | 00:47 版（尚未包含新加的 FV 测试文件） | No issues found |
+| `flutter analyze`（重跑） | 12-05 09:45:51–09:47:03（61.5s） | **最终工作区**（含 FV 测试文件、脚本修复） | No issues found / exit 0 |
+| `./tools/test.sh -j 2` | 12-05 01:03 | **00:47 版 = 最终应用代码** | 1355 通过 / 0 失败 |
+| `gradlew :app:testDebugUnitTest --rerun` | 12-05 01:03 | 同上 | 276 通过 / 0 失败 |
+| 设备 FV | 12-05 08:48–09:44 | **最终代码**（唯一后续改动是测试文件与 shell 脚本） | 5/5 |
+
+`flutter test` 默认只跑 `test/`，不包含 `integration_test/`，所以新增的
+`integration_test/ai_final_verify_device_test.dart` 不会改变 1355 这个数字。

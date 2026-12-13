@@ -37,7 +37,7 @@ void main() {
     );
   });
 
-  testWidgets('关于页的未实现清单不提课程，改为考试', (WidgetTester tester) async {
+  testWidgets('关于页显示数据存储与备份限制', (WidgetTester tester) async {
     // 关于页是一整个 ListView，「项目一范围」在比较靠下的位置，
     // 默认 800×600 视口里既滚不到也来不及建，先把视口拉高。
     tester.view.devicePixelRatio = 1.0;
@@ -55,16 +55,8 @@ void main() {
     );
     await tester.pump();
 
-    expect(
-      find.textContaining('真实任务与考试数据'),
-      findsOneWidget,
-      reason: '日历只剩考试与任务两类，未实现清单也该说「真实任务与考试数据」',
-    );
-    expect(
-      find.textContaining('课程'),
-      findsNothing,
-      reason: '关于页任何位置都不该再出现「课程」，否则容易被读成以后有课程模块',
-    );
+    expect(find.text('本地加密存储'), findsOneWidget);
+    expect(find.textContaining('备份与换机迁移功能'), findsOneWidget);
   });
 
   testWidgets('关于页显示的版本与 AppConfig 一致', (WidgetTester tester) async {

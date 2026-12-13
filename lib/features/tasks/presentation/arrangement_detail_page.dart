@@ -90,9 +90,9 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
       title: '安排',
       message: arrangement.hasMessage
           ? '「${arrangement.displayTitle}」和它对应的原消息会一起移入回收站，'
-              '保留 7 天，期间可原样恢复。'
+                '保留 7 天，期间可原样恢复。'
           : '「${arrangement.displayTitle}」会移入回收站，保留 7 天，'
-              '期间可原样恢复。',
+                '期间可原样恢复。',
     );
     if (confirmed != true || !mounted) {
       return;
@@ -120,9 +120,11 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: Text(arrangement.hasMessage
-              ? '「${arrangement.displayTitle}」与原消息已一起移入回收站'
-              : '「${arrangement.displayTitle}」已移入回收站'),
+          content: Text(
+            arrangement.hasMessage
+                ? '「${arrangement.displayTitle}」与原消息已一起移入回收站'
+                : '「${arrangement.displayTitle}」已移入回收站',
+          ),
           duration: const Duration(seconds: 4),
           // 带 action 的 SnackBar 默认 persist = true，不写这行会一直挂着。
           persist: false,
@@ -146,10 +148,7 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
         AppFeedback.message(context, '这条安排已经不在了');
         return;
       }
-      AppFeedback.message(
-        context,
-        wasCompleted ? '已恢复为待完成' : '已标记完成',
-      );
+      AppFeedback.message(context, wasCompleted ? '已恢复为待完成' : '已标记完成');
     } on LocalWriteException {
       if (mounted) {
         AppFeedback.writeFailed(context);
@@ -205,7 +204,9 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
     final AppPalette palette = context.palette;
     final ArrangementStatus status = arrangementStatusOf(arrangement, now);
     final ArrangementType? type = arrangement.arrangementType;
-    final String? duration = arrangementDurationLabel(arrangement.durationMinutes);
+    final String? duration = arrangementDurationLabel(
+      arrangement.durationMinutes,
+    );
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(AppSpacing.xl),
@@ -286,10 +287,7 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
           // 来源：手动创建的安排整块不出现（不写「来源未知」）。
           if (arrangement.origin != null) ...<Widget>[
             const SizedBox(height: AppSpacing.sectionGap),
-            const SectionHeader(
-              title: '来源信息',
-              subtitle: '与消息页显示同一份来源，没有来源就不显示这一块',
-            ),
+            const SectionHeader(title: '来源信息'),
             const SizedBox(height: AppSpacing.m),
             AppCard(child: MessageOriginBlock(origin: arrangement.origin!)),
           ],
@@ -297,10 +295,7 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
           // 原文：消息派生的安排才有。摘要不在这里重复。
           if (arrangement.originalText.trim().isNotEmpty) ...<Widget>[
             const SizedBox(height: AppSpacing.sectionGap),
-            const SectionHeader(
-              title: '原消息',
-              subtitle: '这条安排是从下面这条消息转来的，原文不做删改',
-            ),
+            const SectionHeader(title: '原消息'),
             const SizedBox(height: AppSpacing.m),
             AppCard(
               child: Column(
@@ -326,12 +321,12 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
           ],
 
           const SizedBox(height: AppSpacing.sectionGap),
-          const SectionHeader(
-            title: '操作',
-            subtitle: '三类安排共用同一套操作，改动会同步到清单和日历',
-          ),
+          const SectionHeader(title: '操作'),
           const SizedBox(height: AppSpacing.m),
           SecondaryButton(
+            foregroundColor: arrangement.isCompleted
+                ? null
+                : palette.successInk,
             label: _store.isWriting(arrangement.id)
                 ? '正在保存…'
                 : (arrangement.isCompleted ? '标记为未完成' : '标记为已完成'),
@@ -357,10 +352,7 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
             SecondaryButton(
               label: '启动专注',
               icon: Icons.timer_outlined,
-              onPressed: () => AppFeedback.comingSoon(
-                context,
-                feature: '专注计时',
-              ),
+              onPressed: () => AppFeedback.comingSoon(context, feature: '专注计时'),
             ),
           ],
           const SizedBox(height: AppSpacing.m),
@@ -371,13 +363,6 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
             onPressed: () => _delete(arrangement),
           ),
           const SizedBox(height: AppSpacing.xl),
-          Center(
-            child: StatusTag(
-              label: AppStrings.demoBadge,
-              tone: StatusTone.neutral,
-              compact: true,
-            ),
-          ),
         ],
       ),
     );
@@ -401,9 +386,7 @@ class _ArrangementDetailPageState extends State<ArrangementDetailPage>
             width: 58,
             child: Text(label, style: AppTypography.caption(context)),
           ),
-          Expanded(
-            child: Text(value, style: AppTypography.body(context)),
-          ),
+          Expanded(child: Text(value, style: AppTypography.body(context))),
         ],
       ),
     );

@@ -1,0 +1,119 @@
+TaskFlow v2.18.9 微信「简单聊天消息过滤」设备验收记录
+日期：2026-12-02（北京时间）
+设备：emulator-5554 / Android 14 / API 34（sdk_gphone64_x86_64）
+被测包：cn.edu.cumt.taskflow 2.18.9（versionCode 51）
+  装机内 base.apk SHA-256 = 4a5112c99f2aadc8c99f6786605c6abe4395f3b3b7c4648400edea1e0950435c
+  = dist/TaskFlow-v2.18.9-internal.apk（内部测试签名，debug 证书，不可发布）
+源码提交：ea181da feat(v2.18.9): 微信「简单聊天消息过滤」（内置生效，无用户可见界面）
+⚠️ 该包由**工作区**构建，因此除 ea181da 的内容外，还包含工作区里**尚未提交**的
+   上一轮修复（lib/features/workbench/presentation/workbench_page.dart 的
+   消息批量模式 FAB 让位）。那处改动已单独验证过，不影响本记录里的任何结论。
+
+================================================================
+一、验收前状态
+================================================================
+旧队列保留场景（逐字节基线，验收结束仍然一致）：
+  spool.bin                5cfde30f1c04a0405b84c71bbcce01256ede7ae75a03ea432f101ee3fa9506e9
+  legacy_progress.tsv      f061488104b92d49bc9e2e2f1b17ef43d1ad440129a90456f8f2ea3939875644
+  pending/mig_d1cc006f…    d76354d8457898445bb69e0dc0dc95fb74cc3cf334f8c1859162a16ad0041f8d
+  pending/mig_f7efcc2c…    e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+  bad/                     空（0 个文件）
+  taskflow.dbkey           10845da117a3ad3d3f450d1e9bb072be0325083a78d1a1ad479e097db131acb3
+  附件 att-…398c.enc       ab51592038442146071f02874dd33c727f49dad0c190568d0d0686e038a569ab
+  taskflow.db              853ab2f37bd143b799d34cd7a281ff114324404753603a4b5ae1e2ce2599ac83
+已备份到宿主机 build/acceptance3_20261202/before/（宿主机哈希与设备端逐一致）。
+
+覆盖安装：adb install -r（不卸载、不清数据）→ Success；
+安装后上述 6 个文件哈希逐一致，bad/ 仍空。
+
+================================================================
+二、怎么造出「微信」的通知
+================================================================
+模拟器上没有微信（pm list packages 无 com.tencent.mm）。
+本轮用 tools/wechat_probe/ 里的**替身应用**：包名占成 com.tencent.mm，
+按 adb 指令发**真实系统通知**（NotificationManager.notify），
+于是 TaskFlow 那一侧走的是与真微信**完全相同的分支**。
+
+⚠️ 替身不是微信。真实微信与物理手机**未验证**。
+
+造通知时踩到的三个坑（都记在这里，免得下次重踩）：
+1. Android 13+ 应用自己发通知需要 POST_NOTIFICATIONS 运行时权限，
+   否则 notify() 静默失败——系统里根本查不到这条通知。
+   替身 manifest 里已声明该权限，宿主机用 pm grant 授予。
+2. `cmd notification post -t X Y Z` 的 **-t 是标题**，不是 tag：
+   实测 dumpsys 里 android.title=X、android.text=Z（Y 被忽略）。
+   要发正文为「好的」的通知，用 `post -t '标题' '标题' '好的'`。
+3. `am start` 到已经在栈顶的替身 Activity 时，系统把 intent 投递给现有实例
+   （"Activity not started, intent has been delivered to currently running
+   top-most instance"），而 onNewIntent 没有被触发 → 第二条通知发不出去。
+   解决办法：每次发通知前先 `am force-stop com.tencent.mm`。
+
+================================================================
+三、实测结果
+================================================================
+白名单用**产品内 UI** 写入（通知设置页 → 收集哪些应用 → 其他应用 → 手动添加包名）。
+这一点很重要：从宿主机直接写 SharedPreferences 注入 enabled_sources 不可靠——
+应用自己的来源同步流程会把它覆盖（详见 docs/evidence/v2189_notification_receipt_probe.txt）。
+
+【1】微信来源的「好的」「谢谢！」被过滤
+  发 com.tencent.mm 的通知，正文「好的」：
+    prefs 的 total_filtered 0 → 1
+    pending/ 无新条目（没落盘）
+    taskflow.db 哈希未变（没进消息面板）
+    prefs 的 last_error 仍是 legacy_rebuild_unproven（过滤没覆盖迁移状态）
+  正文「谢谢！」：total_filtered 1 → 2，同样不落盘。
+
+【2】微信来源的「好的，明天交报告」「可以？」正常保留
+  正文「好的，明天交报告」：total_accepted 1 → 2，pending/ 出现 304 字节新条目
+  正文「可以？」：          total_accepted 2 → 3
+  消息面板「待处理 12 条」里能看到这两条（来源显示「微信」），
+  详情页显示完整正文。
+
+【3】其他应用的「好的」不受微信规则影响
+  com.android.shell 的通知，正文「好的」：total_accepted 3 → 4，
+  total_filtered 不变 → **保留**，没有被微信规则误杀。
+  （同批还发了一条微信的「好的」：total_filtered 2 → 3。
+   同一批里一条过滤、一条正常，互不影响。）
+
+【4】被过滤的消息不进 TaskFlow，也进不了回收站
+  回收站页面：1 条，只有 ACCEPT-BATCH-TEST-C（上一轮验收留下的）。
+  「好的」「谢谢！」既不在消息面板，也不在回收站。
+
+【5】过滤后的通知不会反复处理
+  微信「好的」的通知仍留在系统通知栏里（dumpsys 查得到），
+  但 TaskFlow 侧 total_filtered / total_accepted 在 15 秒内都没有再涨，
+  pending/ 里没有对应条目 → 没有落盘的东西就不会被下一轮再读一遍。
+
+【6】应用重启后内置规则仍生效
+  force-stop + 重新启动应用后，再发一条微信「好的」：
+  total_filtered 3 → 4，total_accepted 不变 → 规则仍在生效。
+
+================================================================
+四、验收后的设备状态
+================================================================
+  装机内 base.apk      4a5112c9…0435c（本轮新包）
+  旧队列四件套         哈希与验收前逐字节一致，bad/ 为空
+  附件                 ab515920…a569ab，未变
+  prefs                enabled_sources 已复原为空集；
+                       last_error 仍是 legacy_rebuild_unproven；
+                       total_accepted=4 / total_filtered=4（本轮验收的计数，留作记录）
+  替身应用             **已卸载**（adb uninstall com.tencent.mm）
+  installed packages   只剩 cn.edu.cumt.taskflow
+
+本轮**新增**的测试数据（保留，未删除）：
+  · 消息 3 条：Shell「ACC-OTHER-3」、微信「可以？」、微信「明天交报告」
+  · 计数：total_accepted +3、total_filtered +4（其中 4 次过滤分别是
+    「好的」×2、「谢谢！」×1、重启后「好的」×1）
+  处置：按前几轮一致的做法**保留并如实记录**，不擅自删除。
+  若要清理：消息面板里逐条删除（会进回收站）→ 回收站里再永久删除；
+  计数是累计值，不会因为删消息而回退。
+
+================================================================
+五、未验证
+================================================================
+  · 真实微信（真包名 + 真实消息格式）
+  · 物理手机
+  · 微信关闭消息预览（android.no_hide）时的实际通知结构
+  · 微信用 BigTextStyle / MessagingStyle 发出的长消息
+  · 微信的「[图片]」「[语音]」等占位正文在本机上的真实形态
+  · 厂商 ROM 的通知差异

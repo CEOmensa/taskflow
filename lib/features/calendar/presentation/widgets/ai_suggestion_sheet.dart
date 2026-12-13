@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../../../core/constants/app_strings.dart';
 import '../../../../design_system/colors.dart';
 import '../../../../design_system/components/app_bottom_sheet.dart';
 import '../../../../design_system/components/app_feedback.dart';
@@ -94,11 +93,6 @@ Future<void> showAiSuggestionSheet(
               child: _ConfirmSuggestionButton(arrangement: arrangement),
             ),
           ],
-        ),
-        const SizedBox(height: AppSpacing.m),
-        Text(
-          AppStrings.demoOnly,
-          style: AppTypography.caption(context).copyWith(color: palette.textHint),
         ),
       ],
     ),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:taskflow/features/quick_add/presentation/quick_add_sheet.dart';
 import 'package:taskflow/app/app.dart';
 import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
@@ -155,8 +156,9 @@ void main() {
       matching: find.byType(ArrangementCard),
     );
 
-    testWidgets('今天的任务：左侧「11月15日 / 星期日」，正文仍是「截止 今天 21:30」',
-        (WidgetTester tester) async {
+    testWidgets('今天的任务：左侧「11月15日 / 星期日」，正文仍是「截止 今天 21:30」', (
+      WidgetTester tester,
+    ) async {
       await openApp(tester);
       final Finder card = cardOf('英语四级词汇 List 5');
       await tester.ensureVisible(card);
@@ -176,8 +178,7 @@ void main() {
       );
     });
 
-    testWidgets('明天的任务：日期列跟着换天，星期一不是写死的',
-        (WidgetTester tester) async {
+    testWidgets('明天的任务：日期列跟着换天，星期一不是写死的', (WidgetTester tester) async {
       await openApp(tester);
       final Finder card = cardOf('电路分析实验报告');
       await tester.ensureVisible(card);
@@ -198,8 +199,7 @@ void main() {
       );
     });
 
-    testWidgets('已逾期的任务：日期照旧显示，状态与相对时间也照旧',
-        (WidgetTester tester) async {
+    testWidgets('已逾期的任务：日期照旧显示，状态与相对时间也照旧', (WidgetTester tester) async {
       await openApp(tester);
       final Finder card = cardOf('提交社团活动报名表');
       await tester.ensureVisible(card);
@@ -219,16 +219,23 @@ void main() {
       );
     });
 
-    testWidgets('没有日期的安排：不给日期块、不编星期，正文说「未设置截止时间」',
-        (WidgetTester tester) async {
+    testWidgets('没有日期的安排：不给日期块、不编星期，正文说「未设置截止时间」', (WidgetTester tester) async {
       await openApp(tester);
+      await tester.tap(find.byKey(const Key('quick-add-fab')));
+      await tester.pumpAndSettle();
+      final Finder sheet = find.byType(QuickAddSheet);
       await tester.enterText(
-        find.byType(TextFormField).first,
+        find.descendant(of: sheet, matching: find.byType(TextField)).first,
         '整理一下书桌',
       );
-      await tester.testTextInput.receiveAction(TextInputAction.done);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      final Finder save = find.descendant(
+        of: sheet,
+        matching: find.text('加入任务列表'),
+      );
+      await tester.ensureVisible(save);
+      await tester.pumpAndSettle();
+      await tester.tap(save);
+      await tester.pumpAndSettle();
 
       final Finder card = cardOf('整理一下书桌');
       expect(card, findsOneWidget);
@@ -244,8 +251,7 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     });
 
-    testWidgets('时长与相对时间各占一行：长标题下时长不会被挤掉',
-        (WidgetTester tester) async {
+    testWidgets('时长与相对时间各占一行：长标题下时长不会被挤掉', (WidgetTester tester) async {
       await ArrangementStore.instance.add(
         make(
           id: 'long-duration',
@@ -273,18 +279,14 @@ void main() {
       );
     });
 
-    testWidgets('来自消息的安排：来源行在时间与时长下方，仍是同一份数据',
-        (WidgetTester tester) async {
+    testWidgets('来自消息的安排：来源行在时间与时长下方，仍是同一份数据', (WidgetTester tester) async {
       await openApp(tester);
       final Finder card = cardOf('高等数学第 3 章习题');
       await tester.ensureVisible(card);
       await tester.pumpAndSettle();
 
       expect(
-        find.descendant(
-          of: card,
-          matching: find.textContaining('2024级高数A班'),
-        ),
+        find.descendant(of: card, matching: find.textContaining('2024级高数A班')),
         findsOneWidget,
       );
     });

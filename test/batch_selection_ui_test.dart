@@ -113,6 +113,19 @@ void main() {
       );
 
   Finder selectEntry() => find.byTooltip('批量选择');
+
+  testWidgets('空清单只显示空状态，筛选后的空结果仍可清除条件', (tester) async {
+    await pumpPage(tester);
+    await tester.ensureVisible(find.text('清单是空的'));
+    expect(find.text('清单是空的'), findsOneWidget);
+    expect(find.text('清除筛选条件'), findsNothing);
+    expect(find.text('没有符合条件的安排'), findsNothing);
+
+    await _tapChip(tester, '今日');
+    await tester.ensureVisible(find.text('没有符合条件的安排'));
+    expect(find.text('没有符合条件的安排'), findsOneWidget);
+    expect(find.text('清除筛选条件'), findsOneWidget);
+  });
   Finder exitEntry() => find.byTooltip('退出批量模式');
   Finder selectAllButton() => find.widgetWithText(TextButton, '全选当前结果');
 

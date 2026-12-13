@@ -51,13 +51,14 @@ class AppTextField extends StatelessWidget {
   final String? errorText;
   final String? initialValue;
 
-  bool get _validInputSources =>
-      controller == null || initialValue == null;
+  bool get _validInputSources => controller == null || initialValue == null;
 
   @override
   Widget build(BuildContext context) {
-    assert(_validInputSources,
-        'AppTextField: controller 与 initialValue 不能同时传入');
+    assert(
+      _validInputSources,
+      'AppTextField: controller 与 initialValue 不能同时传入',
+    );
     final AppPalette palette = context.palette;
     final OutlineInputBorder border = OutlineInputBorder(
       borderRadius: AppRadius.inputBorder,
@@ -84,11 +85,11 @@ class AppTextField extends StatelessWidget {
         errorText: errorText,
         filled: true,
         fillColor: enabled ? palette.surface : palette.surfaceAlt,
-        hintStyle: AppTypography.body(context).copyWith(color: palette.textHint),
+        hintStyle: AppTypography.body(context)
+            .copyWith(color: palette.textHint),
         labelStyle: AppTypography.caption(context),
-        errorStyle: AppTypography.caption(context).copyWith(
-          color: palette.danger,
-        ),
+        errorStyle: AppTypography.caption(context)
+            .copyWith(color: palette.danger),
         prefixIcon: prefixIcon == null
             ? null
             : Icon(prefixIcon, size: AppSpacing.icon, color: palette.textHint),
@@ -99,7 +100,7 @@ class AppTextField extends StatelessWidget {
         ),
         enabledBorder: border,
         focusedBorder: border.copyWith(
-          borderSide: BorderSide(color: palette.brand, width: 1.5),
+          borderSide: BorderSide(color: palette.textPrimary, width: 1.5),
         ),
         errorBorder: border.copyWith(
           borderSide: BorderSide(color: palette.danger, width: 1.2),

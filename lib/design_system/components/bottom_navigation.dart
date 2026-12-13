@@ -38,8 +38,9 @@ class AppBottomNavigation extends StatelessWidget {
               final bool selected = index == currentIndex;
               // 选中态用 brandInk 而非 brand：深色主题下 #3B82F6 写在
               // #1E293B 上只有 3.29:1，12sp 的文字不达标。
-              final Color color =
-                  selected ? palette.brandInk : palette.textSecondary;
+              final Color color = selected
+                  ? palette.brandInk
+                  : palette.textSecondary;
               return Expanded(
                 child: Semantics(
                   selected: selected,

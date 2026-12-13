@@ -131,7 +131,7 @@ class DayDetailSheet extends StatelessWidget {
             const SizedBox(width: AppSpacing.xs),
             Expanded(
               child: Text(
-                '共 ${arrangements.length} 项 · 演示数据，改动会同步到清单与日历',
+                '共 ${arrangements.length} 项',
                 style: AppTypography.caption(context)
                     .copyWith(color: palette.textHint),
               ),

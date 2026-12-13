@@ -128,23 +128,25 @@ void main() {
       for (final String id in <String>['task-010', 'task-011', 'task-012']) {
         final Arrangement? a = store.byId(id);
         expect(a, isNotNull, reason: '迁移后的记录 $id 应当还在');
-        expect(a!.arrangementType, ArrangementType.task,
-            reason: '$id 应当迁移成任务，而不是留在第四类');
+        expect(
+          a!.arrangementType,
+          ArrangementType.task,
+          reason: '$id 应当迁移成任务，而不是留在第四类',
+        );
       }
 
       // 其中两条原本是「AI 建议、待确认」，迁移后建议状态要保住。
       expect(store.byId('task-010')!.isAiSuggested, isTrue);
       expect(store.byId('task-012')!.isAiSuggested, isTrue);
-      expect(store.byId('task-011')!.isAiSuggested, isFalse,
-          reason: '这条原来就是确认过的，迁移后不该突然变成建议');
+      expect(
+        store.byId('task-011')!.isAiSuggested,
+        isFalse,
+        reason: '这条原来就是确认过的，迁移后不该突然变成建议',
+      );
     });
 
     test('全应用不再有「学习计划」这类文案', () async {
-      final List<String> forbidden = <String>[
-        '学习计划',
-        '课程任务',
-        '个人计划',
-      ];
+      final List<String> forbidden = <String>['学习计划', '课程任务', '个人计划'];
       // 模型层：类型名里没有。
       for (final ArrangementType type in ArrangementType.values) {
         for (final String word in forbidden) {
@@ -164,9 +166,8 @@ void main() {
     });
 
     test('收集箱转安排：课程调整按「任务」预选，不凭空猜成考试', () async {
-      final InboxMessage message = InboxMockData.items(fixedNow).firstWhere(
-        (InboxMessage m) => m.detail.contains('课程调整'),
-      );
+      final InboxMessage message = InboxMockData.items(fixedNow)
+          .firstWhere((InboxMessage m) => m.detail.contains('课程调整'));
       expect(
         ConvertToArrangementSheet.guessType(message),
         ArrangementType.task,
@@ -206,8 +207,9 @@ void main() {
         reason: '日历正式区不能自己再筛一遍，否则两个口径迟早分叉',
       );
 
-      final Set<String> suggestionIds =
-          calendar.aiSuggestionEvents.map((CalendarEvent e) => e.id).toSet();
+      final Set<String> suggestionIds = calendar.aiSuggestionEvents
+          .map((CalendarEvent e) => e.id)
+          .toSet();
       expect(
         suggestionIds,
         store.aiSuggestions
@@ -239,8 +241,7 @@ void main() {
       final int countedTotal = ArrangementType.values
           .map(calendar.countOf)
           .fold<int>(0, (int sum, int n) => sum + n);
-      expect(countedTotal, confirmedTotal,
-          reason: '三类计数之和应当等于正式事件总数（建议不计入）');
+      expect(countedTotal, confirmedTotal, reason: '三类计数之和应当等于正式事件总数（建议不计入）');
     });
 
     test('确认建议后，它立刻进入正式区（三处共用同一个 id）', () async {
@@ -250,9 +251,18 @@ void main() {
 
       expect(await store.confirmSuggestion(id), isTrue);
 
-      expect(calendar.confirmedEvents.any((CalendarEvent e) => e.id == id), isTrue);
-      expect(calendar.aiSuggestionEvents.any((CalendarEvent e) => e.id == id), isFalse);
-      expect(store.confirmedArrangements.any((Arrangement a) => a.id == id), isTrue);
+      expect(
+        calendar.confirmedEvents.any((CalendarEvent e) => e.id == id),
+        isTrue,
+      );
+      expect(
+        calendar.aiSuggestionEvents.any((CalendarEvent e) => e.id == id),
+        isFalse,
+      );
+      expect(
+        store.confirmedArrangements.any((Arrangement a) => a.id == id),
+        isTrue,
+      );
     });
 
     test('任务改了，日历跟着变（同一份数据，不是各算各的）', () async {
@@ -271,8 +281,10 @@ void main() {
       final List<CalendarEvent> after = DemoCalendarStore.instance.onDay(today);
       expect(after.length, before + 1);
       expect(
-        after.any((CalendarEvent e) =>
-            e.id == 'sync-1' && e.type == ArrangementType.task),
+        after.any(
+          (CalendarEvent e) =>
+              e.id == 'sync-1' && e.type == ArrangementType.task,
+        ),
         isTrue,
         reason: '新任务没有变成日历事件，说明两边还是两套数据',
       );
@@ -314,8 +326,7 @@ void main() {
 
       final CalendarEvent event = DemoCalendarStore.instance.confirmedEvents
           .firstWhere((CalendarEvent e) => e.id == id);
-      expect(event.isCompleted, isTrue,
-          reason: '任务已完成，日历上还画成未完成，两边状态对不上');
+      expect(event.isCompleted, isTrue, reason: '任务已完成，日历上还画成未完成，两边状态对不上');
     });
 
     test('没有截止时间的任务不进日历', () async {
@@ -328,8 +339,11 @@ void main() {
           category: TaskCategory.personal,
         ),
       );
-      expect(DemoCalendarStore.instance.boardEvents.length, before,
-          reason: '日历是按时间排的视图，没有时间的任务放进来只会占位误导');
+      expect(
+        DemoCalendarStore.instance.boardEvents.length,
+        before,
+        reason: '日历是按时间排的视图，没有时间的任务放进来只会占位误导',
+      );
     });
   });
 
@@ -338,12 +352,17 @@ void main() {
       await openCalendar(tester);
 
       // 胶囊上的文字是「考试 4」这种组合，不能精确匹配文字。
-      final Iterable<AppFilterChip> chips =
-          tester.widgetList<AppFilterChip>(find.byType(AppFilterChip));
-      final Set<String> labels =
-          chips.map((AppFilterChip c) => c.label).toSet();
-      expect(labels, <String>{'考试', '任务', '个人安排'},
-          reason: 'B6 只允许三类：多一格就是第四类又回来了');
+      final Iterable<AppFilterChip> chips = tester.widgetList<AppFilterChip>(
+        find.byType(AppFilterChip),
+      );
+      final Set<String> labels = chips
+          .map((AppFilterChip c) => c.label)
+          .toSet();
+      expect(labels, <String>{
+        '考试',
+        '任务',
+        '个人安排',
+      }, reason: 'B6 只允许三类：多一格就是第四类又回来了');
       expect(chips.every((AppFilterChip c) => c.count != null), isTrue);
       // 旧的遗留文案不许再出现。
       expect(find.text('学习计划'), findsNothing);
@@ -351,22 +370,22 @@ void main() {
       expect(find.text('个人日程'), findsNothing);
     });
 
-    testWidgets('副标题写清三类，不再提学习计划', (WidgetTester tester) async {
+    testWidgets('不展示顶部说明，保留分类筛选', (WidgetTester tester) async {
       await openCalendar(tester);
-      expect(find.textContaining('考试、任务、个人安排'), findsOneWidget);
+      expect(find.textContaining('考试、任务、个人安排'), findsNothing);
       expect(find.textContaining('学习计划'), findsNothing);
     });
 
-    testWidgets('月视图圆点只用三种语义色，紫（旧第四类）不再出现',
-        (WidgetTester tester) async {
+    testWidgets('月视图圆点只用三种语义色，紫（旧第四类）不再出现', (WidgetTester tester) async {
       await openCalendar(tester);
 
       final List<Color> dots = monthDots(tester);
       expect(dots, isNotEmpty, reason: '演示数据里有事件，月视图应该画出了圆点');
 
       // 选中日的点会被换成白色，比对时排除掉。
-      final Set<Color> visible =
-          dots.where((Color c) => c != AppColors.onPrimary).toSet();
+      final Set<Color> visible = dots
+          .where((Color c) => c != AppColors.onPrimary)
+          .toSet();
       expect(
         visible.difference(<Color>{
           AppColors.examInkLight,
@@ -385,8 +404,11 @@ void main() {
     testWidgets('列表卡片只写三类标签，和圆点同色', (WidgetTester tester) async {
       await openCalendar(tester);
 
-      expect(find.byType(ArrangementCard), findsWidgets,
-          reason: '今天有安排，列表里应该有卡片');
+      expect(
+        find.byType(ArrangementCard),
+        findsWidgets,
+        reason: '今天有安排，列表里应该有卡片',
+      );
 
       final Set<String> typeLabels = <String>{};
       for (final Element element in find.byType(ArrangementCard).evaluate()) {
@@ -398,18 +420,22 @@ void main() {
         typeLabels.add(type.label);
       }
       expect(typeLabels.isNotEmpty, isTrue);
-      expect(typeLabels.every(<String>{'考试', '任务', '个人安排'}.contains), isTrue,
-          reason: '卡片上出现了三类以外的标签');
+      expect(
+        typeLabels.every(<String>{'考试', '任务', '个人安排'}.contains),
+        isTrue,
+        reason: '卡片上出现了三类以外的标签',
+      );
     });
 
-    testWidgets('点日期弹出当日详情面板，而不是只换列表',
-        (WidgetTester tester) async {
+    testWidgets('点日期弹出当日详情面板，而不是只换列表', (WidgetTester tester) async {
       await openCalendar(tester);
 
-      await tester.tap(find.descendant(
-        of: find.byType(MonthGrid),
-        matching: find.text('${today.day}'),
-      ));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(MonthGrid),
+          matching: find.text('${today.day}'),
+        ),
+      );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
 
@@ -444,8 +470,7 @@ void main() {
       expect(find.textContaining('学习计划'), findsNothing);
     });
 
-    testWidgets('工作台默认清单，不再有独立概览页与旧统计卡',
-        (WidgetTester tester) async {
+    testWidgets('工作台默认清单，不再有独立概览页与旧统计卡', (WidgetTester tester) async {
       await tester.pumpWidget(const TaskFlowApp());
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));

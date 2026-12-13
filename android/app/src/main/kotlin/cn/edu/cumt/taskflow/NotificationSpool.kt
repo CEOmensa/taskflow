@@ -328,12 +328,13 @@ object NotificationSpool {
             // 这不是异常，是用户的选择。
             return
         }
-        if (sbn.isOngoing) {
+        val keepAll = packageName == "com.chaoxing.mobile" || packageName == "com.wisedu.cpdaily"
+        if (sbn.isOngoing && !keepAll) {
             return
         }
         val notification: Notification = sbn.notification ?: return
         // 分组摘要（"3 条新消息"）不带具体内容，收进来是一条没有正文的空壳。
-        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) {
+        if (!keepAll && notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) {
             return
         }
         if (inFlight.incrementAndGet() > MAX_IN_FLIGHT) {
@@ -366,6 +367,7 @@ object NotificationSpool {
                     p?.edit()
                         ?.putLong(KEY_ACCEPTED, p.getLong(KEY_ACCEPTED, 0L) + 1L)
                         ?.apply()
+                    NotificationBridge.notifySpoolAvailable()
                 }
             } catch (error: Exception) {
                 recordDrop(error.javaClass.simpleName)
@@ -556,7 +558,8 @@ object NotificationSpool {
             bigText.isNotBlank() ||
             lines.isNotEmpty() ||
             messaging.messages.length() > 0
-        if (!hasAny) {
+        val keepAll = sbn.packageName == "com.chaoxing.mobile" || sbn.packageName == "com.wisedu.cpdaily"
+        if (!hasAny && !keepAll) {
             return null
         }
 

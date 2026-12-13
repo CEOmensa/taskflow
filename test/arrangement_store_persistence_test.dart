@@ -52,6 +52,20 @@ void main() {
     await boot(seed: seed);
   }
 
+  test('新数据库为空，创建的安排在重启后保留', () async {
+    await boot();
+    expect(store.all, isEmpty);
+
+    final Arrangement created = await store.createArrangement(
+      type: ArrangementType.task,
+      title: '新建的安排',
+    );
+    await restart();
+
+    expect(store.all, hasLength(1));
+    expect(store.byId(created.id)?.arrangementTitle, '新建的安排');
+  });
+
   test('首次安装写入种子；第二次启动读的是同一份数据，不会重灌', () async {
     final List<Arrangement> seed = ArrangementStore.buildInitialSeed();
     await boot(seed: seed);

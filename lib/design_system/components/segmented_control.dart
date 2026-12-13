@@ -52,7 +52,9 @@ class AppSegmentedControl extends StatelessWidget {
             color: dark ? palette.neutralSoft : palette.surfaceAlt,
             borderRadius: BorderRadius.circular(height / 2),
             border: Border.all(
-              color: dark ? palette.divider : palette.divider.withValues(alpha: 0.6),
+              color: dark
+                  ? palette.divider
+                  : palette.divider.withValues(alpha: 0.6),
             ),
           ),
           child: Stack(
@@ -70,17 +72,8 @@ class AppSegmentedControl extends StatelessWidget {
                   padding: const EdgeInsets.all(3),
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: dark ? palette.brandSoft : palette.surface,
+                      color: palette.brandFill,
                       borderRadius: BorderRadius.circular((height - 6) / 2),
-                      boxShadow: dark
-                          ? null
-                          : <BoxShadow>[
-                              BoxShadow(
-                                color: palette.shadow,
-                                blurRadius: 8,
-                                offset: const Offset(0, 2),
-                              ),
-                            ],
                     ),
                   ),
                 ),
@@ -126,10 +119,7 @@ class _Segment extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
-    final bool dark = Theme.of(context).brightness == Brightness.dark;
-    // 选中态文字用 brandInk：深色下才是够亮的品牌色，直接写 brand 会糊在底上。
-    final Color color =
-        selected ? (dark ? palette.onBrandSoft : palette.brandInk) : palette.textSecondary;
+    final Color color = selected ? Colors.white : palette.textSecondary;
     return Semantics(
       button: true,
       selected: selected,

@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../../../core/utils/app_clock.dart';
 import '../../../data/attachments/attachment_picker.dart';
 import '../../../data/attachments/attachment_service.dart';
-import '../../../design_system/colors.dart';
 import '../../../design_system/spacing.dart';
 import '../../../core/constants/app_strings.dart';
 import '../../../shared/data/arrangement_store.dart';
@@ -120,7 +119,6 @@ class QuickAddFab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final AppPalette palette = context.palette;
     final bool dark = Theme.of(context).brightness == Brightness.dark;
     return Padding(
       padding: EdgeInsets.only(bottom: bottom),
@@ -141,20 +139,20 @@ class QuickAddFab extends StatelessWidget {
               width: 56,
               height: 56,
               decoration: BoxDecoration(
-                color: palette.brandFill,
+                color: const Color(0xFFFDB927),
                 shape: BoxShape.circle,
                 // 深色主题禁用阴影（靠色阶区分层级），浅色才给一点浮起来的重量。
                 boxShadow: dark
                     ? null
                     : <BoxShadow>[
                         BoxShadow(
-                          color: palette.brand.withValues(alpha: 0.30),
-                          blurRadius: 16,
+                          color: const Color(0x260A0A0A),
+                          blurRadius: 12,
                           offset: const Offset(0, 4),
                         ),
                       ],
               ),
-              child: Icon(Icons.add_rounded, size: 28, color: palette.onBrand),
+              child: Icon(Icons.add_rounded, size: 28, color: Colors.black),
             ),
           ),
         ),
@@ -224,7 +222,8 @@ Future<bool> openQuickAdd(
   // 先拿住 MaterialApp 级的 messenger：面板/页面随后可能已经关掉，
   // 数据操作仍要正确完成，提示只在 UI 还活着时显示。
   final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
-  final AttachmentGateway? gateway = attachments ?? AttachmentService.maybeRuntime;
+  final AttachmentGateway? gateway =
+      attachments ?? AttachmentService.maybeRuntime;
 
   final Future<UndoResult> Function() removeSaved;
   final String savedId;
@@ -244,16 +243,19 @@ Future<bool> openQuickAdd(
       savedId = saved.id;
       removeSaved = () async =>
           (await DemoTaskStore.instance.removeById(savedId)) >= 0
-              ? UndoResult.done
-              : UndoResult.missing;
+          ? UndoResult.done
+          : UndoResult.missing;
     } else {
       final Arrangement saved = await _addCalendarEvent(id, result);
       savedId = saved.id;
       // 撤销「刚新建」= 当作从来没加过，不能留下一条回收站记录。
       removeSaved = () async =>
-          await DemoCalendarStore.instance.removeOwnById(savedId, toRecycle: false)
-              ? UndoResult.done
-              : UndoResult.missing;
+          await DemoCalendarStore.instance.removeOwnById(
+            savedId,
+            toRecycle: false,
+          )
+          ? UndoResult.done
+          : UndoResult.missing;
     }
   } on LocalWriteException {
     // 落库失败：store 不会发布内存变更，这里也绝不给成功反馈。
@@ -397,8 +399,9 @@ Future<bool> openEditTask(BuildContext context, TaskItem task) async {
 
   // 面板关闭与落库是并发的：await 之后 context 可能已经失效。
   // 数据写入已经完成，绝不回滚；这里只决定是否还有地方显示提示。
-  final ScaffoldMessengerState? messenger =
-      context.mounted ? ScaffoldMessenger.maybeOf(context) : null;
+  final ScaffoldMessengerState? messenger = context.mounted
+      ? ScaffoldMessenger.maybeOf(context)
+      : null;
   final _UndoRunner undo = _UndoRunner(
     messenger: messenger,
     // 只有保存成功才给撤销。before 是打开面板时的基线，saved 是刚落库的
@@ -407,10 +410,7 @@ Future<bool> openEditTask(BuildContext context, TaskItem task) async {
       if (saved == null) {
         return UndoResult.missing;
       }
-      return ArrangementStore.instance.undoEdit(
-        before: baseline,
-        saved: saved,
-      );
+      return ArrangementStore.instance.undoEdit(before: baseline, saved: saved);
     },
     successText: '已撤销，改动已恢复',
     missingText: '这条任务已经不在了，撤销没有生效',
@@ -491,8 +491,9 @@ Future<bool> openEditArrangement(
   final Arrangement? savedSnapshot = ArrangementStore.instance.byId(current.id);
 
   // 同上：写入已完成，页面关了也照常保存，只跳过提示。
-  final ScaffoldMessengerState? messenger =
-      context.mounted ? ScaffoldMessenger.maybeOf(context) : null;
+  final ScaffoldMessengerState? messenger = context.mounted
+      ? ScaffoldMessenger.maybeOf(context)
+      : null;
   final _UndoRunner undo = _UndoRunner(
     messenger: messenger,
     // 打开面板时的快照 + 保存后的基线一起交给 store：它在同一事务边界内

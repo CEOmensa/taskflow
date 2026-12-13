@@ -3,18 +3,13 @@ import 'package:flutter/material.dart';
 import '../../../app/app_config.dart';
 import '../../../core/constants/app_strings.dart';
 import '../../../design_system/colors.dart';
-import '../../../design_system/components/app_card.dart';
 import '../../../design_system/components/app_scaffold.dart';
-import '../../../design_system/components/status_tag.dart';
 import '../../../design_system/radius.dart';
 import '../../../design_system/spacing.dart';
 import '../../../design_system/typography.dart';
-import '../../../navigation/app_shell.dart';
 import '../../../navigation/navigation_config.dart';
 import '../../ai_takeover/data/ai_takeover_store.dart';
-import '../../ai_takeover/presentation/ai_takeover_sheet.dart';
-import '../../ai_takeover/presentation/widgets/ai_takeover_card.dart';
-import 'widgets/ai_model_status_card.dart';
+import '../../ai_cloud/presentation/model_selection_page.dart';
 import 'widgets/settings_tile.dart';
 
 /// 「我的」：AI 模型状态 → AI 接管 → 设置 → 关于（策划案 2.4）。
@@ -40,7 +35,6 @@ class ProfilePage extends StatefulWidget {
 }
 
 class _ProfilePageState extends State<ProfilePage> {
-
   /// AI 接管的开关与模式（B7）：全局唯一一份，和消息页共用。
   final AiTakeoverStore _aiTakeover = AiTakeoverStore.instance;
 
@@ -84,8 +78,6 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
-  void _switchTab(AppTab tab) => AppShellScope.maybeOf(context)?.onSwitchTab(tab);
-
   @override
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
@@ -96,20 +88,20 @@ class _ProfilePageState extends State<ProfilePage> {
         padding: const EdgeInsets.only(bottom: AppSpacing.xxl),
         children: <Widget>[
           // 头部：品牌 Logo（非人像图标）
-          AppCard(
+          _PaperFrame(
             child: Row(
               children: <Widget>[
                 Container(
                   width: 54,
                   height: 54,
                   decoration: BoxDecoration(
-                    color: palette.brand,
+                    color: palette.brandFill,
                     borderRadius: BorderRadius.circular(AppRadius.avatar),
                   ),
                   child: Icon(
                     Icons.double_arrow_rounded,
                     size: 28,
-                    color: palette.onBrand,
+                    color: Colors.white,
                   ),
                 ),
                 const SizedBox(width: AppSpacing.l),
@@ -123,7 +115,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'V ${AppConfig.version} Offline · 完全离线运行',
+                        'V ${AppConfig.version} · 本地存储',
                         maxLines: 2,
                         style: AppTypography.caption(context),
                       ),
@@ -135,17 +127,59 @@ class _ProfilePageState extends State<ProfilePage> {
           ),
           const SizedBox(height: AppSpacing.sectionGap),
 
-          // ① AI 模型状态面板
-          AiModelStatusCard(
-            onTap: () => _switchTab(AppTab.aiAssistant),
-          ),
-          const SizedBox(height: AppSpacing.sectionGap),
-
-          // ② AI 接管（B7）：与「消息」页面共用同一份状态
-          AiTakeoverCard(
-            enabled: _aiTakeover.enabled,
-            mode: _aiTakeover.mode,
-            onTap: () => AiTakeoverSheet.show(context),
+          _PaperFrame(
+            key: const Key('profile-ai-entry-group'),
+            child: Column(
+              children: [
+                ListTile(
+                  title: const Text('AI 模型管理'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () =>
+                      Navigator.of(context).pushNamed(AppRoutes.aiModel),
+                ),
+                Divider(
+                  height: 1,
+                  thickness: 1,
+                  indent: 16,
+                  color: palette.divider,
+                ),
+                ListTile(
+                  title: const Text('AI 助手'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const ModelSelectionPage(
+                        consumer: ModelConsumer.assistant,
+                      ),
+                    ),
+                  ),
+                ),
+                Divider(
+                  height: 1,
+                  thickness: 1,
+                  indent: 16,
+                  color: palette.divider,
+                ),
+                ListTile(
+                  key: const Key('profile-ai-takeover'),
+                  title: const Text('AI 接管'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(_aiTakeover.statusLabel),
+                      const Icon(Icons.chevron_right),
+                    ],
+                  ),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const ModelSelectionPage(
+                        consumer: ModelConsumer.takeover,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: AppSpacing.sectionGap),
 
@@ -154,43 +188,14 @@ class _ProfilePageState extends State<ProfilePage> {
             title: '智能',
             items: <SettingsItem>[
               SettingsItem(
-                icon: Icons.memory_outlined,
-                title: 'AI 模型管理',
-                // PRD 明确 V1.0 不提供在线模型下载，文案不能暗示可以下载。
-                subtitle: '本地模型导入与切换（后续版本）',
-                accent: true,
-                onTap: () => _placeholder(
-                  context,
-                  'AI 模型管理',
-                  '项目一未接入本地模型：这里只保留入口，'
-                  '后续版本会支持本地模型文件的导入、切换与删除，不提供在线下载。',
-                  Icons.memory_outlined,
-                ),
-              ),
-              SettingsItem(
-                icon: Icons.bolt_outlined,
-                title: 'AI 自动化',
-                subtitle: '自动建安排已可用（演示规则）· 自动排期未实现',
-                accent: true,
-                onTap: () => _placeholder(
-                  context,
-                  'AI 自动化',
-                  '「自动建安排」已经由上面的 AI 接管提供：它只会按本地演示规则，'
-                  '把待处理消息转成考试 / 任务 / 个人安排。\n\n'
-                  '「自动排期」仍未实现——那需要真实模型与规则引擎，随后续项目交付。'
-                  '当前 AI 助手的四条预设指令也不会改动你的数据。',
-                  Icons.bolt_outlined,
-                ),
-              ),
-              SettingsItem(
                 icon: Icons.shield_outlined,
                 title: '通知监听',
                 // 项目五：这里真的会读系统通知了，所以文案不能再写"不读取通知"。
                 // 真实授权状态在页面里看——入口这行不猜，也不需要异步查一次。
-                subtitle: '从系统通知收集消息 · 需在系统设置里授权',
                 accent: true,
-                onTap: () => Navigator.of(context)
-                    .pushNamed(AppRoutes.notificationSettings),
+                onTap: () =>
+                    Navigator.of(context)
+                        .pushNamed(AppRoutes.notificationSettings),
               ),
             ],
           ),
@@ -201,16 +206,14 @@ class _ProfilePageState extends State<ProfilePage> {
               SettingsItem(
                 icon: Icons.palette_outlined,
                 title: '主题设置',
-                subtitle: '浅色 / 深色 / 跟随系统',
                 trailing: ValueListenableBuilder<ThemeMode>(
                   valueListenable: AppConfig.themeMode,
                   builder: (BuildContext context, ThemeMode mode, Widget? _) =>
                       Text(
-                    AppConfig.themeModeLabel(mode),
-                    style: AppTypography.caption(context).copyWith(
-                      color: palette.brandInk,
-                    ),
-                  ),
+                        AppConfig.themeModeLabel(mode),
+                        style: AppTypography.caption(context)
+                            .copyWith(color: palette.brandInk),
+                      ),
                 ),
                 onTap: () =>
                     Navigator.of(context).pushNamed(AppRoutes.themeSettings),
@@ -222,16 +225,10 @@ class _ProfilePageState extends State<ProfilePage> {
                 // **恢复能力不能跟着界面一起消失**：这里保留一个独立入口，
                 // 指向**同一个**回收站页面（AppRoutes.recycleBin），数据与
                 // 恢复/永久删除逻辑一个字都没动。
-                subtitle: '已删除的安排与消息 · 可恢复',
                 onTap: () =>
                     Navigator.of(context).pushNamed(AppRoutes.recycleBin),
               ),
             ],
-          ),
-          const SizedBox(height: AppSpacing.s),
-          Text(
-            '主题选择目前只保存在内存，重启应用后会恢复「跟随系统」。',
-            style: AppTypography.caption(context),
           ),
           const SizedBox(height: AppSpacing.sectionGap),
 
@@ -242,53 +239,40 @@ class _ProfilePageState extends State<ProfilePage> {
               SettingsItem(
                 icon: Icons.lock_outline_rounded,
                 title: '隐私说明',
-                subtitle: '本地数据保护说明',
                 onTap: () => _placeholder(
                   context,
                   '隐私与安全',
-                  'TaskFlow 完全离线运行（安装包不含联网权限），不会上传任何数据。'
-                  '本地数据库用 SQLCipher 整体加密，密钥由 Android Keystore 保管、'
-                  '不以明文落盘；系统自动备份已关闭，数据只留在这台设备上。'
-                  '数据库打不开时只会报错，绝不删库重建。'
-                  '图片附件以密文存在应用私有目录。当前没有完整的用户自助'
-                  '备份恢复或换机迁移能力，卸载应用或清除应用数据会丢失本机数据。',
+                  'TaskFlow 默认使用本地数据。启用云端模型后，相关内容会发送至用户配置的服务商。'
+                      '本地数据库用 SQLCipher 整体加密，密钥由 Android Keystore 保管、'
+                      '不以明文落盘；系统自动备份已关闭，数据只留在这台设备上。'
+                      '数据库打不开时只会报错，绝不删库重建。'
+                      '图片附件以密文存在应用私有目录。当前没有完整的用户自助'
+                      '备份恢复或换机迁移能力，卸载应用或清除应用数据会丢失本机数据。',
                   Icons.lock_outline_rounded,
                 ),
               ),
               SettingsItem(
+                icon: Icons.article_outlined,
+                title: '开源许可',
+                onTap: () =>
+                    Navigator.of(context)
+                        .pushNamed(AppRoutes.openSourceLicenses),
+              ),
+              SettingsItem(
                 icon: Icons.info_outline_rounded,
                 title: '关于我们',
-                subtitle: '版本与工程信息',
                 onTap: () => Navigator.of(context).pushNamed(AppRoutes.about),
               ),
               SettingsItem(
                 icon: Icons.help_outline_rounded,
                 title: '帮助与已知限制',
-                subtitle: '哪些是真的、哪些还没做',
                 onTap: () => _placeholder(
                   context,
                   '帮助与已知限制',
-                  '真的能用：三类安排增删改查、日历三视图与拖动、快速添加、'
-                  '消息转安排、AI 接管（本地规则，不是模型推理）、'
-                  'AI 助手建议转安排、主题切换、'
-                  '回收站（已删除的安排与消息可恢复）、'
-                  '本地加密数据库（重启后数据保留）、'
-                  '图片附件（本机加密保存，可添加 / 查看 / 删除）、'
-                  '系统通知收集（需在系统设置里授权「通知使用权」，'
-                  '只读通知栏弹出的那一条，且要选来源；默认一个都不收）。\n\n'
-                  '通知收集的边界：读不到微信、QQ 等应用内部的完整聊天记录，'
-                  '也读不到没有弹成通知的消息；不做抓屏、不模拟点击、不申请联网权限。\n\n'
-                  '关于提醒：当前应用**不会**按安排时间主动发送定时通知——'
-                  '考试、任务、个人安排到点都不会响，重启后也不会恢复任何提醒。'
-                  '这与上面的「系统通知收集」是两件事：'
-                  '收集是读取通知栏里其它应用**已经弹出**的内容，'
-                  '本应用自己不产生通知。\n\n'
-                  '还没有的：本地大模型推理、系统分享接收、'
-                  '完整的用户自助备份恢复与换机迁移。'
-                  '附件清理机制已实现，但删除失败时没有清除时间上界。'
-                  '图片附件与通知收集已在自动化测试与模拟器验证；物理真机、断电、'
-                  '低内存、密钥异常、各厂商 ROM 的通知样式差异尚未验证，'
-                  '请勿只用本内部测试包存放不可替代的照片。',
+                  '在工作台管理任务、考试和个人安排。\n\n'
+                      '开启通知收集后，可从已授权的应用获取系统通知；没有显示在通知中的聊天内容无法读取。\n\n'
+                      '当前不会在安排到期时主动发送提醒。AI 助手对话不会在应用进程结束后保留。\n\n'
+                      '当前没有完整的备份恢复与换机迁移功能；卸载应用或清除数据会丢失本机数据。',
                   Icons.help_outline_rounded,
                 ),
               ),
@@ -297,14 +281,6 @@ class _ProfilePageState extends State<ProfilePage> {
 
           const SizedBox(height: AppSpacing.xl),
           Center(
-            child: StatusTag(
-              label: '完全离线 · 无联网架构',
-              tone: StatusTone.success,
-              compact: true,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.s),
-          Center(
             child: Text(
               'v${AppConfig.version}+${AppConfig.buildNumber} · ${AppConfig.applicationId}',
               textAlign: TextAlign.center,
@@ -312,6 +288,34 @@ class _ProfilePageState extends State<ProfilePage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Local sample styling; shared components and navigation remain unchanged.
+class _PaperFrame extends StatelessWidget {
+  const _PaperFrame({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final ink = dark ? Colors.white : const Color(0xFF0A0A0A);
+    return Container(
+      margin: const EdgeInsets.only(right: 4, bottom: 4),
+      decoration: BoxDecoration(
+        color: dark ? const Color(0xFF191919) : Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: ink, width: 2),
+        boxShadow: [
+          BoxShadow(color: ink, offset: const Offset(4, 4), blurRadius: 0),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(18),
+        child: Padding(padding: const EdgeInsets.all(16), child: child),
       ),
     );
   }

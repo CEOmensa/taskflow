@@ -5,6 +5,7 @@ import 'package:taskflow/core/utils/app_clock.dart';
 import 'package:taskflow/core/utils/app_ticker.dart';
 import 'package:taskflow/design_system/components/ai_response_card.dart';
 import 'package:taskflow/features/ai_assistant/presentation/ai_assistant_page.dart';
+import 'package:taskflow/features/ai_assistant/presentation/widgets/ai_list_card.dart';
 import 'package:taskflow/features/inbox/data/demo_inbox_store.dart';
 import 'package:taskflow/features/tasks/data/demo_task_store.dart';
 
@@ -61,56 +62,60 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('页头常驻演示说明，不假装模型已在跑', (WidgetTester tester) async {
+  testWidgets('模型未加载时显示真实状态', (WidgetTester tester) async {
     await openAi(tester);
 
     expect(find.byType(AiAssistantPage), findsOneWidget);
-    expect(find.textContaining('演示模式'), findsWidgets);
-    expect(find.textContaining('未加载本地模型'), findsWidgets);
+    expect(find.textContaining('尚未选择可用模型'), findsOneWidget);
+    expect(find.textContaining('尚未加载模型'), findsWidgets);
     // 反面断言：任何「已加载 / 在线推理」都不许出现。
     expect(find.textContaining('模型已加载'), findsNothing);
     expect(find.textContaining('在线'), findsNothing);
   });
 
-  testWidgets('发送一句话：先思考、再流式出字，最终给出结构化卡片',
+  testWidgets('点「帮我安排今天」直接给出真实安排的只读卡片，不再编时间段',
       (WidgetTester tester) async {
     await openAi(tester);
 
     await sendText(tester, '帮我安排今天');
-
-    // 思考阶段：用户原话已经上屏。
-    expect(find.text('帮我安排今天'), findsWidgets);
-
     await settleStream(tester);
 
-    // 「帮我安排今天」对应学习计划卡（必须用户确认才写入任务）。
-    expect(find.byType(AiStudyPlanCard), findsOneWidget);
-    expect(find.textContaining('19:00'), findsWidgets);
+    // 用户原话已经上屏；回复来自程序算出的本机数据，不走模型。
+    expect(find.text('帮我安排今天'), findsWidgets);
+    expect(find.byType(AiListCard), findsOneWidget);
+    expect(find.text('今天的安排'), findsWidgets);
+    // 反面断言：旧演示回复里那个写死的 19:00–20:30 时段必须消失。
+    expect(find.textContaining('19:00'), findsNothing);
+    expect(find.textContaining('20:30'), findsNothing);
+    // 没有模型建议时要说清，不能沉默也不能假装有建议。
+    expect(find.textContaining('没有生成模型建议'), findsWidgets);
   });
 
-  testWidgets('流式输出期间主线程没被占死：思考中仍能切页再切回',
+  testWidgets('查询期间主线程没被占死：能切页再切回',
       (WidgetTester tester) async {
     await openAi(tester);
 
     await sendText(tester, '分析本周效率');
 
-    // 思考期（450ms）内就切走：如果流式是同步阻塞的，这里会卡住或抛异常。
+    // 查询结果由程序算完即上屏，不再有 450ms 的假「思考」；这里在结果
+    // 落地前就切走，验证页面不会因为同步计算卡住或抛异常。
     await tester.tap(find.byIcon(Icons.event_note_outlined));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    // 切回 AI：流式要么已完成，要么被打断但文字已补全。
+    // 切回 AI：卡片必须已经就位，不能停在半句话上。
     await tester.tap(find.byIcon(Icons.auto_awesome_outlined));
     await tester.pump();
     await settleStream(tester);
 
     expect(find.byType(AiAssistantPage), findsOneWidget);
-    // 回复不能停在半句：数据分析卡必须已经就位。
     expect(
       find.byType(AiAnalysisCard),
       findsOneWidget,
-      reason: '切回 AI 助手后应当能看到完整的数据分析卡，而不是半句话',
+      reason: '切回 AI 助手后应当能看到完整的当前状态卡，而不是半句话',
     );
+    // 标题不能是「效率分析」：这些数字是当前状态，不是本周效率。
+    expect(find.text('当前任务状态'), findsOneWidget);
   });
 
   testWidgets('快捷指令可直接触达，不用手打', (WidgetTester tester) async {
@@ -138,18 +143,20 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
 
     expect(find.textContaining('正在思考'), findsNothing);
-    expect(find.byType(AiStudyPlanCard), findsNothing);
+    expect(find.byType(AiListCard), findsNothing);
+    expect(find.byType(AiAnalysisCard), findsNothing);
   });
 
-  testWidgets('安全确认卡：批量操作有危险色，并注明只演示流程',
+  testWidgets('「整理未完成任务」给的是只读列表，不是假的批量确认流程',
       (WidgetTester tester) async {
     await openAi(tester);
 
     await tester.tap(find.text('整理未完成任务').first);
     await settleStream(tester);
 
-    expect(find.byType(AiActionConfirmCard), findsOneWidget);
-    // 批量操作只演示流程，必须写明没真改数据。
-    expect(find.textContaining('演示'), findsWidgets);
+    expect(find.byType(AiListCard), findsOneWidget);
+    // 卡片上没有任何「确认执行」入口：整理只发生在回复里。
+    expect(find.text('确认执行'), findsNothing);
+    expect(find.textContaining('未完成任务共'), findsWidgets);
   });
 }

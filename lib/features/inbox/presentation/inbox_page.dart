@@ -26,6 +26,8 @@ import '../../ai_takeover/presentation/ai_takeover_sheet.dart';
 import '../data/demo_inbox_store.dart';
 import '../mock/inbox_mock_data.dart';
 import 'inbox_message_actions.dart';
+import 'notification_review_page.dart';
+import '../../../data/notifications/notification_ingest.dart';
 import 'widgets/inbox_message_card.dart';
 
 /// 消息页进入批量选择模式时为 true。
@@ -126,7 +128,8 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
   /// 查一次通知授权状态。不轮询：进页面查一次，从设置页回来再查一次。
   Future<void> _loadNotificationState() async {
     try {
-      final NotificationAuthorization auth = await _notificationGateway.status();
+      final NotificationAuthorization auth = await _notificationGateway
+          .status();
       final List<String> sources = auth.supported
           ? await _notificationGateway.enabledSources()
           : const <String>[];
@@ -189,10 +192,6 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
     setState(() => _query = '');
   }
 
-  void _openProcessed() {
-    Navigator.of(context).pushNamed(AppRoutes.processedMessages);
-  }
-
   /// 打开 AI 接管说明面板（「我的」页面打开的是同一个面板）。
   void _openTakeover() {
     AiTakeoverSheet.show(context);
@@ -222,8 +221,9 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
       return;
     }
     // 「已生成」必须等消息真的落库之后再说（V2.8 R1）。
-    final ({int drafted, int converted})? result =
-        _aiTakeover.enabled ? await _aiTakeover.runPending() : null;
+    final ({int drafted, int converted})? result = _aiTakeover.enabled
+        ? await _aiTakeover.runPending()
+        : null;
     if (!mounted) {
       return;
     }
@@ -238,10 +238,7 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
       );
       return;
     }
-    AppFeedback.message(
-      context,
-      '已生成演示消息 · ${_aiTakeover.mode.label}模式：${result.drafted} 条已有待确认内容',
-    );
+    AppFeedback.message(context, '已生成演示消息：${result.drafted} 条');
   }
 
   // ---------------------------------------------------------------------------
@@ -312,8 +309,11 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
     _pruneSelectionToVisible();
     final List<Arrangement> visible = _visiblePending;
     setState(() {
-      final bool allSelected = visible.isNotEmpty &&
-          visible.every((Arrangement a) => _selectedMessageIds.contains(a.messageId));
+      final bool allSelected =
+          visible.isNotEmpty &&
+          visible.every(
+            (Arrangement a) => _selectedMessageIds.contains(a.messageId),
+          );
       for (final Arrangement a in visible) {
         final String? id = a.messageId;
         if (id == null) {
@@ -341,7 +341,8 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
     final bool? confirmed = await ConfirmDialog.show(
       context,
       title: '删除选中的 $count 条消息？',
-      message: '这 $count 条消息会移入回收站（不是立即永久删除）。'
+      message:
+          '这 $count 条消息会移入回收站（不是立即永久删除）。'
           '已经生成了安排的，那些安排保持原样，不会被一起删掉。',
       footnote: '回收站里保留 7 天，期间可以恢复到清单；取消则不会改动任何数据。',
       confirmLabel: '删除 $count 条',
@@ -356,8 +357,9 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
 
     setState(() => _batchBusy = true);
     try {
-      final BatchResult result = await _store
-          .recycleMessages(_selectedMessageIds.toList(growable: false));
+      final BatchResult result = await _store.recycleMessages(
+        _selectedMessageIds.toList(growable: false),
+      );
       if (!mounted) {
         return;
       }
@@ -365,10 +367,7 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
       final String suffix = result.skipped > 0
           ? '，${result.skipped} 条已不在待处理中，已跳过'
           : '';
-      AppFeedback.message(
-        context,
-        '已将 ${result.succeeded} 条消息移入回收站$suffix',
-      );
+      AppFeedback.message(context, '已将 ${result.succeeded} 条消息移入回收站$suffix');
     } on LocalWriteException {
       if (mounted) {
         // 写失败：整批回滚，一条都没删。**不**显示"已删除 N 条"。
@@ -394,12 +393,7 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
   Widget build(BuildContext context) {
     final AppPalette palette = context.palette;
 
-    // 已处理的全量：汇总卡上的「共 X 条」永远是全量，
-    // 搜索时另给一个「匹配 Y 条」，两个数字都不能含糊。
-    final List<Arrangement> processedAll = _store.processedMessages;
     final List<Arrangement> pending = _visiblePending;
-    final int processedMatched =
-        processedAll.where(_matches).length;
     final bool searching = _query.trim().isNotEmpty;
 
     return AppScaffold(
@@ -420,8 +414,7 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
               children: <Widget>[
                 if (widget.embedded) ...<Widget>[
                   Text(
-                    '待处理 ${_store.pendingMessages.length} 条 · '
-                    '已处理 ${processedAll.length} 条',
+                    '待处理 ${_store.pendingMessages.length} 条',
                     style: AppTypography.caption(context),
                   ),
                   const SizedBox(height: AppSpacing.m),
@@ -433,11 +426,11 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
                         controller: _searchController,
                         hintText: '搜索原文、摘要或来源',
                         onChanged: (String value) => setState(() {
-                        _query = value;
-                        // 搜索变化后立刻清掉不再可见的选中项：
-                        // 批量操作的影响范围必须等于用户此刻能看到的结果。
-                        _pruneSelectionToVisible();
-                      }),
+                          _query = value;
+                          // 搜索变化后立刻清掉不再可见的选中项：
+                          // 批量操作的影响范围必须等于用户此刻能看到的结果。
+                          _pruneSelectionToVisible();
+                        }),
                       ),
                     ),
                     const SizedBox(width: AppSpacing.s),
@@ -454,8 +447,21 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
                 const SizedBox(height: AppSpacing.l),
                 _takeoverEntry(context, palette),
                 const SizedBox(height: AppSpacing.xs),
-                _simulateRow(context, palette),
+                if (const bool.fromEnvironment('SHOW_TEST_TOOLS'))
+                  _simulateRow(context, palette),
                 ..._notificationHint(context, palette),
+                if (NotificationIngest.instance?.reviewRepository != null)
+                  TextButton.icon(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => NotificationReviewPage(
+                          ingest: NotificationIngest.instance!,
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.filter_alt_outlined),
+                    label: const Text('待确认与已过滤通知'),
+                  ),
                 const SizedBox(height: AppSpacing.l),
                 SectionHeader(
                   title: '待处理',
@@ -474,12 +480,9 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
                       title: searching ? '没有匹配的待处理消息' : '待处理是空的',
                       message: searching
                           ? '换个关键词，或清空搜索看看全部待处理消息'
-                          : '导入一条消息，或等待通知接入后自动收进来',
-                      actionLabel: searching ? '清空搜索' : '导入消息',
-                      onAction: searching
-                          ? _clearSearch
-                          : () => Navigator.of(context)
-                              .pushNamed(AppRoutes.importMessage),
+                          : null,
+                      actionLabel: searching ? '清空搜索' : null,
+                      onAction: searching ? _clearSearch : null,
                     ),
                   )
                 else
@@ -492,43 +495,31 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
                           message: pending[i],
                           now: now,
                           selectionMode: _selecting,
-                          selected: pending[i].messageId != null &&
-                              _selectedMessageIds.contains(pending[i].messageId),
+                          selected:
+                              pending[i].messageId != null &&
+                              _selectedMessageIds.contains(
+                                pending[i].messageId,
+                              ),
                           onSelect: pending[i].messageId == null
                               ? null
                               : () => _toggleSelected(pending[i].messageId!),
                           onLongPress: _selecting ? null : _enterSelection,
-                          onTap: () =>
-                              InboxMessageActions.openDetail(context, pending[i]),
+                          onTap: () => InboxMessageActions.openDetail(
+                            context,
+                            pending[i],
+                          ),
                           onConvert: () =>
                               InboxMessageActions.convert(context, pending[i]),
-                          onMarkProcessed: () =>
-                              InboxMessageActions.markProcessed(context, pending[i]),
-                          onDelete: () =>
-                              unawaited(
-                                InboxMessageActions.recycle(context, pending[i]),
-                              ),
+                          onDelete: () => unawaited(
+                            InboxMessageActions.recycle(context, pending[i]),
+                          ),
                           onConfirmDelete: () =>
                               InboxMessageActions.confirmDelete(context),
                         ),
                       ],
                     ],
                   ),
-                const SizedBox(height: AppSpacing.sectionGap),
-                _processedSummary(
-                  context: context,
-                  palette: palette,
-                  total: processedAll.length,
-                  matched: searching ? processedMatched : null,
-                ),
                 const SizedBox(height: AppSpacing.xl),
-                Center(
-                  child: StatusTag(
-                    label: AppStrings.demoBadge,
-                    tone: StatusTone.neutral,
-                    compact: true,
-                  ),
-                ),
               ],
             ),
           ),
@@ -549,7 +540,8 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
         .whereType<String>()
         .where(_selectedMessageIds.contains)
         .length;
-    final bool allVisibleSelected = visibleCount > 0 && inVisible == visibleCount;
+    final bool allVisibleSelected =
+        visibleCount > 0 && inVisible == visibleCount;
     return Row(
       children: <Widget>[
         IconButton(
@@ -569,7 +561,9 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
         // 不能让它把整行撑爆（RenderFlex overflow）。
         Flexible(
           child: TextButton(
-            onPressed: _batchBusy || visibleCount == 0 ? null : _toggleSelectAll,
+            onPressed: _batchBusy || visibleCount == 0
+                ? null
+                : _toggleSelectAll,
             child: Text(
               allVisibleSelected ? '取消全选' : '全选当前结果',
               maxLines: 1,
@@ -621,66 +615,6 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
     );
   }
 
-  /// 已处理汇总卡：一级页面上只出现这一张。
-  ///
-  /// 搜索时两个数字都给：`共 3 条 · 匹配 1 条`。只写「匹配 1 条」会让用户
-  /// 以为已处理总共就 1 条；只写「共 3 条」又像是搜索没生效。
-  Widget _processedSummary({
-    required BuildContext context,
-    required AppPalette palette,
-    required int total,
-    required int? matched,
-  }) {
-    final String subtitle = matched == null
-        ? '共 $total 条'
-        : '共 $total 条 · 匹配 $matched 条';
-    return AppCard(
-      key: const Key('inbox-processed-summary'),
-      onTap: _openProcessed,
-      padding: const EdgeInsets.all(AppSpacing.l),
-      child: Row(
-        children: <Widget>[
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: palette.neutralSoft,
-              borderRadius: BorderRadius.circular(AppSpacing.s),
-            ),
-            child: Icon(
-              Icons.inventory_2_outlined,
-              size: 20,
-              color: palette.textSecondary,
-            ),
-          ),
-          const SizedBox(width: AppSpacing.m),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  '已处理',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTypography.bodyStrong(context),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  maxLines: 2,
-                  style: AppTypography.caption(context),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: AppSpacing.xs),
-          Icon(Icons.chevron_right_rounded,
-              size: 20, color: palette.textHint),
-        ],
-      ),
-    );
-  }
-
   /// AI 接管状态入口（B7）。
   ///
   /// 刻意做成一行而不是 Chip：它是**功能开关**，不是消息筛选条件。
@@ -689,6 +623,9 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
     final bool enabled = _aiTakeover.enabled;
     return AppCard(
       key: const Key('inbox-ai-takeover'),
+      backgroundColor: Theme.of(context).brightness == Brightness.dark
+          ? palette.surface
+          : const Color(0xFFEAF2FF),
       onTap: _openTakeover,
       padding: const EdgeInsets.symmetric(
         horizontal: AppSpacing.l,
@@ -722,9 +659,7 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  enabled
-                      ? '${_aiTakeover.mode.label} · 点这里调整或关闭'
-                      : '未开启 · 点这里了解并开启',
+                  enabled ? '已开启 · 点这里调整或关闭' : '未开启 · 点这里了解并开启',
                   maxLines: 2,
                   style: AppTypography.caption(context),
                 ),
@@ -762,8 +697,8 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
             ),
             minimumSize: const Size(0, 32),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            textStyle:
-                AppTypography.caption(context).copyWith(fontWeight: FontWeight.w600),
+            textStyle: AppTypography.caption(context)
+                .copyWith(fontWeight: FontWeight.w600),
           ),
         ),
         const SizedBox(width: AppSpacing.xs),
@@ -771,7 +706,8 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
           child: Text(
             '演示入口：生成一条带来源的假消息，不是真实通知',
             maxLines: 2,
-            style: AppTypography.caption(context).copyWith(color: palette.textHint),
+            style: AppTypography.caption(context)
+                .copyWith(color: palette.textHint),
           ),
         ),
       ],
@@ -796,36 +732,41 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
     if (state == NotificationAuthState.unsupported) {
       return const <Widget>[];
     }
-    if (state == NotificationAuthState.connected && _enabledSources.isNotEmpty) {
+    if (state == NotificationAuthState.connected &&
+        _enabledSources.isNotEmpty) {
       return const <Widget>[];
     }
 
-    final (IconData icon, String title, String hint, StatusTone tone) =
-        switch (state) {
+    final (
+      IconData icon,
+      String title,
+      String hint,
+      StatusTone tone,
+    ) = switch (state) {
       NotificationAuthState.revoked => (
-          Icons.notifications_off_outlined,
-          '通知收集未开启',
-          '开启后，你勾选的应用通知会自动进入待处理；不开启也能手动导入',
-          StatusTone.neutral,
-        ),
+        Icons.notifications_off_outlined,
+        '通知收集未开启',
+        '开启后，你勾选的应用通知会自动进入待处理；不开启也能手动导入',
+        StatusTone.neutral,
+      ),
       NotificationAuthState.grantedNotConnected => (
-          Icons.hourglass_empty_rounded,
-          '通知已授权，等待系统连接',
-          '刚授权或刚重启手机时常见，稍等片刻再进来看',
-          StatusTone.warning,
-        ),
+        Icons.hourglass_empty_rounded,
+        '通知已授权，等待系统连接',
+        '',
+        StatusTone.warning,
+      ),
       NotificationAuthState.connected => (
-          Icons.tune_rounded,
-          '已开启收集，但还没选择来源',
-          '去选一下要收集哪些应用的通知',
-          StatusTone.brand,
-        ),
+        Icons.tune_rounded,
+        '已开启收集，但还没选择来源',
+        '去选一下要收集哪些应用的通知',
+        StatusTone.brand,
+      ),
       NotificationAuthState.unsupported => (
-          Icons.block_rounded,
-          '当前环境不支持通知监听',
-          '',
-          StatusTone.neutral,
-        ),
+        Icons.block_rounded,
+        '当前环境不支持通知监听',
+        '',
+        StatusTone.neutral,
+      ),
     };
 
     return <Widget>[
@@ -889,8 +830,11 @@ class _InboxPageState extends State<InboxPage> with TodayAwareMixin<InboxPage> {
             color: palette.brandSoft,
             borderRadius: BorderRadius.circular(AppSpacing.s),
           ),
-          child: Icon(Icons.add_rounded,
-              size: AppSpacing.icon, color: palette.brandInk),
+          child: Icon(
+            Icons.add_rounded,
+            size: AppSpacing.icon,
+            color: palette.brandInk,
+          ),
         ),
       ),
     );

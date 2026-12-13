@@ -75,7 +75,7 @@ void main() {
     expect(find.text('图片附件'), findsOneWidget);
     expect(find.text('还没有图片'), findsOneWidget);
     expect(find.text('添加图片'), findsOneWidget);
-    expect(find.textContaining('加密保存'), findsNWidgets(2), reason: '副标题与空态说明各一句');
+    expect(find.textContaining('加密保存'), findsNothing);
   });
 
   testWidgets('点添加 → 选到一张 → 列表出现一张，提示只在保存完成之后', (WidgetTester tester) async {
@@ -90,7 +90,7 @@ void main() {
 
     await settleUi(tester);
 
-    expect(find.text('共 1 张，已加密保存在本机；点缩略图看大图'), findsOneWidget);
+    expect(find.text('共 1 张'), findsOneWidget);
     expect(find.text('已添加 1 张图片'), findsOneWidget);
     expect(gateway.records.length, 1);
   });
@@ -283,7 +283,7 @@ void main() {
     }
     await pumpSection(tester);
 
-    expect(find.text('共 7 张，已加密保存在本机；点缩略图看大图'), findsOneWidget);
+    expect(find.text('共 7 张'), findsOneWidget);
     for (int i = 1; i <= 7; i++) {
       expect(find.text('$i'), findsOneWidget);
     }

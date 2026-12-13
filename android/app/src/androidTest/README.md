@@ -7,14 +7,29 @@
 
 ## ⚠️ 使用限制（先读这一段）
 
-1. **只允许在专门的测试设备上运行。** 本工具会**改写应用数据**：
+1. **只允许对正式包 `cn.edu.cumt.taskflow` 运行，禁止对隔离包 `.devtest` 运行。**
+   这条已经是代码里的硬闸（`LegacySeedInstrumentation.PRODUCTION_PACKAGE`）：
+   目标包名不等于正式包时，工具在读模式文件之后、写任何数据之前中止，
+   结果文件记 `status=FAILED`。原因见下面第 2 条。
+2. **只允许在专门的测试设备上运行。** 本工具会**改写应用数据**：
    重写 `files/notification_spool/spool.bin`、新增/覆盖 `files/notification_spool/pending/mig_*.nentry`。
    在带**真实用户数据**的设备上运行，会把真实内容替换成合成测试内容；
    事后只能保证**字节**复原，不保证内容语义对得上。
-2. **只用于合成场景。** 它造出来的旧行是合成的，不是历史真实通知。
+3. **只用于合成场景。** 它造出来的旧行是合成的，不是历史真实通知。
    因此设备上的结论只覆盖"用当前 Keystore 密钥构造的密文"这一类场景，
    不能推广成"真实历史通知的迁移已验证通过"。
-3. **运行前必须已备份。** 没有备份就不要跑——本工具**不能**保证中途失败后自动恢复。
+4. **运行前必须已备份。** 没有备份就不要跑——本工具**不能**保证中途失败后自动恢复。
+
+### 为什么单独禁掉 devtest
+
+工具要的是"正式包旧队列里逐字保留的 `L1` / `L2` 行"（写之前会校验），
+devtest 的队列里根本没有这些行，跑起来只有两种结果：要么中止，要么在
+"看起来像能跑"的误解下被继续改造。
+
+真正危险的不是工具本身（它写的是 `getTargetContext().getFilesDir()`，
+路径永远在自己的包里），而是**照着文档抄 `/data/data/<包名>` 的人**：
+一旦包名抄成正式包、而设备上装的是 devtest（或者反过来），模式文件就落进了
+另一个包。禁掉非正式包，等于把这条误操作的路封死。
 
 ---
 
@@ -53,9 +68,11 @@
 ```bash
 SDK=~/dev/toolchain/android-sdk
 ADB="$SDK/platform-tools/adb.exe"
-PKG=cn.edu.cumt.taskflow
+PKG=cn.edu.cumt.taskflow          # 必须是正式包；写成 .devtest 会被工具自己拒绝
 DIR=/data/data/$PKG/files
-RUNNER="$PKG.test/$PKG.LegacySeedInstrumentation"
+# 测试包名是 <applicationId>.test，但**类名**是固定的 Java 包名，不随后缀变化。
+# 写成 $PKG.LegacySeedInstrumentation 会找不到类（devtest 下会变成 ...devtest.LegacySeedInstrumentation）。
+RUNNER="$PKG.test/cn.edu.cumt.taskflow.LegacySeedInstrumentation"
 
 # 0) 构建并安装仪器化测试包（应用本体要已装好）
 cd android && ./gradlew :app:assembleDebugAndroidTest

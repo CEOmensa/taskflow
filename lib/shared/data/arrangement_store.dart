@@ -345,7 +345,7 @@ class ArrangementStore extends ChangeNotifier {
   }
 
   void _ensureSeeded() {
-    _items ??= _seed(AppClock.now());
+    _items ??= <Arrangement>[];
   }
 
   List<Arrangement> _copyItems() {
@@ -1638,6 +1638,8 @@ class ArrangementStore extends ChangeNotifier {
     bool dueHasTime = true,
     int? durationMinutes,
     String? note,
+    String? location,
+    bool Function(Arrangement current)? guard,
   }) {
     _ensureSeeded();
     final int found = _indexOfMessage(messageId);
@@ -1676,7 +1678,7 @@ class ArrangementStore extends ChangeNotifier {
         final bool stillConvertible =
             a.messageState == MessageState.pending &&
                 a.arrangementState == ArrangementState.none;
-        if (!stillConvertible) {
+        if (!stillConvertible || (guard != null && !guard(a))) {
           return _Staged<Arrangement?>(next: next, result: null);
         }
         final Arrangement updated = a.copyWith(
@@ -1691,6 +1693,7 @@ class ArrangementStore extends ChangeNotifier {
           arrangementState: ArrangementState.active,
           clearDeletedAt: true,
           note: note ?? a.note,
+          location: location ?? a.location,
           // 消息侧的「已转化」标记要同步打上：这条 API 是一次完整操作
           // （建安排 + 消息进已处理），不像页面那条「先建、延迟改状态」的流程。
           legacyMessageStatus: MessageStatus.converted,
@@ -2381,13 +2384,13 @@ class ArrangementStore extends ChangeNotifier {
     );
   }
 
-  /// 丢弃状态，下次读取重新播种。
+  /// 恢复测试使用的示例数据。
   ///
   /// 调用方有两个：三个兼容适配器的 `resetForTest()`，以及单元测试。
   /// 不加 `@visibleForTesting`：适配器在 lib 里调用它，加了反而会报
   /// 「只能在测试里用」的警告，而这条警告会掩盖真正的问题。
   void resetForTest() {
-    _items = null;
+    _items = _seed(AppClock.now());
     _pending.clear();
     // 尾巴也要丢：上一个测试留下的 Future 属于它那个 Zone，
     // 留给下个测试会变成一条永远跑不完的队列（见 [_tail] 的注释）。

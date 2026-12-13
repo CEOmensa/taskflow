@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
@@ -37,15 +39,24 @@ object NotificationBridge : MethodChannel.MethodCallHandler {
     private const val CHANNEL = "cn.edu.cumt.taskflow/notification-listener"
 
     private var activity: Activity? = null
+    @Volatile private var channel: MethodChannel? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun register(messenger: BinaryMessenger, host: Activity) {
         activity = host
         NotificationSpool.attach(host.applicationContext)
-        MethodChannel(messenger, CHANNEL).setMethodCallHandler(this)
+        channel = MethodChannel(messenger, CHANNEL).also { it.setMethodCallHandler(this) }
     }
 
     fun detach() {
         activity = null
+        channel?.setMethodCallHandler(null)
+        channel = null
+    }
+
+    /** Advisory wakeup only after the encrypted spool entry has been committed. */
+    fun notifySpoolAvailable() {
+        mainHandler.post { channel?.invokeMethod("spoolAvailable", null) }
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {

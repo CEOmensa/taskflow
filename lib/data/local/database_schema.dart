@@ -53,7 +53,7 @@ library;
 ///   `notification_key` 把同一条通知的多次投递串起来；`body_merged` 说明正文
 ///   是否由多个系统字段合并。旧行 `notification_messages` 为 NULL，表示
 ///   「历史数据未记录逐条消息」——**不回填、不反推**。
-const int kSchemaVersion = 8;
+const int kSchemaVersion = 9;
 
 /// 表名常量。
 class Tables {
@@ -94,12 +94,14 @@ class Tables {
   /// 3. 通知被系统移除、应用被卸载、消息被用户删掉之后，回执仍要留着——
   ///    否则同一条通知会在下次重连时再生成一条新消息。
   static const String notificationReceipts = 'notification_receipts';
+  static const String notificationReview = 'notification_review';
 }
 
 /// 建表语句（v1）。
 ///
 /// 顺序有意义：`attachments` 引用 `arrangements(id)`，被引用的表必须先建。
 const List<String> kCreateTableStatements = <String>[
+  kCreateNotificationReviewTable,
   '''
   CREATE TABLE ${Tables.arrangements} (
     id TEXT PRIMARY KEY NOT NULL,
@@ -318,3 +320,10 @@ class MetadataKeys {
   /// 便于备份/排查时直接从表里读出（不必依赖 sqlite 元信息）。
   static const String schemaVersion = 'schema_version';
 }
+
+/// Encrypted database only; the raw payload is never written to application logs.
+const String kCreateNotificationReviewTable =
+    "CREATE TABLE IF NOT EXISTS notification_review ("
+    "id TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL, "
+    "disposition TEXT NOT NULL, rule_id TEXT NOT NULL, reason TEXT NOT NULL, "
+    "rule_version INTEGER NOT NULL, posted_at INTEGER NOT NULL)";
